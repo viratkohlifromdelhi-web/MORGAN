@@ -79,6 +79,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -196,7 +197,10 @@ fun ChessGameScreen(
     onClaimTimeout: (ChessSide) -> Unit,
     onOfferDraw: () -> Unit,
     onRespondToDraw: (Boolean) -> Unit,
+    onCancelPendingOffer: () -> Unit = {},
+    onRespondToOffer: (Boolean) -> Unit = onRespondToDraw,
     onResign: () -> Unit,
+    onClearError: () -> Unit = {},
     onRequestRematch: () -> Unit,
     onSendReaction: (String) -> Unit,
     onUpdateWaitingTimeControl: (ChessTimeControl) -> Unit = {},
@@ -519,11 +523,15 @@ fun ChessGameScreen(
     // Active / Finished Match State
     val game = room.game
     val isLocalPassAndPlay = room.meta.isLocalPassAndPlay
-    val mySide = room.mySide(currentUserId)
+    val isOnlinePvp = !isLocalPassAndPlay && roomCode.isNotBlank()
+    val mySideOrNull = if (isLocalPassAndPlay) game.turnSideEnum else room.mySideOrNull(currentUserId)
+    val mySide = mySideOrNull ?: ChessSide.WHITE
     val activeSide = if (isLocalPassAndPlay) game.turnSideEnum else mySide
     val oppSide = activeSide.opposite
     val isFlipped = if (isLocalPassAndPlay && room.meta.autoFlipLocal) {
         (game.turnSideEnum == ChessSide.BLACK) xor manualFlipBoard
+    } else if (isOnlinePvp) {
+        (mySideOrNull == ChessSide.BLACK) xor manualFlipBoard
     } else {
         (mySide == ChessSide.BLACK) xor manualFlipBoard
     }
@@ -532,8 +540,17 @@ fun ChessGameScreen(
     val topPlayer = room.playerForSide(topSide)
     val bottomPlayer = room.playerForSide(bottomSide)
     val oppPlayer = room.playerForSide(oppSide)
-    val isMyTurn = game.phaseEnum == ChessRoomStatus.PLAYING && (isLocalPassAndPlay || game.turnSideEnum == mySide)
+    val isMyTurn = game.phaseEnum == ChessRoomStatus.PLAYING && (
+        isLocalPassAndPlay || (mySideOrNull != null && game.turnSideEnum == mySideOrNull)
+    )
+    val canLocalPlayerMove = isMyTurn && !uiState.isMoveCommitInFlight
     val isFinished = game.phaseEnum == ChessRoomStatus.FINISHED
+
+    LaunchedEffect(uiState.errorMessage) {
+        val msg = uiState.errorMessage?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        onClearError()
+    }
 
     // Optional Move History Review Step-Back (null = Live position)
     var reviewPlyIndex by remember(roomCode, game.moveSeq) { mutableStateOf<Int?>(null) }
@@ -670,7 +687,7 @@ fun ChessGameScreen(
         }
     }
 
-    // Smooth 140ms glide animation + capture fade + Token G squash settle
+    // Smooth 200ms glide animation + capture fade + Token G squash settle
     val reducedMotion = LocalReducedMotion.current
     val glideProgress = remember { Animatable(1f) }
     val settleScaleX = remember { Animatable(1f) }
@@ -716,7 +733,11 @@ fun ChessGameScreen(
             val to = game.lastMoveUci.substring(2, 4)
             val moveEvent = game.lastMoveEvent
             val movedPiece = livePieces[to]
-            val isLocalMove = movedPiece?.side == mySide
+            val isLocalMove = if (game.lastMove?.byUid?.isNotBlank() == true) {
+                game.lastMove.byUid == currentUserId
+            } else {
+                mySideOrNull != null && movedPiece?.side == mySideOrNull
+            }
             val moveOrigin = if (isLocalMove) FeedbackOrigin.LOCAL else FeedbackOrigin.REMOTE
             val victimSquare = if (movedPiece?.type == ChessPieceType.PAWN && from[0] != to[0] &&
                 prevSnapshot[to] == null) "${to[0]}${from[1]}" else to
@@ -819,7 +840,7 @@ fun ChessGameScreen(
                             capturedGhostPiece = null
                         }
                     }
-                    glideProgress.animateTo(1f, tween(140, easing = FastOutSlowInEasing)) {
+                    glideProgress.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) {
                         if (!soundFired && value >= 0.90f) {
                             soundFired = true
                             dispatchMoveArrivalCue()
@@ -900,6 +921,7 @@ fun ChessGameScreen(
     }
 
     fun attemptMove(from: String, toRaw: String) {
+        if (!canLocalPlayerMove) return
         val to = ChessEngineHelper.normalizeCastleDestination(game.fen, from, toRaw)
         val targets = ChessEngineHelper.getLegalTargetsFrom(game.fen, from)
         val matched = targets.firstOrNull { it.toSquare == to }
@@ -942,9 +964,34 @@ fun ChessGameScreen(
         }
     }
 
-    val incomingDrawOffer = game.drawOfferByUid.isNotBlank() &&
-        (isLocalPassAndPlay || game.drawOfferByUid != currentUserId) &&
-        game.phaseEnum == ChessRoomStatus.PLAYING
+    val pendingOffer = game.pendingOffer?.takeIf {
+        it.isValid && game.phaseEnum == ChessRoomStatus.PLAYING
+    }
+    val localActorUidForOffers = if (isLocalPassAndPlay) {
+        room.playerForSide(activeSide)?.uid ?: currentUserId
+    } else {
+        currentUserId
+    }
+    val myPendingOffer = pendingOffer?.takeIf { it.offeredByUid == localActorUidForOffers }
+    val incomingOffer = pendingOffer?.takeIf { it.offeredByUid != localActorUidForOffers }
+
+    // Toast notification when an offer is declined (seeded on initial room entry so old history never replays)
+    var lastSeenOfferRespSeq by remember(roomCode) { mutableStateOf<String?>(null) }
+    LaunchedEffect(roomCode, game.lastOfferResponse?.seq, game.lastOfferResponse?.status) {
+        val resp = game.lastOfferResponse
+        if (lastSeenOfferRespSeq == null) {
+            lastSeenOfferRespSeq = resp?.seq.orEmpty()
+            return@LaunchedEffect
+        }
+        if (resp != null && resp.seq.isNotBlank() && resp.seq != lastSeenOfferRespSeq) {
+            lastSeenOfferRespSeq = resp.seq
+            if (resp.status.equals("DECLINED", ignoreCase = true)) {
+                val label = if (resp.type.equals("RESIGN", ignoreCase = true)) "resign" else "draw"
+                val byName = resp.byName.ifBlank { oppPlayer?.bestName ?: "Opponent" }
+                Toast.makeText(context, "$byName declined the $label offer", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val isRoomHost = currentUserId == room.meta.hostUid
     val voicePlayers = remember(room.players, room.meta.hostUid, currentUserId) {
@@ -1042,6 +1089,8 @@ fun ChessGameScreen(
                     Text(
                         text = when {
                             isLocalPassAndPlay -> "Local Pass & Play · ${activeSide.label} to move"
+                            uiState.isMoveCommitInFlight -> "Syncing move… · #$roomCode"
+                            isOnlinePvp && mySideOrNull == null -> "Loading your seat… · #$roomCode"
                             isMyTurn -> "Your move (${mySide.label}) · Room #$roomCode"
                             else -> "Waiting for ${oppPlayer?.bestName ?: oppSide.label} · #$roomCode"
                         },
@@ -1146,51 +1195,137 @@ fun ChessGameScreen(
                 )
             }
 
-            // Conditional Incoming Draw Offer Banner (zero vertical waste during normal moves!)
+            // Conditional Mutual Offer Banner (waiting sender with Cancel, or incoming Accept / Decline)
             AnimatedVisibility(
-                visible = incomingDrawOffer,
+                visible = myPendingOffer != null,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.accentGold.copy(alpha = 0.16f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "${oppPlayer?.bestName ?: "Opponent"} offered a draw",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Surface(
-                        onClick = { onRespondToDraw(true) },
-                        shape = CircleShape,
-                        color = colors.secondary
-                    ) {
-                        Text(
-                            text = "Accept",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                myPendingOffer?.let { sent ->
+                    val oppLabel = oppPlayer?.bestName ?: oppSide.label
+                    val waitingText = if (sent.isResign) {
+                        "Resign offer sent • Waiting for $oppLabel…"
+                    } else {
+                        "Draw offer sent • Waiting for $oppLabel…"
                     }
-                    Surface(
-                        onClick = { onRespondToDraw(false) },
-                        shape = CircleShape,
-                        color = colors.danger.copy(alpha = 0.22f)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.primaryContainer.copy(alpha = 0.55f))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Decline",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = colors.danger,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            text = waitingText,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onCancelPendingOffer()
+                            },
+                            enabled = !uiState.isOfferActionInFlight,
+                            shape = CircleShape,
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(1.dp, colors.hairline),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("chess_cancel_offer_button")
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = incomingOffer != null,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                incomingOffer?.let { offer ->
+                    val senderName = offer.offeredByName.ifBlank { oppPlayer?.bestName ?: "Opponent" }
+                    val isResignOffer = offer.isResign
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (isResignOffer) colors.dangerContainer.copy(alpha = 0.45f)
+                                else colors.accentGold.copy(alpha = 0.16f)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (isResignOffer) "@$senderName offered to Resign" else "@$senderName offered a Draw",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isResignOffer) {
+                            Text(
+                                text = "Accepting ends the match as your win",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onRespondToOffer(false)
+                                },
+                                enabled = !uiState.isOfferActionInFlight,
+                                shape = CircleShape,
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chess_decline_offer_button")
+                            ) {
+                                Text(
+                                    text = "Decline",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.danger,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onRespondToOffer(true)
+                                },
+                                enabled = !uiState.isOfferActionInFlight,
+                                shape = CircleShape,
+                                color = if (isResignOffer) colors.primary else colors.secondary,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chess_accept_offer_button")
+                            ) {
+                                Text(
+                                    text = if (isResignOffer) "Accept Resign" else "Accept Draw",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1240,13 +1375,13 @@ fun ChessGameScreen(
                     Box(
                         modifier = boardModifier
                             .onSizeChanged { boardSizePx = it.width }
-                            .pointerInput(game.fen, isMyTurn, isFlipped, pendingPromotion, boardSizePx, isReviewingHistory) {
+                            .pointerInput(game.fen, canLocalPlayerMove, isFlipped, pendingPromotion, boardSizePx, isReviewingHistory) {
                                 detectTapGestures { offset ->
                                     if (isReviewingHistory) {
                                         reviewPlyIndex = null
                                         return@detectTapGestures
                                     }
-                                    if (!isMyTurn || pendingPromotion != null || boardSizePx <= 0) return@detectTapGestures
+                                    if (!canLocalPlayerMove || pendingPromotion != null || boardSizePx <= 0) return@detectTapGestures
                                     val cellPx = boardSizePx / 8f
                                     val col = (offset.x / cellPx).toInt().coerceIn(0, 7)
                                     val row = (offset.y / cellPx).toInt().coerceIn(0, 7)
@@ -1278,10 +1413,10 @@ fun ChessGameScreen(
                                     }
                                 }
                             }
-                            .pointerInput(game.fen, isMyTurn, isFlipped, pendingPromotion, boardSizePx, isReviewingHistory) {
+                            .pointerInput(game.fen, canLocalPlayerMove, isFlipped, pendingPromotion, boardSizePx, isReviewingHistory) {
                                 detectDragGestures(
                                     onDragStart = { startOffset ->
-                                        if (isReviewingHistory || !isMyTurn || pendingPromotion != null || boardSizePx <= 0) {
+                                        if (isReviewingHistory || !canLocalPlayerMove || pendingPromotion != null || boardSizePx <= 0) {
                                             return@detectDragGestures
                                         }
                                         val cellPx = boardSizePx / 8f
@@ -1504,7 +1639,7 @@ fun ChessGameScreen(
                                     }
                                 }
 
-                                // 140ms Gliding Piece + Castling Rook
+                                // 200ms Gliding Piece + Castling Rook
                                 val gFrom = glideFromSq
                                 val gTo = glideToSq
                                 val gPiece = glidePiece
@@ -1628,6 +1763,7 @@ fun ChessGameScreen(
                                                 Surface(
                                                     onClick = {
                                                         pendingPromotion = null
+                                                        if (!canLocalPlayerMove) return@Surface
                                                         val isCap = ChessEngineHelper.getLegalTargetsFrom(game.fen, promo.fromSquare)
                                                             .firstOrNull { it.toSquare == promo.toSquare }?.isCapture == true
                                                         lastLocalSfxMoveSeq = game.moveSeq + 1
@@ -1687,11 +1823,10 @@ fun ChessGameScreen(
             }
 
             // 6. Slim Single-Row Bottom Action Dock (Draw, Resign, Quick Emoji Tray)
-            val alreadyOfferedDraw = if (isLocalPassAndPlay) {
-                game.drawOfferByUid.isNotBlank() && game.drawOfferByUid == room.playerForSide(activeSide)?.uid
-            } else {
-                game.drawOfferByUid == currentUserId
-            }
+            val myDrawOfferSent = myPendingOffer?.isDraw == true
+            val myResignOfferSent = myPendingOffer?.isResign == true
+            val incomingDrawOffer = incomingOffer?.isDraw == true
+            val isAnyOfferPending = pendingOffer != null
             Column(modifier = Modifier.fillMaxWidth()) {
                 AnimatedVisibility(
                     visible = showEmojiTray,
@@ -1741,14 +1876,16 @@ fun ChessGameScreen(
                             icon = Icons.Rounded.Handshake,
                             label = when {
                                 incomingDrawOffer -> "Accept Draw"
-                                alreadyOfferedDraw -> "Draw Sent"
+                                myDrawOfferSent -> "Draw Sent"
                                 else -> "Offer Draw"
                             },
-                            highlighted = incomingDrawOffer || alreadyOfferedDraw,
-                            enabled = game.phaseEnum == ChessRoomStatus.PLAYING && !alreadyOfferedDraw,
+                            highlighted = incomingDrawOffer || myDrawOfferSent,
+                            enabled = game.phaseEnum == ChessRoomStatus.PLAYING &&
+                                !uiState.isOfferActionInFlight &&
+                                (!isAnyOfferPending || incomingDrawOffer),
                             onClick = {
                                 FeedbackManager.playUiTap()
-                                if (incomingDrawOffer) onRespondToDraw(true) else onOfferDraw()
+                                if (incomingDrawOffer) onRespondToOffer(true) else onOfferDraw()
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -1757,9 +1894,12 @@ fun ChessGameScreen(
 
                         ChessDockActionButton(
                             icon = Icons.Rounded.Flag,
-                            label = "Resign",
+                            label = if (myResignOfferSent) "Resign Sent" else "Resign",
                             danger = true,
-                            enabled = game.phaseEnum == ChessRoomStatus.PLAYING,
+                            highlighted = myResignOfferSent,
+                            enabled = game.phaseEnum == ChessRoomStatus.PLAYING &&
+                                !uiState.isOfferActionInFlight &&
+                                !isAnyOfferPending,
                             onClick = {
                                 FeedbackManager.playUiTap()
                                 showResignDialog = true
@@ -2108,13 +2248,24 @@ fun ChessGameScreen(
     }
 
     if (showResignDialog) {
+        val isOnlineMatch = !room.meta.isLocalPassAndPlay && roomCode.isNotBlank()
         AlertDialog(
             onDismissRequest = { showResignDialog = false },
             containerColor = colors.surface,
-            title = { Text("Resign Match?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    if (isOnlineMatch) "Send Resign Offer?" else "Resign Match?",
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Text(
-                    "Your opponent will win this game by resignation. You can still rematch right after.",
+                    if (isOnlineMatch) {
+                        "Your opponent must accept before the match ends. Accepting ends the match as their win."
+                    } else {
+                        "Your opponent will win this game by resignation. You can still rematch right after."
+                    },
                     color = colors.textSecondary
                 )
             },
@@ -2125,7 +2276,7 @@ fun ChessGameScreen(
                         onResign()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.danger)
-                ) { Text("Resign", color = Color.White) }
+                ) { Text(if (isOnlineMatch) "Send Offer" else "Resign", color = Color.White) }
             },
             dismissButton = {
                 TextButton(onClick = { showResignDialog = false }) { Text("Cancel") }

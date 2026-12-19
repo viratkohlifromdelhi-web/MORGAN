@@ -421,7 +421,28 @@ object AppNotificationManager {
             return
         }
 
-        if (!canPostNotifications(ctx)) return
+        if (!canPostNotifications(ctx)) {
+            val reason = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                "Blocked: POST_NOTIFICATIONS permission denied"
+            } else {
+                "Blocked: app notifications disabled in system settings"
+            }
+            android.util.Log.w("AppNotificationMgr", reason)
+            if (forceSystemAlert) {
+                PushDiagnosticsStore.recordDoubleTickResult(ctx, reason)
+            }
+            return
+        }
+        if (!PermissionHelper.isNotificationChannelEnabled(ctx, CHANNEL_CHAT_MESSAGES)) {
+            val reason = "Blocked: Chat Messages notification channel is muted/disabled"
+            android.util.Log.w("AppNotificationMgr", reason)
+            if (forceSystemAlert) {
+                PushDiagnosticsStore.recordDoubleTickResult(ctx, reason)
+            }
+            return
+        }
 
         appendMessageToBuffer(
             ctx = ctx,
@@ -744,6 +765,7 @@ object AppNotificationManager {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPublicVersion(publicNotification)
             .setGroup(GROUP_KEY_MORGAN_CHAT)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setOnlyAlertOnce(onlyAlertOnce)
             .setAutoCancel(true)
             .setContentIntent(openPendingIntent)
@@ -777,10 +799,28 @@ object AppNotificationManager {
                     )
                     .setGroup(GROUP_KEY_MORGAN_CHAT)
                     .setGroupSummary(true)
+                    .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                     .setAutoCancel(true)
                     .setContentIntent(summaryPendingIntent)
                     .build()
                 nm.notify(SUMMARY_CHAT_NOTIFICATION_ID, summary)
+            }
+        }.onFailure { err ->
+            android.util.Log.e("AppNotificationMgr", "Rich notification notify failed: ${err.message}", err)
+            PushDiagnosticsStore.recordDoubleTickResult(ctx, "Notify fallback: ${err.javaClass.simpleName}")
+            runCatching {
+                val fallback = NotificationCompat.Builder(ctx, CHANNEL_CHAT_MESSAGES)
+                    .setSmallIcon(R.drawable.ic_stat_morgan)
+                    .setColor(MORGAN_TERRACOTTA_COLOR)
+                    .setContentTitle(meta.title)
+                    .setContentText(latest.text)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .setAutoCancel(true)
+                    .setContentIntent(openPendingIntent)
+                    .build()
+                NotificationManagerCompat.from(ctx).notify(notificationId, fallback)
             }
         }
     }

@@ -645,7 +645,10 @@ class SnakesRepository(
             var committedRoomMode = room.meta.mode
             var committedRollerName = room.players[rollerUid]?.bestName ?: "Winner"
 
-            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).commitRoomTransactionWithRetry(
+                retryBackoffsMs = longArrayOf(100L, 220L),
+                singleAttemptTimeoutMs = 4_500L
+            ) { data ->
                 val liveRoom = parseRoomFromMutableData(data, roomCode)
                 if (liveRoom.meta.status != SnakesRoomStatus.PLAYING ||
                     liveRoom.game.phase != SnakesGamePhase.ROLLING

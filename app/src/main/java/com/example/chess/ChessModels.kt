@@ -203,15 +203,64 @@ data class ChessPlayer(
         get() = displayName.trim().ifBlank { username.trim().ifBlank { "Player" } }
 }
 
+enum class ChessPendingOfferType(val wire: String) {
+    DRAW("DRAW"),
+    RESIGN("RESIGN");
+
+    companion object {
+        fun fromWire(raw: String?): ChessPendingOfferType? = when {
+            raw.equals("DRAW", ignoreCase = true) -> DRAW
+            raw.equals("RESIGN", ignoreCase = true) -> RESIGN
+            else -> null
+        }
+    }
+}
+
+@Immutable
+data class ChessPendingOffer(
+    val type: String = ChessPendingOfferType.DRAW.wire,
+    val offeredByUid: String = "",
+    val offeredByName: String = "",
+    val offerId: String = "",
+    val createdAt: Long = 0L
+) {
+    val typeEnum: ChessPendingOfferType? get() = ChessPendingOfferType.fromWire(type)
+    val isDraw: Boolean get() = typeEnum == ChessPendingOfferType.DRAW
+    val isResign: Boolean get() = typeEnum == ChessPendingOfferType.RESIGN
+    val isValid: Boolean get() = typeEnum != null && offeredByUid.isNotBlank() && offerId.isNotBlank()
+}
+
+@Immutable
+data class ChessOfferResponse(
+    val status: String = "",
+    val type: String = "",
+    val byUid: String = "",
+    val byName: String = "",
+    val seq: String = "",
+    val createdAt: Long = 0L
+)
+
+@Immutable
+data class ChessLastMove(
+    val from: String = "",
+    val to: String = "",
+    val promotion: String? = null,
+    val byUid: String = "",
+    val moveSeq: Int = 0
+)
+
 @Immutable
 data class ChessGameState(
     val phase: String = ChessRoomStatus.WAITING.wire,
     val fen: String = ChessEngineHelper.INITIAL_FEN,
     val turnSide: String = ChessSide.WHITE.wire,
+    val whiteUid: String = "",
+    val blackUid: String = "",
     val moveSeq: Int = 0,
     val lastMoveUci: String = "",
     val lastMoveSan: String = "",
     val lastMoveEvent: String = "MOVE",
+    val lastMove: ChessLastMove? = null,
     val checkedKingSquare: String = "",
     val moveHistorySan: List<String> = emptyList(),
     val fenHistory: List<String> = emptyList(),
@@ -223,16 +272,19 @@ data class ChessGameState(
     val turnStartedAt: Long = 0L,
     val lastTurnStartedAt: Long = 0L,
     val drawOfferByUid: String = "",
+    val pendingOffer: ChessPendingOffer? = null,
+    val lastOfferResponse: ChessOfferResponse? = null,
     val winnerUid: String = "",
     val winnerSide: String = "",
     val resultReason: String = "",
+    val endReason: String = "",
     val rematchReady: Map<String, Boolean> = emptyMap()
 ) {
     val phaseEnum: ChessRoomStatus get() = ChessRoomStatus.fromWire(phase)
     val turnSideEnum: ChessSide get() = ChessSide.fromWire(turnSide)
     val effectiveTurnStartedAt: Long get() = if (lastTurnStartedAt > 0L) lastTurnStartedAt else turnStartedAt
-    val lastMoveFrom: String? get() = lastMoveUci.takeIf { it.length >= 4 }?.substring(0, 2)
-    val lastMoveTo: String? get() = lastMoveUci.takeIf { it.length >= 4 }?.substring(2, 4)
+    val lastMoveFrom: String? get() = lastMove?.from?.takeIf { it.length == 2 } ?: lastMoveUci.takeIf { it.length >= 4 }?.substring(0, 2)
+    val lastMoveTo: String? get() = lastMove?.to?.takeIf { it.length == 2 } ?: lastMoveUci.takeIf { it.length >= 4 }?.substring(2, 4)
 }
 
 @Immutable
@@ -292,8 +344,23 @@ data class ChessRoom(
     fun playerForSide(side: ChessSide): ChessPlayer? =
         players.values.firstOrNull { it.sideEnum == side }
 
+    fun resolvedWhiteUid(): String = game.whiteUid.ifBlank { whitePlayer?.uid.orEmpty() }
+
+    fun resolvedBlackUid(): String = game.blackUid.ifBlank { blackPlayer?.uid.orEmpty() }
+
+    fun mySideOrNull(uid: String): ChessSide? {
+        if (uid.isBlank()) return null
+        val wUid = resolvedWhiteUid()
+        val bUid = resolvedBlackUid()
+        return when {
+            wUid.isNotBlank() && uid == wUid -> ChessSide.WHITE
+            bUid.isNotBlank() && uid == bUid -> ChessSide.BLACK
+            else -> players[uid]?.sideEnum
+        }
+    }
+
     fun mySide(uid: String): ChessSide =
-        players[uid]?.sideEnum ?: ChessSide.WHITE
+        mySideOrNull(uid) ?: ChessSide.WHITE
 }
 
 @Immutable
@@ -323,6 +390,8 @@ data class ChessUiState(
     val room: ChessRoom? = null,
     val isLoadingRoom: Boolean = false,
     val roomMissingConfirmed: Boolean = false,
+    val isMoveCommitInFlight: Boolean = false,
+    val isOfferActionInFlight: Boolean = false,
     val errorMessage: String? = null
 )
 

@@ -64,14 +64,25 @@ object PushDispatcher {
             .build()
     }
 
-    // Fast in-memory recipient token cache to avoid sequential Firestore reads on every message send
-    private val cachedRecipientTokens = ConcurrentHashMap<String, List<String>>()
+    private data class CachedRecipientTokens(
+        val tokens: List<String>,
+        val fetchedAtMs: Long
+    )
+
+    private const val RECIPIENT_TOKEN_TTL_MS = 2L * 60L * 1_000L
+    private const val TOKEN_SELF_HEAL_INTERVAL_MS = 6L * 60L * 60L * 1_000L
+
+    // TTL-bounded recipient token cache so rotated/reinstalled device tokens refresh automatically
+    private val cachedRecipientTokens = ConcurrentHashMap<String, CachedRecipientTokens>()
 
     @Volatile
     private var appContextRef: Context? = null
 
     @Volatile
     private var cachedLocalToken: String? = null
+
+    @Volatile
+    private var lastSelfHealAttemptMs: Long = 0L
 
     fun bindContext(context: Context) {
         appContextRef = context.applicationContext
@@ -90,6 +101,32 @@ object PushDispatcher {
 
         scope.launch {
             refreshFcmTokenNow(appCtx, cleanUid)
+        }
+    }
+
+    /**
+     * Lightweight foreground self-heal: re-syncs this device's FCM token if no valid token is saved,
+     * the previous sync failed, or the last successful sync is older than [maxAgeMs].
+     */
+    fun syncFcmTokenIfStale(
+        context: Context,
+        uid: String,
+        displayName: String = "",
+        maxAgeMs: Long = TOKEN_SELF_HEAL_INTERVAL_MS
+    ) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        val now = System.currentTimeMillis()
+        if (now - lastSelfHealAttemptMs < 30_000L) return
+        val snap = PushDiagnosticsStore.readSnapshot(appCtx)
+        val hasValidToken = snap.fcmToken.isNotBlank()
+        val lastSyncOk = snap.lastTokenSyncStatus.contains("Synced", ignoreCase = true)
+        val isStale = snap.lastTokenSyncAt <= 0L || (now - snap.lastTokenSyncAt) >= maxAgeMs
+        if (!hasValidToken || !lastSyncOk || isStale) {
+            lastSelfHealAttemptMs = now
+            syncFcmToken(appCtx, cleanUid, displayName)
         }
     }
 
@@ -205,6 +242,15 @@ object PushDispatcher {
         scope.launch {
             saveFcmTokenInternal(appCtx, cleanUid, cleanToken)
         }
+    }
+
+    suspend fun saveFcmTokenBlocking(context: Context, uid: String, token: String) {
+        val cleanUid = uid.trim()
+        val cleanToken = token.trim()
+        if (cleanUid.isBlank() || cleanToken.isBlank()) return
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        saveFcmTokenInternal(appCtx, cleanUid, cleanToken)
     }
 
     private suspend fun saveFcmTokenInternal(appCtx: Context, uid: String, token: String) {
@@ -701,38 +747,29 @@ object PushDispatcher {
             emptySet()
         }
 
+        val now = System.currentTimeMillis()
         for (uid in recipientUids.take(32)) {
             if (enforceBlockList && uid in senderBlockedUids) {
                 Log.d(TAG, "Skipping push to blocked user $uid")
                 continue
             }
 
-            // 1. Instant in-memory cache hit from AppPreloader.usersById (0ms, zero Firestore round-trip)
+            // 1. Respect cached block status immediately
             val cachedProfile = preloaded[uid]
-            if (cachedProfile != null) {
-                if (enforceBlockList && senderId.isNotBlank() && senderId in cachedProfile.blockedUids) {
-                    Log.d(TAG, "Skipping push: cached recipient $uid blocked sender $senderId")
-                    continue
-                }
-                val fromProfile = LinkedHashSet<String>()
-                cachedProfile.fcmToken.trim().takeIf { it.isNotBlank() }?.let { fromProfile.add(it) }
-                cachedProfile.fcmTokens.map { it.trim() }.filter { it.isNotBlank() }.forEach { fromProfile.add(it) }
-                if (fromProfile.isNotEmpty()) {
-                    val tokenList = fromProfile.toList()
-                    cachedRecipientTokens[uid] = tokenList
-                    tokens.addAll(tokenList)
-                    continue
-                }
-            }
-
-            // 2. Warm local token cache hit from previous sends
-            val warmCached = cachedRecipientTokens[uid]
-            if (!warmCached.isNullOrEmpty()) {
-                tokens.addAll(warmCached)
+            if (cachedProfile != null && enforceBlockList && senderId.isNotBlank() && senderId in cachedProfile.blockedUids) {
+                Log.d(TAG, "Skipping push: cached recipient $uid blocked sender $senderId")
                 continue
             }
 
-            // 3. Cache miss ONLY: fall back to a bounded Firestore lookup and cache the result
+            // 2. Short-TTL fresh token cache hit (prevents redundant Firestore reads during rapid bursts)
+            val warmCached = cachedRecipientTokens[uid]
+            if (warmCached != null && warmCached.tokens.isNotEmpty() && (now - warmCached.fetchedAtMs) < RECIPIENT_TOKEN_TTL_MS) {
+                tokens.addAll(warmCached.tokens)
+                continue
+            }
+
+            // 3. TTL expired or cache miss: read fresh tokens from Firestore so rotated/reinstalled devices work immediately
+            var fetchedFresh = false
             if (db != null) {
                 val snap = runCatching {
                     withTimeoutOrNull(2_500L) {
@@ -759,7 +796,23 @@ object PushDispatcher {
                     fetched.addAll(arr)
                     if (fetched.isNotEmpty()) {
                         val tokenList = fetched.toList()
-                        cachedRecipientTokens[uid] = tokenList
+                        cachedRecipientTokens[uid] = CachedRecipientTokens(tokenList, now)
+                        tokens.addAll(tokenList)
+                        fetchedFresh = true
+                    }
+                }
+            }
+
+            // 4. Offline / timeout fallback ONLY: fall back to warm cache or directory profile snapshot
+            if (!fetchedFresh) {
+                if (warmCached != null && warmCached.tokens.isNotEmpty()) {
+                    tokens.addAll(warmCached.tokens)
+                } else if (cachedProfile != null) {
+                    val fromProfile = LinkedHashSet<String>()
+                    cachedProfile.fcmToken.trim().takeIf { it.isNotBlank() }?.let { fromProfile.add(it) }
+                    cachedProfile.fcmTokens.map { it.trim() }.filter { it.isNotBlank() }.forEach { fromProfile.add(it) }
+                    if (fromProfile.isNotEmpty()) {
+                        val tokenList = fromProfile.toList()
                         tokens.addAll(tokenList)
                     }
                 }
@@ -833,6 +886,8 @@ object PushDispatcher {
         val backoffDelaysMs = longArrayOf(0L, 1_000L, 3_000L)
         var lastResult = PushDispatchResult(false, 0, "", tokens.size, "Not attempted")
 
+        var activeIdToken = firebaseIdToken
+        var retriedAuthRefresh = false
         for (attempt in backoffDelaysMs.indices) {
             if (backoffDelaysMs[attempt] > 0L) {
                 delay(backoffDelaysMs[attempt])
@@ -843,8 +898,8 @@ object PushDispatcher {
                 .header("Content-Type", "application/json")
                 .header("apikey", supabaseKey)
                 .header("Authorization", "Bearer $supabaseKey")
-            if (firebaseIdToken.isNotBlank()) {
-                reqBuilder.header("x-firebase-token", firebaseIdToken)
+            if (activeIdToken.isNotBlank()) {
+                reqBuilder.header("x-firebase-token", activeIdToken)
             }
 
             try {
@@ -866,9 +921,34 @@ object PushDispatcher {
                         error = lastResult.error
                     )
                     if (ok) {
+                        val lowerResp = respText.lowercase()
+                        if (lowerResp.contains("unregistered") ||
+                            lowerResp.contains("not_registered") ||
+                            lowerResp.contains("notregistered") ||
+                            lowerResp.contains("invalid_registration")
+                        ) {
+                            recipientUids.forEach { cachedRecipientTokens.remove(it) }
+                        }
                         return lastResult
                     }
                     Log.w(TAG, "Push dispatch attempt ${attempt + 1} non-2xx: HTTP ${res.code} | ${respText.take(320)}")
+                    recipientUids.forEach { cachedRecipientTokens.remove(it) }
+                    if (res.code == 401 && !retriedAuthRefresh) {
+                        retriedAuthRefresh = true
+                        val refreshed = runCatching {
+                            withTimeoutOrNull(5_000L) {
+                                FirebaseProvider.getAuth(appContextRef).getOrNull()
+                                    ?.currentUser
+                                    ?.getIdToken(true)
+                                    ?.await()
+                                    ?.token
+                            }
+                        }.getOrNull()?.trim().orEmpty()
+                        if (refreshed.isNotBlank()) {
+                            activeIdToken = refreshed
+                            continue
+                        }
+                    }
                     // Don't retry client 4xx errors (except 408 / 429)
                     if (res.code in 400..499 && res.code != 408 && res.code != 429) {
                         return lastResult

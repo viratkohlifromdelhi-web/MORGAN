@@ -136,6 +136,8 @@ class ChessViewModel(
             )
         )
 
+        val whiteUid = if (p1Side == ChessSide.WHITE) p1Uid else p2Uid
+        val blackUid = if (p1Side == ChessSide.BLACK) p1Uid else p2Uid
         val localRoom = ChessRoom(
             meta = ChessRoomMeta(
                 roomCode = roomCode,
@@ -154,6 +156,8 @@ class ChessViewModel(
                 phase = ChessRoomStatus.PLAYING.wire,
                 fen = ChessEngineHelper.INITIAL_FEN,
                 turnSide = ChessSide.WHITE.wire,
+                whiteUid = whiteUid,
+                blackUid = blackUid,
                 moveSeq = 0,
                 fenHistory = listOf(ChessEngineHelper.INITIAL_FEN),
                 whiteTimeMs = tc.initialMs,
@@ -162,7 +166,10 @@ class ChessViewModel(
                 isUnlimited = tc.isUnlimited,
                 timeControlLabel = tc.label,
                 turnStartedAt = nowMs,
-                lastTurnStartedAt = nowMs
+                lastTurnStartedAt = nowMs,
+                pendingOffer = null,
+                lastOfferResponse = null,
+                endReason = ""
             )
         )
         _uiState.value = ChessUiState(
@@ -247,6 +254,16 @@ class ChessViewModel(
                         )
                     }
                 } else {
+                    val currentRoom = _uiState.value.room
+                    val isStaleRegression = currentRoom != null &&
+                        !currentRoom.meta.isLocalPassAndPlay &&
+                        currentRoom.meta.roomCode == room.meta.roomCode &&
+                        currentRoom.game.phaseEnum == ChessRoomStatus.PLAYING &&
+                        room.game.phaseEnum == ChessRoomStatus.PLAYING &&
+                        room.game.moveSeq < currentRoom.game.moveSeq
+                    if (isStaleRegression) {
+                        return@collect
+                    }
                     _uiState.update {
                         it.copy(
                             room = room,
@@ -277,19 +294,22 @@ class ChessViewModel(
     }
 
     fun makeMove(fromSquare: String, toSquare: String, promotionPiece: String? = null) {
-        val room = _uiState.value.room ?: return
+        val state = _uiState.value
+        val room = state.room ?: return
         val game = room.game
         val isLocal = room.meta.isLocalPassAndPlay
+        if (game.phaseEnum != ChessRoomStatus.PLAYING) return
+
         val actingSide = if (isLocal) {
             game.turnSideEnum
         } else {
-            val me = room.players[currentUserId] ?: return
-            if (me.sideEnum != game.turnSideEnum) return
-            me.sideEnum
+            if (state.isMoveCommitInFlight) return
+            val mySide = room.mySideOrNull(currentUserId) ?: return
+            if (mySide != game.turnSideEnum) return
+            mySide
         }
-        if (game.phaseEnum != ChessRoomStatus.PLAYING) return
 
-        val optimistic = ChessEngineHelper.applyMove(
+        val validated = ChessEngineHelper.applyMove(
             fen = game.fen,
             moveHistorySan = game.moveHistorySan,
             fromSquare = fromSquare,
@@ -298,13 +318,48 @@ class ChessViewModel(
             fenHistory = game.fenHistory
         ) ?: return
 
+        if (!isLocal) {
+            // Online PvP: never mutate local board state speculatively. Wait for authoritative RTDB transaction.
+            val myDisplayName = room.players[currentUserId]?.bestName.orEmpty()
+            val expectedSeq = game.moveSeq
+            val targetRoomCode = room.meta.roomCode
+            _uiState.update { it.copy(isMoveCommitInFlight = true, errorMessage = null) }
+            viewModelScope.launch {
+                try {
+                    val res = repository.makeMove(
+                        room = room,
+                        myUid = currentUserId,
+                        myDisplayName = myDisplayName,
+                        fromSquare = fromSquare,
+                        toSquare = toSquare,
+                        promotionPiece = promotionPiece,
+                        expectedMoveSeq = expectedSeq
+                    )
+                    res.onFailure { err ->
+                        _uiState.update { current ->
+                            if (current.activeRoomCode == targetRoomCode) {
+                                current.copy(errorMessage = err.message ?: "Move could not be committed.")
+                            } else current
+                        }
+                    }
+                } finally {
+                    _uiState.update { current ->
+                        if (current.activeRoomCode == targetRoomCode) {
+                            current.copy(isMoveCommitInFlight = false)
+                        } else current
+                    }
+                }
+            }
+            return
+        }
+
         val nowServerMs = ChessClockEngine.nowServerMs()
         val tc = room.meta.timeControlEnum
         val isUnlimited = game.isUnlimited || tc.isUnlimited
         val incrementMs = if (game.incrementMs > 0L) game.incrementMs else tc.incrementMs
         var nextWhiteMs = game.whiteTimeMs
         var nextBlackMs = game.blackTimeMs
-        if (!isUnlimited && game.effectiveTurnStartedAt > 0L && (!isLocal || game.moveSeq > 0)) {
+        if (!isUnlimited && game.effectiveTurnStartedAt > 0L && game.moveSeq > 0) {
             val elapsed = (nowServerMs - game.effectiveTurnStartedAt).coerceAtLeast(0L)
             if (actingSide == ChessSide.WHITE) {
                 nextWhiteMs = ((nextWhiteMs - elapsed).coerceAtLeast(0L)) + incrementMs
@@ -313,55 +368,94 @@ class ChessViewModel(
             }
         }
 
-        val isTerminal = optimistic.eventType in setOf("CHECKMATE", "STALEMATE", "DRAW", "THREEFOLD", "FIFTY_MOVE", "INSUFFICIENT")
+        val isTerminal = validated.gameOutcome != ChessEngineHelper.OUTCOME_ONGOING
         val nextPhase = if (isTerminal) ChessRoomStatus.FINISHED.wire else ChessRoomStatus.PLAYING.wire
-        val nextWinnerSide = if (optimistic.eventType == "CHECKMATE") actingSide.wire else ""
-        val nextWinnerUid = if (optimistic.eventType == "CHECKMATE") {
-            room.playerForSide(actingSide)?.uid.orEmpty()
-        } else ""
-        val nextReason = when (optimistic.eventType) {
-            "CHECKMATE" -> "Checkmate"
-            "STALEMATE" -> "Stalemate"
-            "THREEFOLD" -> "Threefold repetition"
-            "FIFTY_MOVE" -> "50-move rule"
-            "INSUFFICIENT" -> "Insufficient material"
-            "DRAW" -> "Draw"
-            else -> ""
+        var nextWinnerSide = ""
+        var nextWinnerUid = ""
+        var nextReason = ""
+        var nextEndReason = ""
+        if (isTerminal) {
+            when (validated.gameOutcome) {
+                ChessEngineHelper.OUTCOME_CHECKMATE_WHITE -> {
+                    nextWinnerSide = ChessSide.WHITE.wire
+                    nextWinnerUid = room.resolvedWhiteUid()
+                    nextReason = "Checkmate"
+                    nextEndReason = "CHECKMATE"
+                }
+                ChessEngineHelper.OUTCOME_CHECKMATE_BLACK -> {
+                    nextWinnerSide = ChessSide.BLACK.wire
+                    nextWinnerUid = room.resolvedBlackUid()
+                    nextReason = "Checkmate"
+                    nextEndReason = "CHECKMATE"
+                }
+                ChessEngineHelper.OUTCOME_STALEMATE -> {
+                    nextReason = "Stalemate"
+                    nextEndReason = "STALEMATE"
+                }
+                ChessEngineHelper.OUTCOME_DRAW_INSUFFICIENT -> {
+                    nextReason = "Insufficient Material"
+                    nextEndReason = "DRAW_INSUFFICIENT"
+                }
+                ChessEngineHelper.OUTCOME_DRAW_REPETITION -> {
+                    nextReason = "Threefold Repetition"
+                    nextEndReason = "DRAW_REPETITION"
+                }
+                ChessEngineHelper.OUTCOME_DRAW_50_MOVE -> {
+                    nextReason = "50-Move Rule"
+                    nextEndReason = "DRAW_50_MOVE"
+                }
+            }
         }
 
+        val actorUid = room.playerForSide(actingSide)?.uid ?: currentUserId
+        val actorName = room.players[actorUid]?.bestName ?: actingSide.label
+        val existingOffer = game.pendingOffer?.takeIf { it.isValid }
+        val declinedOfferResponse = if (existingOffer != null && existingOffer.offeredByUid != actorUid) {
+            ChessOfferResponse(
+                status = "DECLINED",
+                type = existingOffer.type,
+                byUid = actorUid,
+                byName = actorName,
+                seq = existingOffer.offerId,
+                createdAt = nowServerMs
+            )
+        } else game.lastOfferResponse
+
+        val nextMoveSeq = game.moveSeq + 1
         val nextRoom = room.copy(
             meta = if (isTerminal) room.meta.copy(status = ChessRoomStatus.FINISHED.wire, lastActivityAt = nowServerMs) else room.meta,
             game = game.copy(
                 phase = nextPhase,
-                fen = optimistic.newFen,
+                fen = validated.newFen,
                 turnSide = actingSide.opposite.wire,
-                moveSeq = game.moveSeq + 1,
-                lastMoveUci = optimistic.uci,
-                lastMoveSan = optimistic.san,
-                lastMoveEvent = optimistic.eventType,
-                checkedKingSquare = optimistic.checkedKingSquare.orEmpty(),
-                moveHistorySan = game.moveHistorySan + optimistic.san,
-                fenHistory = (game.fenHistory + optimistic.positionKey).takeLast(120),
+                moveSeq = nextMoveSeq,
+                lastMoveUci = validated.uci,
+                lastMoveSan = validated.san,
+                lastMoveEvent = validated.eventType,
+                lastMove = ChessLastMove(
+                    from = fromSquare.lowercase(),
+                    to = toSquare.lowercase(),
+                    promotion = promotionPiece?.lowercase(),
+                    byUid = actorUid,
+                    moveSeq = nextMoveSeq
+                ),
+                checkedKingSquare = validated.checkedKingSquare.orEmpty(),
+                moveHistorySan = game.moveHistorySan + validated.san,
+                fenHistory = (game.fenHistory + validated.positionKey).takeLast(120),
                 whiteTimeMs = nextWhiteMs,
                 blackTimeMs = nextBlackMs,
                 turnStartedAt = nowServerMs,
                 lastTurnStartedAt = nowServerMs,
                 drawOfferByUid = "",
+                pendingOffer = null,
+                lastOfferResponse = declinedOfferResponse,
                 winnerUid = nextWinnerUid,
                 winnerSide = nextWinnerSide,
-                resultReason = nextReason
+                resultReason = nextReason,
+                endReason = nextEndReason
             )
         )
         _uiState.update { it.copy(room = nextRoom, errorMessage = null) }
-
-        if (!isLocal) {
-            viewModelScope.launch {
-                val res = repository.makeMove(room, currentUserId, fromSquare, toSquare, promotionPiece)
-                res.onFailure { err ->
-                    _uiState.update { it.copy(room = room, errorMessage = err.message) }
-                }
-            }
-        }
     }
 
     fun claimTimeout(timedOutSide: ChessSide) {
@@ -415,49 +509,41 @@ class ChessViewModel(
     }
 
     fun offerDraw() {
-        val room = _uiState.value.room ?: return
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return
+        if (room.game.pendingOffer?.isValid == true) return
         if (room.meta.isLocalPassAndPlay) {
-            if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return
-            val nextOffer = room.playerForSide(room.game.turnSideEnum)?.uid ?: currentUserId
-            _uiState.update {
-                it.copy(room = room.copy(game = room.game.copy(drawOfferByUid = nextOffer)))
-            }
-            return
-        }
-        val code = _uiState.value.activeRoomCode ?: return
-        viewModelScope.launch { repository.offerDraw(code, currentUserId) }
-    }
-
-    fun respondToDraw(accept: Boolean) {
-        val room = _uiState.value.room ?: return
-        if (room.meta.isLocalPassAndPlay) {
+            val actorUid = room.playerForSide(room.game.turnSideEnum)?.uid ?: currentUserId
+            val actorName = room.players[actorUid]?.bestName ?: room.game.turnSideEnum.label
+            val nowMs = System.currentTimeMillis()
+            val offer = ChessPendingOffer(
+                type = ChessPendingOfferType.DRAW.wire,
+                offeredByUid = actorUid,
+                offeredByName = actorName,
+                offerId = "loc_draw_$nowMs",
+                createdAt = nowMs
+            )
             _uiState.update {
                 it.copy(
-                    room = if (accept) {
-                        room.copy(
-                            meta = room.meta.copy(status = ChessRoomStatus.FINISHED.wire),
-                            game = room.game.copy(
-                                phase = ChessRoomStatus.FINISHED.wire,
-                                drawOfferByUid = "",
-                                winnerUid = "",
-                                winnerSide = "",
-                                resultReason = "Draw by agreement"
-                            )
+                    room = room.copy(
+                        game = room.game.copy(
+                            drawOfferByUid = actorUid,
+                            pendingOffer = offer
                         )
-                    } else {
-                        room.copy(game = room.game.copy(drawOfferByUid = ""))
-                    }
+                    )
                 )
             }
             return
         }
-        viewModelScope.launch { repository.respondToDraw(room, currentUserId, accept) }
+        sendOnlineOffer(ChessPendingOfferType.DRAW)
     }
 
     fun resign() {
-        val room = _uiState.value.room ?: return
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return
         if (room.meta.isLocalPassAndPlay) {
-            if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return
             val winnerSide = room.game.turnSideEnum.opposite
             val winnerUid = room.playerForSide(winnerSide)?.uid.orEmpty()
             _uiState.update {
@@ -468,15 +554,170 @@ class ChessViewModel(
                             phase = ChessRoomStatus.FINISHED.wire,
                             winnerUid = winnerUid,
                             winnerSide = winnerSide.wire,
-                            resultReason = "Resignation"
+                            resultReason = "Resignation",
+                            endReason = "RESIGN_LOCAL",
+                            pendingOffer = null,
+                            drawOfferByUid = ""
                         )
                     )
                 )
             }
             return
         }
-        viewModelScope.launch { repository.resign(room, currentUserId) }
+        if (room.game.pendingOffer?.isValid == true) return
+        sendOnlineOffer(ChessPendingOfferType.RESIGN)
     }
+
+    private fun sendOnlineOffer(type: ChessPendingOfferType) {
+        val state = _uiState.value
+        val room = state.room ?: return
+        val code = state.activeRoomCode ?: return
+        if (state.isOfferActionInFlight) return
+        val myName = room.players[currentUserId]?.bestName.orEmpty().ifBlank { "Player" }
+        _uiState.update { it.copy(isOfferActionInFlight = true, errorMessage = null) }
+        viewModelScope.launch {
+            try {
+                val res = repository.sendOffer(code, currentUserId, myName, type)
+                res.onFailure { err ->
+                    _uiState.update { current ->
+                        if (current.activeRoomCode == code) {
+                            current.copy(errorMessage = err.message ?: "Unable to send offer.")
+                        } else current
+                    }
+                }
+            } finally {
+                _uiState.update { current ->
+                    if (current.activeRoomCode == code) current.copy(isOfferActionInFlight = false) else current
+                }
+            }
+        }
+    }
+
+    fun cancelPendingOffer() {
+        val state = _uiState.value
+        val room = state.room ?: return
+        val offer = room.game.pendingOffer?.takeIf { it.isValid } ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            _uiState.update {
+                it.copy(
+                    room = room.copy(
+                        game = room.game.copy(pendingOffer = null, drawOfferByUid = "")
+                    )
+                )
+            }
+            return
+        }
+        val code = state.activeRoomCode ?: return
+        if (state.isOfferActionInFlight || offer.offeredByUid != currentUserId) return
+        _uiState.update { it.copy(isOfferActionInFlight = true, errorMessage = null) }
+        viewModelScope.launch {
+            try {
+                val res = repository.cancelOffer(code, currentUserId, offer.offerId)
+                res.onFailure { err ->
+                    _uiState.update { current ->
+                        if (current.activeRoomCode == code) {
+                            current.copy(errorMessage = err.message ?: "Unable to cancel offer.")
+                        } else current
+                    }
+                }
+            } finally {
+                _uiState.update { current ->
+                    if (current.activeRoomCode == code) current.copy(isOfferActionInFlight = false) else current
+                }
+            }
+        }
+    }
+
+    fun respondToPendingOffer(accept: Boolean) {
+        val state = _uiState.value
+        val room = state.room ?: return
+        val offer = room.game.pendingOffer?.takeIf { it.isValid } ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            val receiverSide = room.game.turnSideEnum
+            val receiverUid = room.playerForSide(receiverSide)?.uid ?: currentUserId
+            val receiverName = room.players[receiverUid]?.bestName ?: receiverSide.label
+            val nowMs = System.currentTimeMillis()
+            val response = ChessOfferResponse(
+                status = if (accept) "ACCEPTED" else "DECLINED",
+                type = offer.type,
+                byUid = receiverUid,
+                byName = receiverName,
+                seq = offer.offerId,
+                createdAt = nowMs
+            )
+            _uiState.update {
+                it.copy(
+                    room = if (accept) {
+                        when (offer.typeEnum) {
+                            ChessPendingOfferType.RESIGN -> room.copy(
+                                meta = room.meta.copy(status = ChessRoomStatus.FINISHED.wire),
+                                game = room.game.copy(
+                                    phase = ChessRoomStatus.FINISHED.wire,
+                                    drawOfferByUid = "",
+                                    pendingOffer = null,
+                                    lastOfferResponse = response,
+                                    winnerUid = receiverUid,
+                                    winnerSide = receiverSide.wire,
+                                    resultReason = "Resignation (Accepted)",
+                                    endReason = "RESIGN_ACCEPTED"
+                                )
+                            )
+                            else -> room.copy(
+                                meta = room.meta.copy(status = ChessRoomStatus.FINISHED.wire),
+                                game = room.game.copy(
+                                    phase = ChessRoomStatus.FINISHED.wire,
+                                    drawOfferByUid = "",
+                                    pendingOffer = null,
+                                    lastOfferResponse = response,
+                                    winnerUid = "",
+                                    winnerSide = "",
+                                    resultReason = "Draw Agreed",
+                                    endReason = "DRAW_ACCEPTED"
+                                )
+                            )
+                        }
+                    } else {
+                        room.copy(
+                            game = room.game.copy(
+                                drawOfferByUid = "",
+                                pendingOffer = null,
+                                lastOfferResponse = response
+                            )
+                        )
+                    }
+                )
+            }
+            return
+        }
+        val code = state.activeRoomCode ?: return
+        if (state.isOfferActionInFlight || offer.offeredByUid == currentUserId) return
+        val myName = room.players[currentUserId]?.bestName.orEmpty().ifBlank { "Player" }
+        _uiState.update { it.copy(isOfferActionInFlight = true, errorMessage = null) }
+        viewModelScope.launch {
+            try {
+                val res = repository.respondToOffer(
+                    room = room,
+                    myUid = currentUserId,
+                    myDisplayName = myName,
+                    expectedOfferId = offer.offerId,
+                    accept = accept
+                )
+                res.onFailure { err ->
+                    _uiState.update { current ->
+                        if (current.activeRoomCode == code) {
+                            current.copy(errorMessage = err.message ?: "Unable to respond to offer.")
+                        } else current
+                    }
+                }
+            } finally {
+                _uiState.update { current ->
+                    if (current.activeRoomCode == code) current.copy(isOfferActionInFlight = false) else current
+                }
+            }
+        }
+    }
+
+    fun respondToDraw(accept: Boolean) = respondToPendingOffer(accept)
 
     fun requestRematch() {
         val room = _uiState.value.room ?: return
@@ -488,6 +729,8 @@ class ChessViewModel(
                 val newName = if (p.uid == "local_p2") "Friend (${newSide.label})" else p.displayName
                 p.copy(side = newSide.wire, displayName = newName)
             }
+            val nextWhiteUid = swappedPlayers.values.firstOrNull { it.sideEnum == ChessSide.WHITE }?.uid.orEmpty()
+            val nextBlackUid = swappedPlayers.values.firstOrNull { it.sideEnum == ChessSide.BLACK }?.uid.orEmpty()
             _uiState.update {
                 it.copy(
                     room = room.copy(
@@ -497,6 +740,8 @@ class ChessViewModel(
                             phase = ChessRoomStatus.PLAYING.wire,
                             fen = ChessEngineHelper.INITIAL_FEN,
                             turnSide = ChessSide.WHITE.wire,
+                            whiteUid = nextWhiteUid,
+                            blackUid = nextBlackUid,
                             moveSeq = 0,
                             fenHistory = listOf(ChessEngineHelper.INITIAL_FEN),
                             whiteTimeMs = tc.initialMs,
@@ -505,7 +750,10 @@ class ChessViewModel(
                             isUnlimited = tc.isUnlimited,
                             timeControlLabel = tc.label,
                             turnStartedAt = nowMs,
-                            lastTurnStartedAt = nowMs
+                            lastTurnStartedAt = nowMs,
+                            pendingOffer = null,
+                            lastOfferResponse = null,
+                            endReason = ""
                         )
                     )
                 )

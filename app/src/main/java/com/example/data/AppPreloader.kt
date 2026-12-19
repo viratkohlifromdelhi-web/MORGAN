@@ -456,8 +456,11 @@ object AppPreloader {
             .filterNot { it.isPendingLocal }
             .sortedBy { messageTimestampMs(it) }
             .takeLast(OfflineSnapshotStore.MAX_MESSAGES_PER_CHAT)
+        if (_cachedMessagesByChatId.value[cleanChatId] == trimmed) {
+            return
+        }
         _cachedMessagesByChatId.update { current ->
-            current + (cleanChatId to trimmed)
+            if (current[cleanChatId] == trimmed) current else current + (cleanChatId to trimmed)
         }
         val latestTs = trimmed.maxOfOrNull { messageTimestampMs(it) } ?: 0L
         if (latestTs > 0L) {

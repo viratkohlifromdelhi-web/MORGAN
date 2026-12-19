@@ -46,6 +46,19 @@ object PermissionHelper {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    fun isNotificationChannelEnabled(
+        context: Context,
+        channelId: String = AppNotificationManager.CHANNEL_CHAT_MESSAGES
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        return runCatching {
+            val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE)
+                as? android.app.NotificationManager ?: return@runCatching true
+            val channel = nm.getNotificationChannel(channelId) ?: return@runCatching true
+            channel.importance != android.app.NotificationManager.IMPORTANCE_NONE
+        }.getOrDefault(true)
+    }
+
     fun isNotificationAllowed(context: Context): Boolean {
         val appCtx = context.applicationContext
         val systemEnabled = runCatching {
@@ -53,7 +66,7 @@ object PermissionHelper {
         }.getOrDefault(true)
         if (!systemEnabled) return false
 
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val permGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 appCtx,
                 Manifest.permission.POST_NOTIFICATIONS
@@ -61,6 +74,8 @@ object PermissionHelper {
         } else {
             true
         }
+        if (!permGranted) return false
+        return isNotificationChannelEnabled(appCtx, AppNotificationManager.CHANNEL_CHAT_MESSAGES)
     }
 
     fun isBatteryUnrestricted(context: Context): Boolean {

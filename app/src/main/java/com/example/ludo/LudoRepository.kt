@@ -790,29 +790,26 @@ class LudoRepository(
                 recentRolls = updatedRecent
             )
 
-            // ONE atomic multi-path updateChildren call (including one-shot clearing of consumed admin override!)
-            val roomUpdates = LinkedHashMap<String, Any?>()
-            roomUpdates["meta/lastActivityAt"] = System.currentTimeMillis()
+            // Commit strictly on `game/` so chat, reactions, and presence heartbeats NEVER abort or
+            // retry a dice roll transaction (eliminating 4-5s roll stalls on live rooms!).
             val shouldResetTurnTimer = outcome.wasTripleSix || game.turnStartedAt <= 0L
-            gameStateToWireMap(nextState, useServerTurnTimestamp = shouldResetTurnTimer).forEach { (k, v) ->
-                roomUpdates["game/$k"] = v
-            }
+            val gameUpdates = gameStateToWireMap(nextState, useServerTurnTimestamp = shouldResetTurnTimer)
+            val sideEffectUpdates = LinkedHashMap<String, Any?>()
+            sideEffectUpdates["meta/lastActivityAt"] = System.currentTimeMillis()
             if (shouldConsumeOverride) {
-                roomUpdates["adminOverrides/nextDice/$seat"] = null
-                roomUpdates["adminOverrides/nextDiceIds/$seat"] = null
+                sideEffectUpdates["adminOverrides/nextDice/$seat"] = null
+                sideEffectUpdates["adminOverrides/nextDiceIds/$seat"] = null
             }
             if (resetMissedTurns && (players[actorUid]?.missedTurns ?: 0) != 0) {
-                roomUpdates["players/$actorUid/missedTurns"] = 0
+                sideEffectUpdates["players/$actorUid/missedTurns"] = 0
             }
 
             val expectedSeq = maxOf(game.seq, game.actionSeq)
-            withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.commitRoomTransactionWithRetry { data ->
-                    val liveMetaStatus = data.child("meta").child("status").value as? String
-                    if (liveMetaStatus != null && liveMetaStatus != LudoRoomStatus.PLAYING.wire) {
-                        return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Match is no longer active.", retryable = false)
-                    }
-                    val liveGame = data.child("game")
+            withTimeout(10_500L) {
+                targetRef.child("game").commitRoomTransactionWithRetry(
+                    retryBackoffsMs = longArrayOf(100L, 220L),
+                    singleAttemptTimeoutMs = 4_500L
+                ) { liveGame ->
                     val liveSeq = (liveGame.child("seq").value as? Number)?.toLong() ?: 0L
                     val liveActionSeq = (liveGame.child("actionSeq").value as? Number)?.toLong() ?: liveSeq
                     val livePhase = liveGame.child("phase").value as? String
@@ -823,10 +820,12 @@ class LudoRepository(
                     if (!matches) {
                         return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Turn already rolled or advanced.", retryable = false)
                     }
-                    data.applyPathUpdates(roomUpdates)
+                    liveGame.applyPathUpdates(gameUpdates)
                     RoomTxOutcome.Applied
                 }
             }
+            // Non-blocking sibling metadata cleanup (never delays revealing the committed dice face).
+            runCatching { targetRef.updateChildren(sideEffectUpdates) }
             Result.success(
                 LudoRollCommitResult(
                     rollId = nextLastRoll.rollId,

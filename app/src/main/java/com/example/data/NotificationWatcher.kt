@@ -299,8 +299,10 @@ object NotificationWatcher {
                     val chatId = doc.id
                     val msgTs = extractChatLastMessageTs(doc).let { if (it > 0L) it else now }
 
-                    // Always acknowledge delivery globally (Home, World, Profile, Ludo, Closed) even if muted
-                    acknowledgePendingDeliveryForChat(db, doc, myUid, msgTs)
+                    // Avoid racing a separate `delivered` write against the open chat's atomic read+delivered update.
+                    if (!ActiveChatTracker.isViewingChatInForeground(chatId)) {
+                        acknowledgePendingDeliveryForChat(db, doc, myUid, msgTs)
+                    }
 
                     val prevTs = lastNotifiedChatTs[chatId] ?: 0L
                     if (msgTs <= prevTs) return@forEach

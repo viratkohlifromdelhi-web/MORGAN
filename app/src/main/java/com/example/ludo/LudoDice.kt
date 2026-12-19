@@ -26,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -56,32 +55,35 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Timing constants for the true 3D projected cube dice roll & settle choreography.
+ * Timing constants for the unified true 3D rounded-cube dice roll & settle choreography.
  */
-internal val LUDO_DICE_TUMBLE_DELAYS_MS: List<Long> = listOf(65L, 65L, 65L, 65L, 65L, 55L)
-internal const val LUDO_DICE_TUMBLE_TOTAL_MS: Long = 380L
-internal const val LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS: Long = 380L
-internal const val LUDO_DICE_AI_MIN_SPIN_MS: Long = 200L
-internal const val LUDO_DICE_SETTLE_MS: Long = 160L
+internal val LUDO_DICE_TUMBLE_DELAYS_MS: List<Long> = listOf(65L, 65L, 65L, 65L, 60L, 50L)
+internal const val LUDO_DICE_TUMBLE_TOTAL_MS: Long = 370L
+internal const val LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS: Long = 340L
+internal const val LUDO_DICE_MAX_OPTIMISTIC_SPIN_MS: Long = 2_600L
+internal const val LUDO_DICE_AI_MIN_SPIN_MS: Long = 190L
+internal const val LUDO_DICE_SETTLE_MS: Long = 150L
 internal const val LUDO_DICE_DECOY_INTERVAL_MS: Long = 65L
-internal val LUDO_DICE_FAST_TUMBLE_DELAYS_MS: List<Long> = listOf(65L, 65L, 70L)
-internal const val LUDO_DICE_FAST_TUMBLE_TOTAL_MS: Long = 200L
+internal val LUDO_DICE_FAST_TUMBLE_DELAYS_MS: List<Long> = listOf(65L, 65L, 60L)
+internal const val LUDO_DICE_FAST_TUMBLE_TOTAL_MS: Long = 190L
 
-private const val CUBE_CAMERA_DIST = 4.6f
-private const val CUBE_ROT_SPEED_X_DEG_PER_SEC = 560f
-private const val CUBE_ROT_SPEED_Y_DEG_PER_SEC = 720f
-private const val CUBE_ROT_SPEED_Z_DEG_PER_SEC = 340f
+// Camera distance & exact worst-case clip-free cube scale:
+// For unit cube vertices (|v| = sqrt(3)), max projected extent at d = 5.6 is:
+//   z* = 3 / 5.6 = 0.5357 -> sqrt(3 - z*^2) * 5.6 / (5.6 - z*) = 1.8213.
+// With CUBE_HALF_SIZE_RATIO = 0.256f and max bounce scale 1.05f:
+//   0.256 * 1.05 * 1.8213 = 0.4896 < 0.50 -> mathematically ZERO corner clipping at any angle.
+// Resting front-face width = 2 * 0.256 * (5.6 / 4.6) = 0.623 * canvasMin.
+private const val CUBE_CAMERA_DIST = 5.6f
+private const val CUBE_HALF_SIZE_RATIO = 0.256f
+private const val CUBE_ROT_SPEED_X_DEG_PER_SEC = 620f
+private const val CUBE_ROT_SPEED_Y_DEG_PER_SEC = 800f
+private const val CUBE_ROT_SPEED_Z_DEG_PER_SEC = 380f
 private const val DEG_TO_RAD = (PI / 180.0).toFloat()
-private const val PIP_POLYGON_SEGMENTS = 12
+private const val PIP_POLYGON_SEGMENTS = 16
 private const val PIP_RADIUS_NORM = 0.155f
-private const val PIP_RADIUS_ONE_NORM = 0.185f
-
-// Tumble half-size ratio relative to canvasMinDim.
-// Max 3D perspective corner distance for unit cube at cameraDist=4.6 is ~1.869 * halfSize.
-// At 0.255f (base 0.238f, bounce peak 0.255f), 0.255 * 1.869 = 0.477 < 0.50 -> mathematically
-// guaranteed 100% inside the Canvas slot with ZERO corner clipping on any angle!
-private const val TUMBLE_HALF_SIZE_BASE_RATIO = 0.238f
-private const val TUMBLE_HALF_SIZE_PEAK_RATIO = 0.255f
+private const val PIP_RADIUS_ONE_NORM = 0.19f
+private const val FACE_PLATE_INSET = 0.055f
+private const val FACE_CORNER_ROUND = 0.22f
 
 private val TERRACOTTA_SIX_PIP = Color(0xFFE4582E)
 private val CRIMSON_ONE_PIP = Color(0xFFD93829)
@@ -89,11 +91,12 @@ private val CHARCOAL_PIP = Color(0xFF1F2430)
 private val GOLD_SIX_BORDER = Color(0xFFF59E0B)
 private val GOLD_SIX_DEEP = Color(0xFFEA580C)
 private val GOLD_SIX_HALO = Color(0xFFFFC93C)
-private val CUBE_BEVEL_STROKE = Color(0xFF8E93A6)
-private val CUBE_SHADE_DARK = Color(0xFFB8BCCB)
-private val CUBE_SHADE_MID = Color(0xFFD5D8E2)
-private val CUBE_IVORY_WHITE = Color(0xFFFFFFFF)
-private val CUBE_GOLD_LIGHT = Color(0xFFFFFDF0)
+private val CUBE_BEVEL_STROKE = Color(0xFF8B91A5)
+private val CUBE_SHELL_DARK = Color(0xFFB5BAC9)
+private val CUBE_SHELL_MID = Color(0xFFD6DAE4)
+private val CUBE_IVORY_LIGHT = Color(0xFFFFFFFF)
+private val CUBE_IVORY_SHADE = Color(0xFFECEAE3)
+private val CUBE_GOLD_LIGHT = Color(0xFFFFFCEF)
 private val CUBE_GOLD_TINT = Color(0xFFFFE59E)
 
 private data class Vec3(val x: Float, val y: Float, val z: Float)
@@ -167,7 +170,8 @@ private data class VisibleProjectedFace(
     val p2: Offset,
     val p3: Offset,
     val avgZ: Float,
-    val normalZ: Float
+    val normalZ: Float,
+    val lightFactor: Float
 )
 
 /**
@@ -226,14 +230,16 @@ internal fun buildDeceleratingTumbleSequence(
     return result
 }
 
-private fun rotatePoint(v: Vec3, cosX: Float, sinX: Float, cosY: Float, sinY: Float, cosZ: Float, sinZ: Float): Vec3 {
-    // Around X
+private fun rotatePoint(
+    v: Vec3,
+    cosX: Float, sinX: Float,
+    cosY: Float, sinY: Float,
+    cosZ: Float, sinZ: Float
+): Vec3 {
     val y1 = v.y * cosX - v.z * sinX
     val z1 = v.y * sinX + v.z * cosX
-    // Around Y
     val x2 = v.x * cosY + z1 * sinY
     val z2 = -v.x * sinY + z1 * cosY
-    // Around Z
     val x3 = x2 * cosZ - y1 * sinZ
     val y3 = x2 * sinZ + y1 * cosZ
     return Vec3(x3, y3, z2)
@@ -258,7 +264,57 @@ private fun bilerp3D(v0: Vec3, v1: Vec3, v2: Vec3, v3: Vec3, s: Float, t: Float)
     )
 }
 
-private fun normalizedFaceNormalZ(v0: Vec3, v1: Vec3, v3: Vec3): Float {
+private fun bilerp2D(p0: Offset, p1: Offset, p2: Offset, p3: Offset, s: Float, t: Float): Offset {
+    val topX = p0.x + (p1.x - p0.x) * s
+    val topY = p0.y + (p1.y - p0.y) * s
+    val botX = p3.x + (p2.x - p3.x) * s
+    val botY = p3.y + (p2.y - p3.y) * s
+    return Offset(
+        topX + (botX - topX) * t,
+        topY + (botY - topY) * t
+    )
+}
+
+private fun buildRoundedQuadPath(
+    path: Path,
+    p0: Offset,
+    p1: Offset,
+    p2: Offset,
+    p3: Offset,
+    inset: Float,
+    roundFrac: Float
+) {
+    val q0 = if (inset > 0f) bilerp2D(p0, p1, p2, p3, inset, inset) else p0
+    val q1 = if (inset > 0f) bilerp2D(p0, p1, p2, p3, 1f - inset, inset) else p1
+    val q2 = if (inset > 0f) bilerp2D(p0, p1, p2, p3, 1f - inset, 1f - inset) else p2
+    val q3 = if (inset > 0f) bilerp2D(p0, p1, p2, p3, inset, 1f - inset) else p3
+
+    fun lerpPt(a: Offset, b: Offset, t: Float): Offset =
+        Offset(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+
+    val s01 = lerpPt(q0, q1, roundFrac)
+    val e01 = lerpPt(q1, q0, roundFrac)
+    val s12 = lerpPt(q1, q2, roundFrac)
+    val e12 = lerpPt(q2, q1, roundFrac)
+    val s23 = lerpPt(q2, q3, roundFrac)
+    val e23 = lerpPt(q3, q2, roundFrac)
+    val s30 = lerpPt(q3, q0, roundFrac)
+    val e30 = lerpPt(q0, q3, roundFrac)
+
+    path.reset()
+    path.moveTo(s01.x, s01.y)
+    path.lineTo(e01.x, e01.y)
+    path.quadraticTo(q1.x, q1.y, s12.x, s12.y)
+    path.lineTo(e12.x, e12.y)
+    path.quadraticTo(q2.x, q2.y, s23.x, s23.y)
+    path.lineTo(e23.x, e23.y)
+    path.quadraticTo(q3.x, q3.y, s30.x, s30.y)
+    path.lineTo(e30.x, e30.y)
+    path.quadraticTo(q0.x, q0.y, s01.x, s01.y)
+    path.close()
+}
+
+private fun faceLighting(v0: Vec3, v1: Vec3, v3: Vec3): Pair<Float, Float> {
     val ux = v1.x - v0.x
     val uy = v1.y - v0.y
     val uz = v1.z - v0.z
@@ -269,18 +325,24 @@ private fun normalizedFaceNormalZ(v0: Vec3, v1: Vec3, v3: Vec3): Float {
     val ny = uz * vx - ux * vz
     val nz = ux * vy - uy * vx
     val len = sqrt(nx * nx + ny * ny + nz * nz)
-    return if (len > 1e-5f) (nz / len) else 0f
+    if (len <= 1e-5f) return 0f to 0.5f
+    val nnx = nx / len
+    val nny = ny / len
+    val nnz = nz / len
+    // Soft studio key light from slightly top-left-front.
+    val lx = -0.26f
+    val ly = -0.34f
+    val lz = 0.90f
+    val dot = (nnx * lx + nny * ly + nnz * lz).coerceIn(0f, 1f)
+    return nnz to dot
 }
 
 /**
- * True 3D projected solid cube die rendered entirely on a single Compose `Canvas` with:
- * - All 6 faces (opposite faces summing to 7) with real 3D Euler rotation & perspective projection
- * - Back-face culling via screen-space cross product + painter's depth sort
- * - Directional normal-based face shading + crisp bevel edges
- * - True 3D-projected foreshortened oval pips interpolated directly on each face
- * - Mathematically bounded tumble scale (`halfSize <= 0.255 * canvasMinDim`) so NO corner can
- *   ever clip or cross the container bounds at any orientation
- * - Zero `Modifier.graphicsLayer { rotationX/Y/Z }` or container clipping!
+ * Unified true 3D rounded-face cube die rendered on a single Compose `Canvas`.
+ *
+ * Uses the EXACT SAME 3D cube geometry, camera projection, beveled rounded face plates,
+ * face tinting, and 3D-projected recessed pips across tumbling, landing, AND resting states —
+ * eliminating all crossfade morphing, size jumps, mismatched outcome faces, and corner clipping.
  */
 @Composable
 fun Ludo3DTumbleDice(
@@ -295,7 +357,7 @@ fun Ludo3DTumbleDice(
     isProminent: Boolean = true,
     tintBody: Boolean = false,
     pauseIdleAnimations: Boolean = false,
-    tumbleDurationMs: Int = 380,
+    tumbleDurationMs: Int = 370,
     hasRolled: Boolean = diceValue in 1..6,
     rollId: Long = 0L,
     isLocalRollPending: Boolean = false,
@@ -312,7 +374,7 @@ fun Ludo3DTumbleDice(
         val pulse = rememberInfiniteTransition(label = "ludo_3d_cube_ready")
         pulse.animateFloat(
             initialValue = 1f,
-            targetValue = 1.055f,
+            targetValue = 1.045f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
@@ -333,8 +395,6 @@ fun Ludo3DTumbleDice(
     val rotZ = remember { Animatable(0f) }
     val hopScale = remember { Animatable(1f) }
     val bouncePhase = remember { mutableFloatStateOf(0f) }
-    // 0f = crisp resting rounded die; 1f = full tumbling 3D projected cube
-    val tumbleBlend = remember { Animatable(if (spinning) 1f else 0f) }
     val specialGlowAlpha = remember { Animatable(0f) }
     var wasSpinning by remember { mutableStateOf(false) }
 
@@ -356,12 +416,9 @@ fun Ludo3DTumbleDice(
             if (!reducedMotion) {
                 coroutineScope {
                     launch {
-                        tumbleBlend.animateTo(1f, tween(durationMillis = 80, easing = FastOutSlowInEasing))
+                        hopScale.animateTo(1.04f, tween(durationMillis = 90, easing = FastOutSlowInEasing))
                     }
-                    launch {
-                        hopScale.animateTo(1.06f, tween(durationMillis = 100, easing = FastOutSlowInEasing))
-                    }
-                    // Stage A: continuous 3D tumble with zero spoilers & smooth bounce arc
+                    // Continuous true 3D tumble with zero spoilers & smooth hop bounce.
                     launch {
                         val startNanos = withFrameNanos { it }
                         var prevNanos = startNanos
@@ -379,7 +436,7 @@ fun Ludo3DTumbleDice(
                             rotX.snapTo(curX)
                             rotY.snapTo(curY)
                             rotZ.snapTo(curZ)
-                            bouncePhase.floatValue = abs(sin(elapsedSec * 7.5f))
+                            bouncePhase.floatValue = abs(sin(elapsedSec * 8.0f))
                         }
                     }
                 }
@@ -391,14 +448,10 @@ fun Ludo3DTumbleDice(
             if (hasRolled && diceValue in 1..6) {
                 val (targetX, targetY) = targetCubeAnglesForFace(diceValue)
                 val isSpecial = diceValue == specialFace && isProminent
-                if (isSpecial) {
-                    specialGlowAlpha.snapTo(1f)
-                } else {
-                    specialGlowAlpha.snapTo(0f)
-                }
 
                 if (!reducedMotion && landedFromSpin) {
-                    // Stage B: Forward-only nearest 360° landing onto exact winning face in 160ms
+                    // Forward-only nearest 360° ease-out onto the exact winning face in 150ms.
+                    // ZERO crossfade or surface swap — the moving face itself settles straight ahead!
                     val finalX = nearestForwardMultiple(rotX.value, targetX)
                     val finalY = nearestForwardMultiple(rotY.value, targetY)
                     val finalZ = nearestForwardMultiple(rotZ.value, 0f)
@@ -417,46 +470,41 @@ fun Ludo3DTumbleDice(
                             rotZ.snapTo(0f)
                         }
                         launch {
-                            tumbleBlend.animateTo(0f, tween(durationMillis = settleMs, easing = FastOutSlowInEasing))
                             bouncePhase.floatValue = 0f
-                        }
-                        launch {
-                            // Tight 1.0 -> 1.07 -> 1.0 landing impact bounce
-                            hopScale.snapTo(1.07f)
+                            hopScale.snapTo(1.045f)
                             hopScale.animateTo(
                                 targetValue = 1f,
                                 animationSpec = spring(
-                                    dampingRatio = 0.56f,
-                                    stiffness = 620f
+                                    dampingRatio = 0.62f,
+                                    stiffness = 680f
                                 )
                             )
                         }
                         if (isSpecial) {
                             launch {
+                                specialGlowAlpha.snapTo(0.95f)
                                 specialGlowAlpha.animateTo(
-                                    targetValue = 0.52f,
-                                    animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                                    targetValue = 0.48f,
+                                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
                                 )
                             }
+                        } else {
+                            specialGlowAlpha.snapTo(0f)
                         }
                     }
                 } else {
                     rotX.snapTo(targetX)
                     rotY.snapTo(targetY)
                     rotZ.snapTo(0f)
-                    tumbleBlend.snapTo(0f)
                     bouncePhase.floatValue = 0f
                     hopScale.snapTo(1f)
-                    if (isSpecial) {
-                        specialGlowAlpha.snapTo(0.52f)
-                    }
+                    specialGlowAlpha.snapTo(if (isSpecial) 0.48f else 0f)
                 }
             } else {
-                // Pre-roll waiting turn state: crisp neutral emblem with zero spoiler
+                // Pre-roll waiting state: exact same front-facing rounded die showing neutral target emblem.
                 rotX.snapTo(0f)
                 rotY.snapTo(0f)
                 rotZ.snapTo(0f)
-                tumbleBlend.snapTo(0f)
                 bouncePhase.floatValue = 0f
                 hopScale.snapTo(1f)
                 specialGlowAlpha.snapTo(0f)
@@ -464,17 +512,16 @@ fun Ludo3DTumbleDice(
         }
     }
 
-    val showNeutral = !spinning && !settledHasValidFace && tumbleBlend.value < 0.02f
+    val showNeutral = !spinning && !settledHasValidFace
     val isSpecialSettled = !spinning && !showNeutral && diceValue == specialFace && isProminent
     val diceAlpha = when {
         spinning || isProminent || canRoll -> 1f
-        showNeutral -> 0.72f
-        else -> 0.84f
+        showNeutral -> 0.78f
+        else -> 0.88f
     }
     val slotSize = touchTargetSize.coerceAtLeast(48.dp)
     val interactionSource = remember { MutableInteractionSource() }
 
-    // Unclipped Box with ZERO graphicsLayer rotation — all 3D projection happens inside Canvas.
     Box(
         modifier = modifier
             .size(slotSize)
@@ -508,71 +555,63 @@ fun Ludo3DTumbleDice(
             val canvasMin = size.minDimension
             val cx = size.width * 0.5f
             val cyBase = size.height * 0.5f
-            val blend = tumbleBlend.value.coerceIn(0f, 1f)
-            val liftFactor = bouncePhase.floatValue * blend
-            val liftPx = liftFactor * 2.5.dp.toPx()
+            val liftFactor = if (spinning) bouncePhase.floatValue else 0f
+            val liftPx = liftFactor * 2.2.dp.toPx()
             val cy = cyBase - liftPx
 
-            // Resting die half-size stays cleanly inside the slot with comfortable margins.
-            val maxRestingHalf = canvasMin * 0.385f
-            val restingHalf = (dieSize.toPx() * 0.5f).coerceAtMost(maxRestingHalf)
-            val tumbleHalf = canvasMin * (
-                TUMBLE_HALF_SIZE_BASE_RATIO +
-                    (TUMBLE_HALF_SIZE_PEAK_RATIO - TUMBLE_HALF_SIZE_BASE_RATIO) * liftFactor
-                )
-            val effectiveScale = (readyScale * hopScale.value).coerceIn(0.92f, 1.09f)
+            // Single unified 3D cube size across spin, landing, AND resting — ZERO size jump!
+            val baseHalf = canvasMin * CUBE_HALF_SIZE_RATIO
+            val effectiveScale = (readyScale * hopScale.value).coerceIn(0.94f, 1.05f)
+            val cubeHalf = baseHalf * effectiveScale
+            val frontFaceHalf = cubeHalf * (CUBE_CAMERA_DIST / (CUBE_CAMERA_DIST - 1f))
 
-            // Contact shadow directly underneath die — shrinks & softens as cube bounces up.
-            val shadowHalfRef = restingHalf * (1f - blend) + tumbleHalf * blend
-            val shadowWidth = shadowHalfRef * (1.88f - 0.32f * liftFactor)
-            val shadowHeight = (shadowHalfRef * 0.42f * (1f - 0.25f * liftFactor)).coerceAtLeast(3.dp.toPx())
-            val shadowCenterY = cyBase + shadowHalfRef * (1.06f + 0.32f * blend)
-            val shadowAlpha = (0.36f - 0.14f * liftFactor).coerceIn(0.14f, 0.42f) * diceAlpha
+            // Grounded oval contact shadow beneath the cube.
+            val shadowWidth = frontFaceHalf * (1.82f - 0.30f * liftFactor)
+            val shadowHeight = (frontFaceHalf * 0.38f * (1f - 0.24f * liftFactor)).coerceAtLeast(3.dp.toPx())
+            val shadowCenterY = cyBase + frontFaceHalf * (1.06f + 0.14f * liftFactor)
+            val shadowAlpha = (0.34f - 0.13f * liftFactor).coerceIn(0.14f, 0.38f) * diceAlpha
             drawOval(
                 color = Color.Black.copy(alpha = shadowAlpha),
                 topLeft = Offset(cx - shadowWidth * 0.5f, shadowCenterY - shadowHeight * 0.5f),
                 size = Size(shadowWidth, shadowHeight)
             )
 
-            // Pure 3D projected solid cube while tumbling or mid-landing.
-            if (blend > 0.01f) {
-                val cubeAlpha = diceAlpha * (blend / 0.25f).coerceIn(0f, 1f)
-                drawProjected3DCube(
-                    cx = cx,
-                    cy = cy,
-                    halfSize = tumbleHalf * (1f + (effectiveScale - 1f) * 0.5f),
-                    rotXDeg = rotX.value,
-                    rotYDeg = rotY.value,
-                    rotZDeg = rotZ.value,
-                    tintBody = tintBody,
-                    accentColor = accentColor,
-                    accentHighlight = accentHighlight,
-                    accentDark = accentDark,
-                    highlightOneAsSpecial = highlightOneAsSpecial,
-                    alpha = cubeAlpha
+            // Soft outer halo behind the bonus face when settled (6 in Ludo, 1 in Snakes).
+            if (isSpecialSettled && specialGlowAlpha.value > 0.02f) {
+                val haloColor = if (highlightOneAsSpecial) CRIMSON_ONE_PIP else GOLD_SIX_HALO
+                val haloR = frontFaceHalf * 1.38f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            haloColor.copy(alpha = 0.50f * specialGlowAlpha.value * diceAlpha),
+                            haloColor.copy(alpha = 0f)
+                        ),
+                        center = Offset(cx, cy),
+                        radius = haloR
+                    ),
+                    center = Offset(cx, cy),
+                    radius = haloR
                 )
             }
 
-            // Crisp rounded-corner resting die (blends seamlessly in at the final 25% of landing).
-            if (blend < 0.99f) {
-                val restAlpha = diceAlpha * ((1f - blend) / 0.30f).coerceIn(0f, 1f)
-                drawSettledDieFace(
-                    cx = cx,
-                    cy = cy,
-                    halfSize = restingHalf * effectiveScale,
-                    faceValue = diceValue,
-                    showNeutral = showNeutral,
-                    canRoll = canRoll,
-                    isSpecialSettled = isSpecialSettled,
-                    specialGlowAlpha = specialGlowAlpha.value,
-                    tintBody = tintBody,
-                    accentColor = accentColor,
-                    accentHighlight = accentHighlight,
-                    accentDark = accentDark,
-                    highlightOneAsSpecial = highlightOneAsSpecial,
-                    alpha = restAlpha
-                )
-            }
+            // ONE unified true 3D rounded cube for tumbling, landing ease, AND resting outcome.
+            drawProjected3DCube(
+                cx = cx,
+                cy = cy,
+                halfSize = cubeHalf,
+                rotXDeg = rotX.value,
+                rotYDeg = rotY.value,
+                rotZDeg = rotZ.value,
+                showNeutralEmblem = showNeutral,
+                highlightCanRoll = canRoll && !spinning,
+                highlightSpecialFace = isSpecialSettled,
+                tintBody = tintBody,
+                accentColor = accentColor,
+                accentHighlight = accentHighlight,
+                accentDark = accentDark,
+                highlightOneAsSpecial = highlightOneAsSpecial,
+                alpha = diceAlpha
+            )
         }
     }
 }
@@ -584,6 +623,9 @@ private fun DrawScope.drawProjected3DCube(
     rotXDeg: Float,
     rotYDeg: Float,
     rotZDeg: Float,
+    showNeutralEmblem: Boolean,
+    highlightCanRoll: Boolean,
+    highlightSpecialFace: Boolean,
     tintBody: Boolean,
     accentColor: Color,
     accentHighlight: Color,
@@ -623,14 +665,15 @@ private fun DrawScope.drawProjected3DCube(
         val v2 = rotated[i2]
         val v3 = rotated[i3]
         val avgZ = (v0.z + v1.z + v2.z + v3.z) * 0.25f
-        val normalZ = normalizedFaceNormalZ(v0, v1, v3)
+        val (normalZ, lightFactor) = faceLighting(v0, v1, v3)
         visibleFaces.add(
             VisibleProjectedFace(
                 face = face,
                 v0 = v0, v1 = v1, v2 = v2, v3 = v3,
                 p0 = p0, p1 = p1, p2 = p2, p3 = p3,
                 avgZ = avgZ,
-                normalZ = normalZ
+                normalZ = normalZ,
+                lightFactor = lightFactor
             )
         )
     }
@@ -638,61 +681,97 @@ private fun DrawScope.drawProjected3DCube(
     // Painter's depth sort: back-most visible face drawn first.
     visibleFaces.sortBy { it.avgZ }
 
-    val bevelWidth = 1.2.dp.toPx()
-    val facePath = Path()
+    val shellPath = Path()
+    val platePath = Path()
     val pipPath = Path()
+    val shellSealStroke = 1.6.dp.toPx()
+    val plateBorderWidth = if (highlightCanRoll || highlightSpecialFace) 1.7.dp.toPx() else 1.0.dp.toPx()
 
     for (item in visibleFaces) {
-        // Directional shading strictly from rotated normal Z component.
-        val light = (0.58f + 0.42f * item.normalZ.coerceIn(0f, 1f))
-        val shadeT = ((light - 0.58f) / 0.42f).coerceIn(0f, 1f)
-        val baseFaceColor = if (tintBody) {
-            lerp(accentDark, accentHighlight, shadeT * 0.85f + 0.15f)
-        } else {
-            val sideShade = lerp(CUBE_SHADE_DARK, CUBE_SHADE_MID, shadeT)
-            lerp(sideShade, CUBE_IVORY_WHITE, shadeT * shadeT)
-        }
-        val edgeColor = if (tintBody) {
-            Color.Black.copy(alpha = 0.42f * alpha)
-        } else {
-            CUBE_BEVEL_STROKE.copy(alpha = (0.78f + 0.18f * (1f - shadeT)) * alpha)
-        }
+        val faceVal = item.face.value
+        val isFrontMost = item === visibleFaces.last()
+        val isSpecialFace = (!highlightOneAsSpecial && faceVal == 6) || (highlightOneAsSpecial && faceVal == 1)
+        val shadeT = item.lightFactor.coerceIn(0f, 1f)
 
-        facePath.reset()
-        facePath.moveTo(item.p0.x, item.p0.y)
-        facePath.lineTo(item.p1.x, item.p1.y)
-        facePath.lineTo(item.p2.x, item.p2.y)
-        facePath.lineTo(item.p3.x, item.p3.y)
-        facePath.close()
+        // 1. Solid rounded-edge outer cube shell — seals edges cleanly so zero cracks appear while spinning.
+        val shellColor = if (tintBody) {
+            lerp(accentDark.copy(alpha = 1f), accentColor, shadeT * 0.55f)
+        } else {
+            val baseShell = if (isSpecialFace && !highlightOneAsSpecial && !showNeutralEmblem) {
+                lerp(Color(0xFFD5A94E), Color(0xFFF3D27C), shadeT)
+            } else {
+                lerp(CUBE_SHELL_DARK, CUBE_SHELL_MID, shadeT)
+            }
+            baseShell
+        }.copy(alpha = alpha)
 
-        drawPath(path = facePath, color = baseFaceColor.copy(alpha = alpha))
+        buildRoundedQuadPath(
+            path = shellPath,
+            p0 = item.p0, p1 = item.p1, p2 = item.p2, p3 = item.p3,
+            inset = 0f,
+            roundFrac = 0.16f
+        )
+        drawPath(path = shellPath, color = shellColor)
         drawPath(
-            path = facePath,
-            color = edgeColor,
-            style = Stroke(width = bevelWidth, join = StrokeJoin.Round)
+            path = shellPath,
+            color = if (tintBody) Color.Black.copy(alpha = 0.34f * alpha) else CUBE_BEVEL_STROKE.copy(alpha = 0.52f * alpha),
+            style = Stroke(width = shellSealStroke, join = StrokeJoin.Round)
         )
 
-        // Subtle inner rim highlight on front-leaning faces for molded ivory depth.
-        if (shadeT > 0.35f) {
-            drawPath(
-                path = facePath,
-                color = Color.White.copy(alpha = (0.28f * shadeT) * alpha),
-                style = Stroke(width = 0.7.dp.toPx(), join = StrokeJoin.Round)
-            )
+        // 2. Molded rounded face plate (IDENTICAL during tumble AND resting — zero crossfade!).
+        val plateStartColor: Color
+        val plateEndColor: Color
+        when {
+            tintBody -> {
+                plateStartColor = lerp(accentColor, accentHighlight, 0.35f + 0.50f * shadeT)
+                plateEndColor = lerp(accentDark, accentColor, 0.25f + 0.55f * shadeT)
+            }
+            isSpecialFace && !highlightOneAsSpecial && !showNeutralEmblem -> {
+                plateStartColor = lerp(Color(0xFFF4E4BA), CUBE_GOLD_LIGHT, shadeT)
+                plateEndColor = lerp(Color(0xFFE7C77C), CUBE_GOLD_TINT, shadeT)
+            }
+            else -> {
+                plateStartColor = lerp(Color(0xFFDCDFE8), CUBE_IVORY_LIGHT, 0.35f + 0.65f * shadeT)
+                plateEndColor = lerp(Color(0xFFC8CDD9), CUBE_IVORY_SHADE, 0.35f + 0.65f * shadeT)
+            }
         }
 
-        // True 3D-projected foreshortened pips living directly on this face's plane.
-        val faceVal = item.face.value
-        val pipColor = when {
-            tintBody -> if (faceVal == 6) Color(0xFFFFF3B0) else Color(0xFFFFFDF7)
-            highlightOneAsSpecial && faceVal == 1 -> CRIMSON_ONE_PIP
-            !highlightOneAsSpecial && faceVal == 1 -> accentColor
-            !highlightOneAsSpecial && faceVal == 6 -> TERRACOTTA_SIX_PIP
-            else -> CHARCOAL_PIP
-        }.copy(alpha = alpha * (0.76f + 0.24f * shadeT))
+        buildRoundedQuadPath(
+            path = platePath,
+            p0 = item.p0, p1 = item.p1, p2 = item.p2, p3 = item.p3,
+            inset = FACE_PLATE_INSET,
+            roundFrac = FACE_CORNER_ROUND
+        )
+        drawPath(
+            path = platePath,
+            brush = Brush.linearGradient(
+                colors = listOf(plateStartColor.copy(alpha = alpha), plateEndColor.copy(alpha = alpha)),
+                start = item.p0,
+                end = item.p2
+            )
+        )
 
-        val rNorm = if (faceVal == 1) PIP_RADIUS_ONE_NORM else PIP_RADIUS_NORM
-        // Unit tangent basis vectors along face local +s and +t (each has length ~1 in unit-cube coords).
+        // Specular bevel rim highlight / accent outline.
+        val rimColor = when {
+            isFrontMost && highlightSpecialFace && !highlightOneAsSpecial ->
+                lerp(GOLD_SIX_BORDER, GOLD_SIX_DEEP, 0.25f)
+            isFrontMost && highlightSpecialFace && highlightOneAsSpecial ->
+                CRIMSON_ONE_PIP
+            isFrontMost && highlightCanRoll ->
+                accentColor
+            tintBody ->
+                Color.White.copy(alpha = 0.26f + 0.16f * shadeT)
+            else ->
+                Color.White.copy(alpha = 0.35f + 0.30f * shadeT)
+        }.copy(alpha = alpha)
+
+        drawPath(
+            path = platePath,
+            color = rimColor,
+            style = Stroke(width = plateBorderWidth, join = StrokeJoin.Round)
+        )
+
+        // 3. Draw face emblem (neutral waiting target OR true 3D-projected recessed pips).
         val ux = ((item.v1.x - item.v0.x) + (item.v2.x - item.v3.x)) * 0.25f
         val uy = ((item.v1.y - item.v0.y) + (item.v2.y - item.v3.y)) * 0.25f
         val uz = ((item.v1.z - item.v0.z) + (item.v2.z - item.v3.z)) * 0.25f
@@ -700,157 +779,118 @@ private fun DrawScope.drawProjected3DCube(
         val vy = ((item.v3.y - item.v0.y) + (item.v2.y - item.v1.y)) * 0.25f
         val vz = ((item.v3.z - item.v0.z) + (item.v2.z - item.v1.z)) * 0.25f
 
+        if (showNeutralEmblem && isFrontMost) {
+            val center = bilerp3D(item.v0, item.v1, item.v2, item.v3, 0.50f, 0.50f)
+            drawProjectedCircle(
+                pipPath = pipPath,
+                center = center,
+                ux = ux, uy = uy, uz = uz,
+                vx = vx, vy = vy, vz = vz,
+                rNorm = 0.42f,
+                cx = cx, cy = cy, halfSize = halfSize,
+                color = accentColor.copy(alpha = (if (highlightCanRoll) 0.32f else 0.20f) * alpha),
+                strokeWidth = 1.6.dp.toPx()
+            )
+            drawProjectedCircle(
+                pipPath = pipPath,
+                center = center,
+                ux = ux, uy = uy, uz = uz,
+                vx = vx, vy = vy, vz = vz,
+                rNorm = 0.21f,
+                cx = cx, cy = cy, halfSize = halfSize,
+                color = accentColor.copy(alpha = (if (highlightCanRoll) 0.94f else 0.58f) * alpha)
+            )
+            continue
+        }
+
+        val pipColor = when {
+            tintBody -> if (faceVal == 6) Color(0xFFFFF3B0) else Color(0xFFFFFDF7)
+            highlightOneAsSpecial && faceVal == 1 -> CRIMSON_ONE_PIP
+            !highlightOneAsSpecial && faceVal == 1 -> accentColor
+            !highlightOneAsSpecial && faceVal == 6 -> TERRACOTTA_SIX_PIP
+            else -> CHARCOAL_PIP
+        }.copy(alpha = alpha * (0.82f + 0.18f * shadeT))
+
+        val rNorm = if (faceVal == 1) PIP_RADIUS_ONE_NORM else PIP_RADIUS_NORM
+        val shadowAlpha = (if (tintBody) 0.36f else 0.16f) * alpha
+        val glintAlpha = (if (tintBody) 0.58f else 0.28f) * alpha
+
         for (st in FACE_PIPS[faceVal]) {
             val pipCenter = bilerp3D(item.v0, item.v1, item.v2, item.v3, st.x, st.y)
-            pipPath.reset()
-            for (k in 0 until PIP_POLYGON_SEGMENTS) {
-                val c = PIP_UNIT_CIRCLE_X[k] * rNorm
-                val s = PIP_UNIT_CIRCLE_Y[k] * rNorm
-                val worldPt = Vec3(
-                    x = pipCenter.x + ux * c + vx * s,
-                    y = pipCenter.y + uy * c + vy * s,
-                    z = pipCenter.z + uz * c + vz * s
-                )
-                val screenPt = projectPoint(worldPt, cx, cy, halfSize)
-                if (k == 0) {
-                    pipPath.moveTo(screenPt.x, screenPt.y)
-                } else {
-                    pipPath.lineTo(screenPt.x, screenPt.y)
-                }
-            }
-            pipPath.close()
-            drawPath(path = pipPath, color = pipColor)
+            // Subtle recessed shadow rim shifted slightly down in the face's local +t plane.
+            val shadowCenter = Vec3(
+                x = pipCenter.x + vx * 0.025f,
+                y = pipCenter.y + vy * 0.025f,
+                z = pipCenter.z + vz * 0.025f
+            )
+            drawProjectedCircle(
+                pipPath = pipPath,
+                center = shadowCenter,
+                ux = ux, uy = uy, uz = uz,
+                vx = vx, vy = vy, vz = vz,
+                rNorm = rNorm * 1.04f,
+                cx = cx, cy = cy, halfSize = halfSize,
+                color = Color.Black.copy(alpha = shadowAlpha)
+            )
+            // Main 3D-projected pip body.
+            drawProjectedCircle(
+                pipPath = pipPath,
+                center = pipCenter,
+                ux = ux, uy = uy, uz = uz,
+                vx = vx, vy = vy, vz = vz,
+                rNorm = rNorm,
+                cx = cx, cy = cy, halfSize = halfSize,
+                color = pipColor
+            )
+            // Tiny top-left specular glint projected inside the exact same 3D plane.
+            val glintCenter = Vec3(
+                x = pipCenter.x - (ux * 0.26f + vx * 0.26f) * rNorm,
+                y = pipCenter.y - (uy * 0.26f + vy * 0.26f) * rNorm,
+                z = pipCenter.z - (uz * 0.26f + vz * 0.26f) * rNorm
+            )
+            drawProjectedCircle(
+                pipPath = pipPath,
+                center = glintCenter,
+                ux = ux, uy = uy, uz = uz,
+                vx = vx, vy = vy, vz = vz,
+                rNorm = rNorm * 0.28f,
+                cx = cx, cy = cy, halfSize = halfSize,
+                color = Color.White.copy(alpha = glintAlpha)
+            )
         }
     }
 }
 
-private fun DrawScope.drawSettledDieFace(
-    cx: Float,
-    cy: Float,
-    halfSize: Float,
-    faceValue: Int,
-    showNeutral: Boolean,
-    canRoll: Boolean,
-    isSpecialSettled: Boolean,
-    specialGlowAlpha: Float,
-    tintBody: Boolean,
-    accentColor: Color,
-    accentHighlight: Color,
-    accentDark: Color,
-    highlightOneAsSpecial: Boolean,
-    alpha: Float
+private fun DrawScope.drawProjectedCircle(
+    pipPath: Path,
+    center: Vec3,
+    ux: Float, uy: Float, uz: Float,
+    vx: Float, vy: Float, vz: Float,
+    rNorm: Float,
+    cx: Float, cy: Float, halfSize: Float,
+    color: Color,
+    strokeWidth: Float? = null
 ) {
-    val side = halfSize * 2f
-    val topLeft = Offset(cx - halfSize, cy - halfSize)
-    val cornerPx = (side * 0.24f).coerceAtMost(10.dp.toPx())
-    val corner = CornerRadius(cornerPx, cornerPx)
-
-    // Radiant amber-gold halo when settled on the bonus face (6 in Ludo, 1 in Snakes).
-    if (isSpecialSettled && specialGlowAlpha > 0.02f) {
-        val pad = 3.2.dp.toPx()
-        val haloColor = if (highlightOneAsSpecial) CRIMSON_ONE_PIP else GOLD_SIX_HALO
-        drawRoundRect(
-            color = haloColor.copy(alpha = 0.46f * specialGlowAlpha * alpha),
-            topLeft = Offset(topLeft.x - pad, topLeft.y - pad),
-            size = Size(side + pad * 2f, side + pad * 2f),
-            cornerRadius = CornerRadius(cornerPx + pad, cornerPx + pad)
+    pipPath.reset()
+    for (k in 0 until PIP_POLYGON_SEGMENTS) {
+        val c = PIP_UNIT_CIRCLE_X[k] * rNorm
+        val s = PIP_UNIT_CIRCLE_Y[k] * rNorm
+        val worldPt = Vec3(
+            x = center.x + ux * c + vx * s,
+            y = center.y + uy * c + vy * s,
+            z = center.z + uz * c + vz * s
         )
-    }
-
-    // Molded ivory / tinted die face gradient.
-    val bodyColors = when {
-        tintBody -> listOf(accentHighlight, accentColor, accentDark)
-        isSpecialSettled && !highlightOneAsSpecial -> listOf(CUBE_GOLD_LIGHT, CUBE_GOLD_TINT)
-        canRoll -> listOf(CUBE_IVORY_WHITE, Color(0xFFF1EFE9))
-        else -> listOf(Color(0xFFFAFBFD), Color(0xFFE3E7F0))
-    }.map { it.copy(alpha = alpha) }
-
-    drawRoundRect(
-        brush = Brush.linearGradient(
-            colors = bodyColors,
-            start = topLeft,
-            end = Offset(topLeft.x + side, topLeft.y + side)
-        ),
-        topLeft = topLeft,
-        size = Size(side, side),
-        cornerRadius = corner
-    )
-
-    // Soft bottom 3D bevel highlight & top specular sheen.
-    drawRoundRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = (if (tintBody) 0.34f else 0.72f) * alpha),
-                Color.Transparent,
-                Color.Black.copy(alpha = (if (tintBody) 0.24f else 0.14f) * alpha)
-            ),
-            startY = topLeft.y,
-            endY = topLeft.y + side
-        ),
-        topLeft = Offset(topLeft.x + 1.2f, topLeft.y + 1.2f),
-        size = Size(side - 2.4f, side - 2.4f),
-        cornerRadius = CornerRadius((cornerPx - 1.2f).coerceAtLeast(2f))
-    )
-
-    // Crisp outer border.
-    val borderColor = when {
-        isSpecialSettled && !highlightOneAsSpecial -> lerp(GOLD_SIX_BORDER, GOLD_SIX_DEEP, 0.25f)
-        isSpecialSettled && highlightOneAsSpecial -> CRIMSON_ONE_PIP
-        canRoll -> accentColor
-        tintBody -> Color.Black.copy(alpha = 0.42f)
-        else -> CUBE_BEVEL_STROKE
-    }.copy(alpha = alpha)
-    drawRoundRect(
-        color = borderColor,
-        topLeft = topLeft,
-        size = Size(side, side),
-        cornerRadius = corner,
-        style = Stroke(width = if (isSpecialSettled || canRoll) 2.2.dp.toPx() else 1.2.dp.toPx())
-    )
-
-    // Exact matching pip positions (s, t in {0.25, 0.50, 0.75}) so landing has zero jump.
-    if (showNeutral) {
-        val ringR = halfSize * 0.44f
-        val dotR = halfSize * 0.22f
-        drawCircle(
-            color = accentColor.copy(alpha = (if (canRoll) 0.34f else 0.20f) * alpha),
-            radius = ringR,
-            center = Offset(cx, cy),
-            style = Stroke(width = 1.6.dp.toPx())
-        )
-        drawCircle(
-            color = accentColor.copy(alpha = (if (canRoll) 0.94f else 0.56f) * alpha),
-            radius = dotR,
-            center = Offset(cx, cy)
-        )
-    } else {
-        val face = faceValue.coerceIn(1, 6)
-        val pipColor = when {
-            tintBody -> if (face == 6) Color(0xFFFFF3B0) else Color(0xFFFFFDF7)
-            highlightOneAsSpecial && face == 1 -> CRIMSON_ONE_PIP
-            !highlightOneAsSpecial && face == 1 -> accentColor
-            !highlightOneAsSpecial && face == 6 -> TERRACOTTA_SIX_PIP
-            else -> CHARCOAL_PIP
-        }.copy(alpha = alpha)
-        val pipR = halfSize * (if (face == 1) PIP_RADIUS_ONE_NORM else PIP_RADIUS_NORM)
-        for (st in FACE_PIPS[face]) {
-            val px = topLeft.x + st.x * side
-            val py = topLeft.y + st.y * side
-            drawCircle(
-                color = Color.Black.copy(alpha = (if (tintBody) 0.40f else 0.16f) * alpha),
-                radius = pipR + 0.6f,
-                center = Offset(px, py + 0.8f)
-            )
-            drawCircle(
-                color = pipColor,
-                radius = pipR,
-                center = Offset(px, py)
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = (if (tintBody) 0.68f else 0.28f) * alpha),
-                radius = pipR * 0.30f,
-                center = Offset(px - pipR * 0.22f, py - pipR * 0.22f)
-            )
+        val screenPt = projectPoint(worldPt, cx, cy, halfSize)
+        if (k == 0) {
+            pipPath.moveTo(screenPt.x, screenPt.y)
+        } else {
+            pipPath.lineTo(screenPt.x, screenPt.y)
         }
+    }
+    pipPath.close()
+    if (strokeWidth != null) {
+        drawPath(path = pipPath, color = color, style = Stroke(width = strokeWidth))
+    } else {
+        drawPath(path = pipPath, color = color)
     }
 }

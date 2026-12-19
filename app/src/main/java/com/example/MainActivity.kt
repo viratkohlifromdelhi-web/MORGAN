@@ -163,6 +163,15 @@ class MainActivity : ComponentActivity() {
         AppNotificationManager.setAppInForeground(true)
         ActiveChatTracker.onAppForegrounded(this)
         FirebaseProvider.wakeRealtimeDatabase(applicationContext)
+        runCatching {
+            val appCtx = applicationContext
+            AppNotificationManager.init(appCtx)
+            val uid = FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.uid
+                ?: PushDiagnosticsStore.getSavedUid(appCtx)
+            if (!uid.isNullOrBlank()) {
+                PushDispatcher.syncFcmTokenIfStale(appCtx, uid)
+            }
+        }
     }
 
     override fun onPause() {

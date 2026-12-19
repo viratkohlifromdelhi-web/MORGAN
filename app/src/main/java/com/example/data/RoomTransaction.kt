@@ -29,20 +29,22 @@ internal class NonRetryableRoomConflict(message: String) : IllegalStateException
  * cleanly without unnecessary retries.
  */
 internal suspend fun DatabaseReference.commitRoomTransactionWithRetry(
+    retryBackoffsMs: LongArray = RTDB_RETRY_BACKOFFS_MS,
+    singleAttemptTimeoutMs: Long = RTDB_SINGLE_TX_TIMEOUT_MS,
     change: (MutableData) -> RoomTxOutcome
 ) {
     var lastError: Throwable? = null
-    val totalAttempts = RTDB_RETRY_BACKOFFS_MS.size + 1
+    val totalAttempts = retryBackoffsMs.size + 1
     for (attempt in 0 until totalAttempts) {
         if (attempt > 0) {
             runCatching { database.goOnline() }
-            delay(RTDB_RETRY_BACKOFFS_MS[attempt - 1])
+            delay(retryBackoffsMs[attempt - 1])
         } else {
             runCatching { database.goOnline() }
         }
         try {
             val deferred = CompletableDeferred<Unit>()
-            withTimeout(RTDB_SINGLE_TX_TIMEOUT_MS) {
+            withTimeout(singleAttemptTimeoutMs) {
                 runTransaction(object : Transaction.Handler {
                     private var outcome: RoomTxOutcome = RoomTxOutcome.Abort("Sync conflict", retryable = true)
                     private var sawData = false

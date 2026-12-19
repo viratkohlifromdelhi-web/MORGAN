@@ -708,13 +708,28 @@ class ChatWorkspaceViewModel(
             if (!enabled) {
                 com.example.data.AppPreloader.cachedChats
             } else {
-                // Keep listening to disk hydration until the first usable query arrives.
-                val remote = kotlinx.coroutines.flow.flow<List<ChatRoom>?> {
-                    emit(null)
-                    repository.observeUserChats(currentUserId).collect { emit(it) }
-                }.flowOn(Dispatchers.Default)
-                combine(remote, com.example.data.AppPreloader.cachedChats) { live, cached ->
-                    live ?: cached
+                // Emit async disk cache until the first live Firestore snapshot arrives, then cancel
+                // cache observation so updateCachedChats/local patches can NEVER loop back into chatsState.
+                val remote = repository.observeUserChats(currentUserId)
+                    .flowOn(Dispatchers.Default)
+                kotlinx.coroutines.flow.channelFlow<List<ChatRoom>> {
+                    var receivedLive = false
+                    val cacheJob = launch {
+                        com.example.data.AppPreloader.cachedChats.collect { cached ->
+                            if (!receivedLive) send(cached)
+                        }
+                    }
+                    try {
+                        remote.collect { liveList ->
+                            if (!receivedLive) {
+                                receivedLive = true
+                                cacheJob.cancel()
+                            }
+                            send(liveList)
+                        }
+                    } finally {
+                        cacheJob.cancel()
+                    }
                 }.distinctUntilChanged()
             }
         },
@@ -806,6 +821,7 @@ class ChatWorkspaceViewModel(
                 emit(UiState.Error(root.localizedMessage ?: "Unable to load conversations"))
             }
         }
+        .distinctUntilChanged()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -1344,11 +1360,13 @@ class ChatWorkspaceViewModel(
                 )
             }
         }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = ActiveMessagesState()
-    )
+    }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = ActiveMessagesState()
+        )
 
     val activeVoiceByChannel: StateFlow<Map<String, List<VoiceParticipant>>> =
         VoiceCallManager.observeAllVoicePresence()
@@ -1500,7 +1518,8 @@ class ChatWorkspaceViewModel(
                         chat.lastMessageSenderId != ChatSchemaConstants.SYSTEM_SENDER_ID
                     val remoteDeliveryCursor = chat.deliveredTimestampMsFor(currentUserId)
                     val localDeliveryCursor = syncedDeliveryCursors[chat.id] ?: 0L
-                    if (isIncoming && incomingTs > 0L && incomingTs > remoteDeliveryCursor && incomingTs > localDeliveryCursor) {
+                    val isViewingResumedChat = _selectedChatId.value == chat.id && _isChatForegroundResumed.value
+                    if (isIncoming && !isViewingResumedChat && incomingTs > 0L && incomingTs > remoteDeliveryCursor && incomingTs > localDeliveryCursor) {
                         syncedDeliveryCursors[chat.id] = incomingTs
                         val otherRecipients = chat.participantIds.filter {
                             it.isNotBlank() && it != chat.lastMessageSenderId
@@ -1540,17 +1559,31 @@ class ChatWorkspaceViewModel(
             combine(activeChat, activeMessagesState, _isChatForegroundResumed) { chat, msgState, resumed ->
                 val current = chat?.takeIf { it.id == msgState.chatId && it.id == _selectedChatId.value }
                 Triple(current, msgState.messages, resumed && current != null)
-            }.collect { (chat, messages, isResumed) ->
+            }
+                .distinctUntilChanged { old, new ->
+                    val oldChat = old.first
+                    val newChat = new.first
+                    old.third == new.third &&
+                        old.second == new.second &&
+                        oldChat?.id == newChat?.id &&
+                        oldChat?.lastMessageTimestampMs == newChat?.lastMessageTimestampMs &&
+                        oldChat?.lastMessageSenderId == newChat?.lastMessageSenderId &&
+                        oldChat?.lastMessageStatus == newChat?.lastMessageStatus &&
+                        oldChat?.unreadCount == newChat?.unreadCount &&
+                        oldChat?.readCursors == newChat?.readCursors &&
+                        oldChat?.deliveryCursors == newChat?.deliveryCursors
+                }
+                .collect { (chat, messages, isResumed) ->
                 if (chat == null) return@collect
 
-                // Immediately bump the active chat to top when a newer received message arrives
+                // Immediately bump the active chat to top when a genuinely newer received message arrives
                 val latestNonPending = messages.lastOrNull { !it.isPendingLocal && !it.isSystemMessage }
                 if (latestNonPending != null) {
                     val msgTs = maxOf(
                         latestNonPending.serverTimestampMs,
                         latestNonPending.createdAt?.toDate()?.time ?: 0L
                     )
-                    if (msgTs > chat.effectiveSortTimestampMs) {
+                    if (msgTs > chat.effectiveSortTimestampMs + 1_000L) {
                         val preview = latestNonPending.text.ifBlank {
                             when (latestNonPending.messageType) {
                                 MessageType.IMAGE -> "Photo"

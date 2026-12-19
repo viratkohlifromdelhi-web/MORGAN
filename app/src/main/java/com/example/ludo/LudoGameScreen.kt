@@ -449,8 +449,10 @@ fun LudoGameScreen(
                         break
                     }
 
-                    if (!latestIsDiceRollingOptimistic && !committedNewRoll && elapsed >= 140L) {
-                        // Transaction failed/aborted: stop spinning cleanly and re-enable roll without freezing turn
+                    if ((!latestIsDiceRollingOptimistic && !committedNewRoll && elapsed >= 140L) ||
+                        (!committedNewRoll && elapsed >= LUDO_DICE_MAX_OPTIMISTIC_SPIN_MS)
+                    ) {
+                        // Transaction failed/aborted or stalled: stop spinning cleanly instead of spinning 4-5s.
                         tumblingSeat = null
                         tumblingIsFast = false
                         diceTumbleUntilElapsedMs = 0L
@@ -2095,7 +2097,7 @@ private fun LudoArenaContent(
         }
 
         // 2. Top Corner Player HUD Row: Visual Top-Left (1) & Visual Top-Right (2)
-        val hasAnimatedCurrentRoll = game.lastRoll.rollId == 0L || game.lastRoll.rollId == lastAnimatedRollId
+        val hasAnimatedCurrentRoll = game.lastRoll.rollId == 0L || game.lastRoll.rollId <= lastAnimatedRollId
         Row(
             modifier = Modifier
                 .fillMaxWidth()

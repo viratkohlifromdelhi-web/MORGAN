@@ -1,7 +1,11 @@
 package com.example.chess
 
 import com.example.data.MAX_ROOM_CHAT_MESSAGES
+import com.example.data.RoomTxOutcome
+import com.example.data.applyPathUpdates
+import com.example.data.childPath
 import com.example.data.commitIfCurrent
+import com.example.data.commitRoomTransactionWithRetry
 import com.example.data.commitSeat
 import com.example.data.pruneRoomChat
 
@@ -11,6 +15,7 @@ import com.example.data.FirebaseProvider
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.MutableData
 import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
 import java.security.SecureRandom
@@ -91,6 +96,8 @@ class ChessRepository {
                     "fen" to ChessEngineHelper.INITIAL_FEN,
                     "turnSide" to ChessSide.WHITE.wire,
                     "activeTurn" to ChessSide.WHITE.wire,
+                    "whiteUid" to (if (hostSide == ChessSide.WHITE) hostUid else ""),
+                    "blackUid" to (if (hostSide == ChessSide.BLACK) hostUid else ""),
                     "moveSeq" to 0,
                     "moveCount" to 0,
                     "lastMoveUci" to "",
@@ -107,9 +114,12 @@ class ChessRepository {
                     "turnStartedAt" to 0L,
                     "lastTurnStartedAt" to 0L,
                     "drawOfferByUid" to "",
+                    "pendingOffer" to null,
+                    "lastOfferResponse" to null,
                     "winnerUid" to "",
                     "winnerSide" to "",
                     "resultReason" to "",
+                    "endReason" to "",
                     "rematchReady" to emptyMap<String, Boolean>()
                 ),
                 "chat" to mapOf(
@@ -202,6 +212,8 @@ class ChessRepository {
                 "game/phase" to ChessRoomStatus.PLAYING.wire,
                 "game/turnSide" to ChessSide.WHITE.wire,
                 "game/activeTurn" to ChessSide.WHITE.wire,
+                "game/whiteUid" to (if (openSide == ChessSide.WHITE) uid else room.resolvedWhiteUid()),
+                "game/blackUid" to (if (openSide == ChessSide.BLACK) uid else room.resolvedBlackUid()),
                 "game/turnStartedAt" to ServerValue.TIMESTAMP,
                 "game/lastTurnStartedAt" to ServerValue.TIMESTAMP,
                 "chat/$msgId" to mapOf(
@@ -288,141 +300,271 @@ class ChessRepository {
         }
     }
 
+    private fun resolveSeatUidFromTx(data: MutableData, side: ChessSide): String {
+        val explicitKey = if (side == ChessSide.WHITE) "game/whiteUid" else "game/blackUid"
+        val explicit = (data.childPath(explicitKey).value as? String)?.trim().orEmpty()
+        if (explicit.isNotBlank()) return explicit
+        for (p in data.childPath("players").children) {
+            val pUid = (p.child("uid").value as? String)?.ifBlank { p.key.orEmpty() } ?: p.key.orEmpty()
+            val pSide = p.child("side").value as? String
+            if (pUid.isNotBlank() && ChessSide.fromWire(pSide) == side) return pUid
+        }
+        return ""
+    }
+
+    private fun readStringList(node: MutableData): List<String> {
+        val raw = node.value
+        return when (raw) {
+            is List<*> -> raw.mapNotNull { it as? String }
+            is Map<*, *> -> raw.entries
+                .sortedBy { (it.key?.toString()?.toIntOrNull() ?: Int.MAX_VALUE) }
+                .mapNotNull { it.value as? String }
+            else -> emptyList()
+        }
+    }
+
     suspend fun makeMove(
         room: ChessRoom,
         myUid: String,
+        myDisplayName: String = "",
         fromSquare: String,
         toSquare: String,
-        promotionPiece: String? = null
+        promotionPiece: String? = null,
+        expectedMoveSeq: Int = room.game.moveSeq
     ): Result<ChessMoveResult> {
         return try {
-            val game = room.game
-            if (game.phaseEnum != ChessRoomStatus.PLAYING) {
-                return Result.failure(IllegalStateException("Match is not active."))
+            val roomCode = room.meta.roomCode
+            if (roomCode.isBlank()) {
+                return Result.failure(IllegalStateException("Invalid room code."))
             }
-            val me = room.players[myUid]
-                ?: return Result.failure(IllegalStateException("You are not seated in this match."))
-            if (me.sideEnum != game.turnSideEnum) {
-                return Result.failure(IllegalStateException("Wait for your turn."))
-            }
-
-            val nowServerMs = ChessClockEngine.nowServerMs()
             val tc = room.meta.timeControlEnum
-            val isUnlimited = game.isUnlimited || tc.isUnlimited
-            val incrementMs = if (game.incrementMs > 0L) game.incrementMs else tc.incrementMs
-            var whiteTime = game.whiteTimeMs
-            var blackTime = game.blackTimeMs
+            val nowServerMs = ChessClockEngine.nowServerMs()
+            var committedResult: ChessMoveResult? = null
+            var committedFinished = false
+            var committedWinnerUid = ""
+            var committedWinnerSide = ""
+            var committedReason = ""
+            var committedPlyCount = 0
+            var timedOutSide: ChessSide? = null
 
-            // Server-offset authoritative deduction + atomic Fischer increment (+5s for 10+5 / 20+5)
-            val turnStart = game.effectiveTurnStartedAt
-            if (!isUnlimited && turnStart > 0L) {
-                val elapsed = (nowServerMs - turnStart).coerceAtLeast(0L)
-                if (me.sideEnum == ChessSide.WHITE) {
-                    whiteTime = (whiteTime - elapsed).coerceAtLeast(0L)
-                    if (whiteTime <= 0L) {
-                        claimTimeout(room, timedOutSide = ChessSide.WHITE)
-                        return Result.failure(IllegalStateException("Time expired!"))
-                    }
-                    whiteTime += incrementMs
-                } else {
-                    blackTime = (blackTime - elapsed).coerceAtLeast(0L)
-                    if (blackTime <= 0L) {
-                        claimTimeout(room, timedOutSide = ChessSide.BLACK)
-                        return Result.failure(IllegalStateException("Time expired!"))
-                    }
-                    blackTime += incrementMs
+            rtdb().reference.child(ROOT_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+                val metaStatus = (data.childPath("meta/status").value as? String).orEmpty()
+                val gamePhase = (data.childPath("game/phase").value as? String)?.ifBlank { metaStatus }.orEmpty()
+                if (ChessRoomStatus.fromWire(gamePhase) != ChessRoomStatus.PLAYING ||
+                    ChessRoomStatus.fromWire(metaStatus) != ChessRoomStatus.PLAYING
+                ) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Match is not active.", retryable = false)
                 }
-            }
 
-            val result = ChessEngineHelper.applyMove(
-                fen = game.fen,
-                moveHistorySan = game.moveHistorySan,
-                fromSquare = fromSquare,
-                toSquare = toSquare,
-                promotionPiece = promotionPiece,
-                fenHistory = game.fenHistory
-            ) ?: return Result.failure(IllegalArgumentException("Illegal chess move."))
-
-            val nextMoveHistory = game.moveHistorySan + result.san
-            val nextFenHistory = (game.fenHistory + result.positionKey).takeLast(120)
-            val nextTurnSide = me.sideEnum.opposite
-
-            val isFinished = result.gameOutcome != ChessEngineHelper.OUTCOME_ONGOING
-            var winnerUid = ""
-            var winnerSide = ""
-            var resultReason = ""
-            if (isFinished) {
-                when (result.gameOutcome) {
-                    ChessEngineHelper.OUTCOME_CHECKMATE_WHITE -> {
-                        winnerSide = ChessSide.WHITE.wire
-                        winnerUid = room.whitePlayer?.uid.orEmpty()
-                        resultReason = "Checkmate"
-                    }
-                    ChessEngineHelper.OUTCOME_CHECKMATE_BLACK -> {
-                        winnerSide = ChessSide.BLACK.wire
-                        winnerUid = room.blackPlayer?.uid.orEmpty()
-                        resultReason = "Checkmate"
-                    }
-                    ChessEngineHelper.OUTCOME_STALEMATE -> resultReason = "Stalemate"
-                    ChessEngineHelper.OUTCOME_DRAW_INSUFFICIENT -> resultReason = "Insufficient Material"
-                    ChessEngineHelper.OUTCOME_DRAW_REPETITION -> resultReason = "Threefold Repetition"
-                    ChessEngineHelper.OUTCOME_DRAW_50_MOVE -> resultReason = "50-Move Rule"
+                val serverMoveSeq = (data.childPath("game/moveSeq").value as? Number)?.toInt()
+                    ?: (data.childPath("game/moveCount").value as? Number)?.toInt()
+                    ?: 0
+                if (serverMoveSeq != expectedMoveSeq) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort(
+                        "Board updated. Please check the latest position.",
+                        retryable = false
+                    )
                 }
+
+                val rawTurn = (data.childPath("game/activeTurn").value as? String)?.takeIf { it.isNotBlank() }
+                    ?: (data.childPath("game/turnSide").value as? String)?.takeIf { it.isNotBlank() }
+                    ?: ChessSide.WHITE.wire
+                val serverTurnSide = ChessSide.fromWire(rawTurn)
+                val whiteUid = resolveSeatUidFromTx(data, ChessSide.WHITE)
+                val blackUid = resolveSeatUidFromTx(data, ChessSide.BLACK)
+                val expectedTurnUid = if (serverTurnSide == ChessSide.WHITE) whiteUid else blackUid
+                if (expectedTurnUid.isBlank() || myUid != expectedTurnUid) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Wait for your turn.", retryable = false)
+                }
+
+                val serverFen = (data.childPath("game/fen").value as? String)?.ifBlank { ChessEngineHelper.INITIAL_FEN }
+                    ?: ChessEngineHelper.INITIAL_FEN
+                val serverMoveHistory = readStringList(data.childPath("game/moveHistorySan"))
+                val serverFenHistory = readStringList(data.childPath("game/fenHistory"))
+                    .ifEmpty { listOf(ChessEngineHelper.positionKey(serverFen)) }
+
+                val serverUnlimited = (data.childPath("game/isUnlimited").value as? Boolean) ?: tc.isUnlimited
+                val serverIncrementMs = (data.childPath("game/incrementMs").value as? Number)?.toLong() ?: tc.incrementMs
+                var whiteTime = (data.childPath("game/whiteTimeMs").value as? Number)?.toLong() ?: tc.initialMs
+                var blackTime = (data.childPath("game/blackTimeMs").value as? Number)?.toLong() ?: tc.initialMs
+                val rawLastStart = (data.childPath("game/lastTurnStartedAt").value as? Number)?.toLong() ?: 0L
+                val rawStart = (data.childPath("game/turnStartedAt").value as? Number)?.toLong() ?: 0L
+                val effectiveStart = if (rawLastStart > 0L) rawLastStart else rawStart
+
+                if (!serverUnlimited && effectiveStart > 0L) {
+                    val elapsed = (nowServerMs - effectiveStart).coerceAtLeast(0L)
+                    if (serverTurnSide == ChessSide.WHITE) {
+                        whiteTime = (whiteTime - elapsed).coerceAtLeast(0L)
+                        if (whiteTime <= 0L) {
+                            timedOutSide = ChessSide.WHITE
+                            return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Time expired!", retryable = false)
+                        }
+                        whiteTime += serverIncrementMs
+                    } else {
+                        blackTime = (blackTime - elapsed).coerceAtLeast(0L)
+                        if (blackTime <= 0L) {
+                            timedOutSide = ChessSide.BLACK
+                            return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Time expired!", retryable = false)
+                        }
+                        blackTime += serverIncrementMs
+                    }
+                }
+
+                val result = ChessEngineHelper.applyMove(
+                    fen = serverFen,
+                    moveHistorySan = serverMoveHistory,
+                    fromSquare = fromSquare,
+                    toSquare = toSquare,
+                    promotionPiece = promotionPiece,
+                    fenHistory = serverFenHistory
+                ) ?: return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Illegal chess move.", retryable = false)
+
+                val nextMoveSeq = serverMoveSeq + 1
+                val nextMoveHistory = serverMoveHistory + result.san
+                val nextFenHistory = (serverFenHistory + result.positionKey).takeLast(120)
+                val nextTurnSide = serverTurnSide.opposite
+
+                val isFinished = result.gameOutcome != ChessEngineHelper.OUTCOME_ONGOING
+                var winnerUid = ""
+                var winnerSide = ""
+                var resultReason = ""
+                var endReason = ""
+                if (isFinished) {
+                    when (result.gameOutcome) {
+                        ChessEngineHelper.OUTCOME_CHECKMATE_WHITE -> {
+                            winnerSide = ChessSide.WHITE.wire
+                            winnerUid = whiteUid
+                            resultReason = "Checkmate"
+                            endReason = "CHECKMATE"
+                        }
+                        ChessEngineHelper.OUTCOME_CHECKMATE_BLACK -> {
+                            winnerSide = ChessSide.BLACK.wire
+                            winnerUid = blackUid
+                            resultReason = "Checkmate"
+                            endReason = "CHECKMATE"
+                        }
+                        ChessEngineHelper.OUTCOME_STALEMATE -> {
+                            resultReason = "Stalemate"
+                            endReason = "STALEMATE"
+                        }
+                        ChessEngineHelper.OUTCOME_DRAW_INSUFFICIENT -> {
+                            resultReason = "Insufficient Material"
+                            endReason = "DRAW_INSUFFICIENT"
+                        }
+                        ChessEngineHelper.OUTCOME_DRAW_REPETITION -> {
+                            resultReason = "Threefold Repetition"
+                            endReason = "DRAW_REPETITION"
+                        }
+                        ChessEngineHelper.OUTCOME_DRAW_50_MOVE -> {
+                            resultReason = "50-Move Rule"
+                            endReason = "DRAW_50_MOVE"
+                        }
+                    }
+                }
+
+                val updates = mutableMapOf<String, Any?>(
+                    "meta/lastActivityAt" to ServerValue.TIMESTAMP,
+                    "game/fen" to result.newFen,
+                    "game/turnSide" to nextTurnSide.wire,
+                    "game/activeTurn" to nextTurnSide.wire,
+                    "game/whiteUid" to whiteUid,
+                    "game/blackUid" to blackUid,
+                    "game/moveSeq" to nextMoveSeq,
+                    "game/moveCount" to nextMoveSeq,
+                    "game/lastMoveUci" to result.uci,
+                    "game/lastMoveSan" to result.san,
+                    "game/lastMoveEvent" to result.eventType,
+                    "game/lastMove" to mapOf(
+                        "from" to fromSquare.lowercase(),
+                        "to" to toSquare.lowercase(),
+                        "promotion" to promotionPiece?.lowercase(),
+                        "byUid" to myUid,
+                        "moveSeq" to nextMoveSeq
+                    ),
+                    "game/checkedKingSquare" to result.checkedKingSquare.orEmpty(),
+                    "game/moveHistorySan" to nextMoveHistory,
+                    "game/fenHistory" to nextFenHistory,
+                    "game/whiteTimeMs" to whiteTime,
+                    "game/blackTimeMs" to blackTime,
+                    "game/incrementMs" to serverIncrementMs,
+                    "game/isUnlimited" to serverUnlimited,
+                    "game/timeControlLabel" to tc.label,
+                    "game/turnStartedAt" to ServerValue.TIMESTAMP,
+                    "game/lastTurnStartedAt" to ServerValue.TIMESTAMP
+                )
+
+                // Playing a move implicitly declines any incoming pendingOffer from the opponent.
+                val offerNode = data.childPath("game/pendingOffer")
+                val offerByUid = (offerNode.child("offeredByUid").value as? String).orEmpty()
+                val offerType = (offerNode.child("type").value as? String).orEmpty()
+                val offerId = (offerNode.child("offerId").value as? String).orEmpty()
+                val legacyDrawBy = (data.childPath("game/drawOfferByUid").value as? String).orEmpty()
+                if (offerByUid.isNotBlank() && offerByUid != myUid) {
+                    updates["game/pendingOffer"] = null
+                    updates["game/drawOfferByUid"] = ""
+                    val safeActorName = myDisplayName.trim()
+                        .ifBlank { room.players[myUid]?.bestName.orEmpty() }
+                        .ifBlank { "Opponent" }
+                    updates["game/lastOfferResponse"] = mapOf(
+                        "status" to "DECLINED",
+                        "type" to offerType.ifBlank { ChessPendingOfferType.DRAW.wire },
+                        "byUid" to myUid,
+                        "byName" to safeActorName,
+                        "seq" to offerId.ifBlank { "mv_$nextMoveSeq" },
+                        "createdAt" to ServerValue.TIMESTAMP
+                    )
+                } else if (legacyDrawBy.isNotBlank() && legacyDrawBy != myUid) {
+                    updates["game/drawOfferByUid"] = ""
+                }
+
+                if (isFinished) {
+                    updates["meta/status"] = ChessRoomStatus.FINISHED.wire
+                    updates["game/phase"] = ChessRoomStatus.FINISHED.wire
+                    updates["game/winnerUid"] = winnerUid
+                    updates["game/winnerSide"] = winnerSide
+                    updates["game/resultReason"] = resultReason
+                    updates["game/endReason"] = endReason
+                    updates["game/pendingOffer"] = null
+                    updates["game/drawOfferByUid"] = ""
+                    updates["game/rematchReady"] = emptyMap<String, Boolean>()
+                }
+
+                data.applyPathUpdates(updates)
+                committedResult = result
+                committedFinished = isFinished
+                committedWinnerUid = winnerUid
+                committedWinnerSide = winnerSide
+                committedReason = resultReason
+                committedPlyCount = nextMoveHistory.size
+                RoomTxOutcome.Applied
             }
 
-            val updates = mutableMapOf<String, Any?>(
-                "meta/lastActivityAt" to ServerValue.TIMESTAMP,
-                "game/fen" to result.newFen,
-                "game/turnSide" to nextTurnSide.wire,
-                "game/activeTurn" to nextTurnSide.wire,
-                "game/moveSeq" to (game.moveSeq + 1),
-                "game/moveCount" to (game.moveSeq + 1),
-                "game/lastMoveUci" to result.uci,
-                "game/lastMoveSan" to result.san,
-                "game/lastMoveEvent" to result.eventType,
-                "game/checkedKingSquare" to result.checkedKingSquare.orEmpty(),
-                "game/moveHistorySan" to nextMoveHistory,
-                "game/fenHistory" to nextFenHistory,
-                "game/whiteTimeMs" to whiteTime,
-                "game/blackTimeMs" to blackTime,
-                "game/incrementMs" to incrementMs,
-                "game/isUnlimited" to isUnlimited,
-                "game/timeControlLabel" to tc.label,
-                "game/turnStartedAt" to ServerValue.TIMESTAMP,
-                "game/lastTurnStartedAt" to ServerValue.TIMESTAMP,
-                "game/drawOfferByUid" to ""
-            )
-
-            if (isFinished) {
-                updates["meta/status"] = ChessRoomStatus.FINISHED.wire
-                updates["game/phase"] = ChessRoomStatus.FINISHED.wire
-                updates["game/winnerUid"] = winnerUid
-                updates["game/winnerSide"] = winnerSide
-                updates["game/resultReason"] = resultReason
-                updates["game/rematchReady"] = emptyMap<String, Boolean>()
+            timedOutSide?.let { side ->
+                claimTimeout(room, timedOutSide = side)
+                return Result.failure(IllegalStateException("Time expired!"))
             }
 
-            rtdb().reference.child(ROOT_ROOMS).child(room.meta.roomCode)
-                .commitIfCurrent(updates, "game/moveSeq" to room.game.moveSeq,
-                    "game/phase" to ChessRoomStatus.PLAYING.wire, "game/turnStartedAt" to room.game.turnStartedAt)
+            val finalResult = committedResult
+                ?: return Result.failure(IllegalStateException("Move could not be committed."))
 
-            if (isFinished) {
+            if (committedFinished) {
+                val me = room.players[myUid]
                 AppAuditLogger.log(
                     category = AppAuditLogger.CAT_CHESS,
                     action = "CHESS_MATCH_FINISHED",
                     actorUid = myUid,
-                    actorUsername = me.username.ifBlank { me.bestName },
-                    summary = "Chess room #${room.meta.roomCode} finished: $resultReason (${nextMoveHistory.size} plies)",
-                    roomCode = room.meta.roomCode,
+                    actorUsername = me?.username?.ifBlank { me.bestName } ?: "Player",
+                    summary = "Chess room #$roomCode finished: $committedReason ($committedPlyCount plies)",
+                    roomCode = roomCode,
                     details = mapOf(
-                        "winnerUid" to winnerUid,
-                        "winnerSide" to winnerSide,
-                        "reason" to resultReason,
-                        "moves" to nextMoveHistory.size
+                        "winnerUid" to committedWinnerUid,
+                        "winnerSide" to committedWinnerSide,
+                        "reason" to committedReason,
+                        "moves" to committedPlyCount
                     )
                 )
             }
-            Result.success(result)
+            Result.success(finalResult)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -453,6 +595,8 @@ class ChessRepository {
                 "game/winnerUid" to winner?.uid.orEmpty(),
                 "game/winnerSide" to winnerSide.wire,
                 "game/resultReason" to "Timeout",
+                "game/endReason" to "TIMEOUT",
+                "game/pendingOffer" to null,
                 "game/drawOfferByUid" to "",
                 "game/rematchReady" to emptyMap<String, Boolean>()
             )
@@ -477,99 +621,229 @@ class ChessRepository {
         }
     }
 
-    suspend fun offerDraw(roomCode: String, myUid: String): Result<Unit> {
+    suspend fun sendOffer(
+        roomCode: String,
+        myUid: String,
+        myDisplayName: String,
+        type: ChessPendingOfferType
+    ): Result<String> {
         return try {
-            val nowMs = System.currentTimeMillis()
-            rtdb().reference.child(ROOT_ROOMS).child(roomCode).updateChildren(
-                mapOf(
-                    "meta/lastActivityAt" to nowMs,
-                    "game/drawOfferByUid" to myUid
+            val offerId = UUID.randomUUID().toString()
+            val safeName = myDisplayName.trim().ifBlank { "Player" }
+            rtdb().reference.child(ROOT_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+                val metaStatus = (data.childPath("meta/status").value as? String).orEmpty()
+                val gamePhase = (data.childPath("game/phase").value as? String)?.ifBlank { metaStatus }.orEmpty()
+                if (ChessRoomStatus.fromWire(gamePhase) != ChessRoomStatus.PLAYING ||
+                    ChessRoomStatus.fromWire(metaStatus) != ChessRoomStatus.PLAYING
+                ) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Match is not active.", retryable = false)
+                }
+                if (data.childPath("players/$myUid").value == null) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("You are not seated in this match.", retryable = false)
+                }
+                val existingOfferId = (data.childPath("game/pendingOffer/offerId").value as? String).orEmpty()
+                if (existingOfferId.isNotBlank()) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("An offer is already pending.", retryable = false)
+                }
+
+                data.applyPathUpdates(
+                    mapOf(
+                        "meta/lastActivityAt" to ServerValue.TIMESTAMP,
+                        "game/pendingOffer" to mapOf(
+                            "type" to type.wire,
+                            "offeredByUid" to myUid,
+                            "offeredByName" to safeName,
+                            "offerId" to offerId,
+                            "createdAt" to ServerValue.TIMESTAMP
+                        ),
+                        "game/drawOfferByUid" to (if (type == ChessPendingOfferType.DRAW) myUid else "")
+                    )
                 )
-            ).await()
-            Result.success(Unit)
+                RoomTxOutcome.Applied
+            }
+            Result.success(offerId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Log.e(TAG, "sendOffer($type) failed", e)
             Result.failure(e)
         }
     }
 
-    suspend fun respondToDraw(room: ChessRoom, myUid: String, accept: Boolean): Result<Unit> {
+    suspend fun cancelOffer(
+        roomCode: String,
+        myUid: String,
+        offerId: String? = null
+    ): Result<Unit> {
         return try {
-            val nowMs = System.currentTimeMillis()
-            val updates = if (accept) {
-                mapOf<String, Any?>(
-                    "meta/status" to ChessRoomStatus.FINISHED.wire,
-                    "meta/lastActivityAt" to nowMs,
-                    "game/phase" to ChessRoomStatus.FINISHED.wire,
-                    "game/drawOfferByUid" to "",
-                    "game/winnerUid" to "",
-                    "game/winnerSide" to "",
-                    "game/resultReason" to "Draw Agreed",
-                    "game/lastMoveEvent" to "DRAW",
-                    "game/rematchReady" to emptyMap<String, Boolean>()
+            rtdb().reference.child(ROOT_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+                val offerNode = data.childPath("game/pendingOffer")
+                val existingBy = (offerNode.child("offeredByUid").value as? String).orEmpty()
+                val existingId = (offerNode.child("offerId").value as? String).orEmpty()
+                if (existingBy.isBlank()) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Applied
+                }
+                if (existingBy != myUid || (!offerId.isNullOrBlank() && existingId != offerId)) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Offer can no longer be cancelled.", retryable = false)
+                }
+                data.applyPathUpdates(
+                    mapOf(
+                        "meta/lastActivityAt" to ServerValue.TIMESTAMP,
+                        "game/pendingOffer" to null,
+                        "game/drawOfferByUid" to ""
+                    )
                 )
-            } else {
-                mapOf<String, Any?>(
-                    "meta/lastActivityAt" to nowMs,
-                    "game/drawOfferByUid" to ""
-                )
+                RoomTxOutcome.Applied
             }
-            rtdb().reference.child(ROOT_ROOMS).child(room.meta.roomCode).updateChildren(updates).await()
-            if (accept) {
-                val me = room.players[myUid]
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "cancelOffer failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun respondToOffer(
+        room: ChessRoom,
+        myUid: String,
+        myDisplayName: String,
+        expectedOfferId: String,
+        accept: Boolean
+    ): Result<Unit> {
+        return try {
+            val roomCode = room.meta.roomCode
+            val safeName = myDisplayName.trim()
+                .ifBlank { room.players[myUid]?.bestName.orEmpty() }
+                .ifBlank { "Player" }
+            var resolvedType = ""
+            var finalized = false
+            var finalizedReason = ""
+            var finalizedWinnerSide = ""
+
+            rtdb().reference.child(ROOT_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+                val metaStatus = (data.childPath("meta/status").value as? String).orEmpty()
+                val gamePhase = (data.childPath("game/phase").value as? String)?.ifBlank { metaStatus }.orEmpty()
+                if (ChessRoomStatus.fromWire(gamePhase) != ChessRoomStatus.PLAYING ||
+                    ChessRoomStatus.fromWire(metaStatus) != ChessRoomStatus.PLAYING
+                ) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Match is already finished.", retryable = false)
+                }
+                if (data.childPath("players/$myUid").value == null) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("You are not seated in this match.", retryable = false)
+                }
+
+                val offerNode = data.childPath("game/pendingOffer")
+                val offerId = (offerNode.child("offerId").value as? String).orEmpty()
+                val offerByUid = (offerNode.child("offeredByUid").value as? String).orEmpty()
+                val offerTypeWire = (offerNode.child("type").value as? String).orEmpty()
+                val offerType = ChessPendingOfferType.fromWire(offerTypeWire)
+                    ?: return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Offer is no longer active.", retryable = false)
+
+                if (expectedOfferId.isNotBlank() && offerId != expectedOfferId) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Offer was updated or cancelled.", retryable = false)
+                }
+                if (offerByUid == myUid) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Wait for your opponent to respond.", retryable = false)
+                }
+
+                resolvedType = offerType.wire
+                val updates = mutableMapOf<String, Any?>(
+                    "meta/lastActivityAt" to ServerValue.TIMESTAMP,
+                    "game/pendingOffer" to null,
+                    "game/drawOfferByUid" to "",
+                    "game/lastOfferResponse" to mapOf(
+                        "status" to (if (accept) "ACCEPTED" else "DECLINED"),
+                        "type" to offerType.wire,
+                        "byUid" to myUid,
+                        "byName" to safeName,
+                        "seq" to offerId,
+                        "createdAt" to ServerValue.TIMESTAMP
+                    )
+                )
+
+                if (accept) {
+                    finalized = true
+                    updates["meta/status"] = ChessRoomStatus.FINISHED.wire
+                    updates["game/phase"] = ChessRoomStatus.FINISHED.wire
+                    updates["game/rematchReady"] = emptyMap<String, Boolean>()
+                    when (offerType) {
+                        ChessPendingOfferType.DRAW -> {
+                            finalizedReason = "Draw Agreed"
+                            updates["game/winnerUid"] = ""
+                            updates["game/winnerSide"] = ""
+                            updates["game/resultReason"] = "Draw Agreed"
+                            updates["game/endReason"] = "DRAW_ACCEPTED"
+                            updates["game/lastMoveEvent"] = "DRAW"
+                        }
+                        ChessPendingOfferType.RESIGN -> {
+                            val mySide = when {
+                                resolveSeatUidFromTx(data, ChessSide.WHITE) == myUid -> ChessSide.WHITE
+                                resolveSeatUidFromTx(data, ChessSide.BLACK) == myUid -> ChessSide.BLACK
+                                else -> room.mySideOrNull(myUid) ?: ChessSide.WHITE
+                            }
+                            finalizedReason = "Resignation (Accepted)"
+                            finalizedWinnerSide = mySide.wire
+                            updates["game/winnerUid"] = myUid
+                            updates["game/winnerSide"] = mySide.wire
+                            updates["game/resultReason"] = "Resignation (Accepted)"
+                            updates["game/endReason"] = "RESIGN_ACCEPTED"
+                            updates["game/lastMoveEvent"] = "RESIGN"
+                        }
+                    }
+                }
+
+                data.applyPathUpdates(updates)
+                RoomTxOutcome.Applied
+            }
+
+            if (finalized) {
                 AppAuditLogger.log(
                     category = AppAuditLogger.CAT_CHESS,
                     action = "CHESS_MATCH_FINISHED",
                     actorUid = myUid,
-                    actorUsername = me?.bestName ?: "Player",
-                    summary = "Chess room #${room.meta.roomCode} ended in Draw Agreed",
-                    roomCode = room.meta.roomCode,
-                    details = mapOf("reason" to "Draw Agreed")
+                    actorUsername = safeName,
+                    summary = "Chess room #$roomCode ended: $finalizedReason",
+                    roomCode = roomCode,
+                    details = buildMap {
+                        put("reason", finalizedReason)
+                        put("offerType", resolvedType)
+                        if (finalizedWinnerSide.isNotBlank()) put("winnerSide", finalizedWinnerSide)
+                    }
                 )
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Log.e(TAG, "respondToOffer failed", e)
             Result.failure(e)
         }
     }
 
-    suspend fun resign(room: ChessRoom, myUid: String): Result<Unit> {
-        return try {
-            if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return Result.success(Unit)
-            val me = room.players[myUid] ?: return Result.success(Unit)
-            val oppSide = me.sideEnum.opposite
-            val opp = room.playerForSide(oppSide)
-            val nowMs = System.currentTimeMillis()
-            val updates = mapOf<String, Any?>(
-                "meta/status" to ChessRoomStatus.FINISHED.wire,
-                "meta/lastActivityAt" to nowMs,
-                "game/phase" to ChessRoomStatus.FINISHED.wire,
-                "game/winnerUid" to opp?.uid.orEmpty(),
-                "game/winnerSide" to oppSide.wire,
-                "game/resultReason" to "Resignation",
-                "game/drawOfferByUid" to "",
-                "game/rematchReady" to emptyMap<String, Boolean>()
-            )
-            rtdb().reference.child(ROOT_ROOMS).child(room.meta.roomCode).updateChildren(updates).await()
-            AppAuditLogger.log(
-                category = AppAuditLogger.CAT_CHESS,
-                action = "CHESS_MATCH_FINISHED",
-                actorUid = myUid,
-                actorUsername = me.bestName,
-                summary = "${me.bestName} resigned in Chess room #${room.meta.roomCode}",
-                roomCode = room.meta.roomCode,
-                details = mapOf("reason" to "Resignation", "winnerSide" to oppSide.wire)
-            )
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
+    suspend fun offerDraw(roomCode: String, myUid: String, myDisplayName: String = "Player"): Result<Unit> =
+        sendOffer(roomCode, myUid, myDisplayName, ChessPendingOfferType.DRAW).map { Unit }
+
+    suspend fun respondToDraw(room: ChessRoom, myUid: String, accept: Boolean, myDisplayName: String = ""): Result<Unit> =
+        respondToOffer(
+            room = room,
+            myUid = myUid,
+            myDisplayName = myDisplayName.ifBlank { room.players[myUid]?.bestName.orEmpty() },
+            expectedOfferId = room.game.pendingOffer?.offerId.orEmpty(),
+            accept = accept
+        )
+
+    /**
+     * In online PvP Chess, resign NEVER terminates immediately — it sends a mutual `RESIGN` offer
+     * via `pendingOffer` and only ends the match when the opponent explicitly taps Accept.
+     */
+    suspend fun resign(room: ChessRoom, myUid: String, myDisplayName: String = ""): Result<Unit> =
+        sendOffer(
+            roomCode = room.meta.roomCode,
+            myUid = myUid,
+            myDisplayName = myDisplayName.ifBlank { room.players[myUid]?.bestName.orEmpty() },
+            type = ChessPendingOfferType.RESIGN
+        ).map { Unit }
 
     suspend fun requestRematch(room: ChessRoom, myUid: String): Result<Unit> {
         return try {
@@ -595,11 +869,14 @@ class ChessRepository {
                     "game/fen" to ChessEngineHelper.INITIAL_FEN,
                     "game/turnSide" to ChessSide.WHITE.wire,
                     "game/activeTurn" to ChessSide.WHITE.wire,
+                    "game/whiteUid" to (room.blackPlayer?.uid.orEmpty()),
+                    "game/blackUid" to (room.whitePlayer?.uid.orEmpty()),
                     "game/moveSeq" to 0,
                     "game/moveCount" to 0,
                     "game/lastMoveUci" to "",
                     "game/lastMoveSan" to "",
                     "game/lastMoveEvent" to "MOVE",
+                    "game/lastMove" to null,
                     "game/checkedKingSquare" to "",
                     "game/moveHistorySan" to emptyList<String>(),
                     "game/fenHistory" to listOf(ChessEngineHelper.positionKey(ChessEngineHelper.INITIAL_FEN)),
@@ -611,9 +888,12 @@ class ChessRepository {
                     "game/turnStartedAt" to ServerValue.TIMESTAMP,
                     "game/lastTurnStartedAt" to ServerValue.TIMESTAMP,
                     "game/drawOfferByUid" to "",
+                    "game/pendingOffer" to null,
+                    "game/lastOfferResponse" to null,
                     "game/winnerUid" to "",
                     "game/winnerSide" to "",
                     "game/resultReason" to "",
+                    "game/endReason" to "",
                     "game/rematchReady" to emptyMap<String, Boolean>()
                 )
                 room.players.values.forEach { p ->
@@ -885,17 +1165,81 @@ class ChessRepository {
         val parsedTcLabel = (gSnap.child("timeControlLabel").value as? String)?.takeIf { it.isNotBlank() }
             ?: meta.timeControlEnum.label
 
+        val parsedWhiteUid = (gSnap.child("whiteUid").value as? String)?.takeIf { it.isNotBlank() }
+            ?: players.values.firstOrNull { it.sideEnum == ChessSide.WHITE }?.uid.orEmpty()
+        val parsedBlackUid = (gSnap.child("blackUid").value as? String)?.takeIf { it.isNotBlank() }
+            ?: players.values.firstOrNull { it.sideEnum == ChessSide.BLACK }?.uid.orEmpty()
+
+        val lastMoveSnap = gSnap.child("lastMove")
+        val parsedLastMove = if (lastMoveSnap.exists()) {
+            val lFrom = lastMoveSnap.child("from").value as? String ?: ""
+            val lTo = lastMoveSnap.child("to").value as? String ?: ""
+            if (lFrom.length == 2 && lTo.length == 2) {
+                ChessLastMove(
+                    from = lFrom,
+                    to = lTo,
+                    promotion = lastMoveSnap.child("promotion").value as? String,
+                    byUid = lastMoveSnap.child("byUid").value as? String ?: "",
+                    moveSeq = (lastMoveSnap.child("moveSeq").value as? Number)?.toInt() ?: 0
+                )
+            } else null
+        } else null
+
+        val legacyDrawBy = gSnap.child("drawOfferByUid").value as? String ?: ""
+        val offerSnap = gSnap.child("pendingOffer")
+        val parsedPendingOffer = if (offerSnap.exists()) {
+            val oType = offerSnap.child("type").value as? String ?: ""
+            val oByUid = offerSnap.child("offeredByUid").value as? String ?: ""
+            val oByName = offerSnap.child("offeredByName").value as? String ?: ""
+            val oId = offerSnap.child("offerId").value as? String ?: ""
+            val oAt = (offerSnap.child("createdAt").value as? Number)?.toLong() ?: 0L
+            ChessPendingOffer(
+                type = oType,
+                offeredByUid = oByUid,
+                offeredByName = oByName,
+                offerId = oId,
+                createdAt = oAt
+            ).takeIf { it.isValid }
+        } else if (legacyDrawBy.isNotBlank()) {
+            ChessPendingOffer(
+                type = ChessPendingOfferType.DRAW.wire,
+                offeredByUid = legacyDrawBy,
+                offeredByName = players[legacyDrawBy]?.bestName ?: "Opponent",
+                offerId = "legacy_$legacyDrawBy",
+                createdAt = 0L
+            )
+        } else null
+
+        val respSnap = gSnap.child("lastOfferResponse")
+        val parsedLastOfferResponse = if (respSnap.exists()) {
+            val rSeq = respSnap.child("seq").value as? String ?: ""
+            val rStatus = respSnap.child("status").value as? String ?: ""
+            if (rSeq.isNotBlank() && rStatus.isNotBlank()) {
+                ChessOfferResponse(
+                    status = rStatus,
+                    type = respSnap.child("type").value as? String ?: "",
+                    byUid = respSnap.child("byUid").value as? String ?: "",
+                    byName = respSnap.child("byName").value as? String ?: "Opponent",
+                    seq = rSeq,
+                    createdAt = (respSnap.child("createdAt").value as? Number)?.toLong() ?: 0L
+                )
+            } else null
+        } else null
+
         val game = ChessGameState(
             phase = gSnap.child("phase").value as? String ?: meta.status,
             fen = (gSnap.child("fen").value as? String)?.ifBlank { ChessEngineHelper.INITIAL_FEN }
                 ?: ChessEngineHelper.INITIAL_FEN,
             turnSide = rawActiveTurn,
+            whiteUid = parsedWhiteUid,
+            blackUid = parsedBlackUid,
             moveSeq = (gSnap.child("moveSeq").value as? Number)?.toInt()
                 ?: (gSnap.child("moveCount").value as? Number)?.toInt()
                 ?: 0,
             lastMoveUci = gSnap.child("lastMoveUci").value as? String ?: "",
             lastMoveSan = gSnap.child("lastMoveSan").value as? String ?: "",
             lastMoveEvent = gSnap.child("lastMoveEvent").value as? String ?: "MOVE",
+            lastMove = parsedLastMove,
             checkedKingSquare = gSnap.child("checkedKingSquare").value as? String ?: "",
             moveHistorySan = moveHistorySan,
             fenHistory = fenHistory,
@@ -906,10 +1250,13 @@ class ChessRepository {
             timeControlLabel = parsedTcLabel,
             turnStartedAt = parsedTurnStartedAt,
             lastTurnStartedAt = parsedLastTurnStartedAt,
-            drawOfferByUid = gSnap.child("drawOfferByUid").value as? String ?: "",
+            drawOfferByUid = parsedPendingOffer?.takeIf { it.isDraw }?.offeredByUid ?: legacyDrawBy,
+            pendingOffer = parsedPendingOffer,
+            lastOfferResponse = parsedLastOfferResponse,
             winnerUid = gSnap.child("winnerUid").value as? String ?: "",
             winnerSide = gSnap.child("winnerSide").value as? String ?: "",
             resultReason = gSnap.child("resultReason").value as? String ?: "",
+            endReason = gSnap.child("endReason").value as? String ?: "",
             rematchReady = rematchReady
         )
 

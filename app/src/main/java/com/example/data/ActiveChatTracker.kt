@@ -294,7 +294,10 @@ object ActiveChatTracker : DefaultLifecycleObserver {
 
         if (cleanChat.isNotBlank() && sentAtMs > 0L) {
             val lastRead = lastReadAtMsByChat[cleanChat] ?: 0L
-            if (lastRead >= sentAtMs) return true
+            // When messageId is present and NOT in the seen ring buffer, tolerate clock skew
+            // between devices so a slightly ahead local clock never drops a brand-new notification.
+            val skewBufferMs = if (cleanMsg.isNotBlank()) 60_000L else 5_000L
+            if (lastRead > sentAtMs + skewBufferMs) return true
         }
         return false
     }

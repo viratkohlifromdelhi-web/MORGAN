@@ -1604,7 +1604,7 @@ class ChatRepository(
         emitAll(
             db.collection("chats")
                 .whereArrayContains("participantIds", uid)
-                .snapshots(MetadataChanges.INCLUDE)
+                .snapshots()
                 .filter { !it.metadata.isFromCache || !it.isEmpty || AppPreloader.cachedChats.value.isEmpty() }
                 .map { snapshot ->
                     snapshot.documents
@@ -1615,6 +1615,7 @@ class ChatRepository(
                                 .thenBy { it.id }
                         )
                 }
+                .distinctUntilChanged()
                 .catch { error ->
                     val firestoreError = unwrapFirestoreException(error)
                     if (firestoreError == null && error is CancellationException) throw error
@@ -2592,7 +2593,7 @@ class ChatRepository(
                 .collection("messages")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(ChatSchemaConstants.INITIAL_MESSAGE_PAGE_SIZE)
-                .snapshots(MetadataChanges.INCLUDE)
+                .snapshots()
                 .map { snapshot ->
                     val docs = snapshot.documents
                     val chronological = docs.mapNotNull { doc -> runCatching { doc.toChatMessage(currentUid) }.getOrNull() }.reversed()
@@ -2605,8 +2606,8 @@ class ChatRepository(
                 }
                 .distinctUntilChanged { old, new ->
                     old.messages == new.messages &&
-                        old.fromCache == new.fromCache &&
-                        old.mightHaveMore == new.mightHaveMore
+                        old.mightHaveMore == new.mightHaveMore &&
+                        (new.messages.isNotEmpty() || old.fromCache == new.fromCache)
                 }
                 .catch { error ->
                     val firestoreError = unwrapFirestoreException(error)
@@ -2651,7 +2652,7 @@ class ChatRepository(
                 .limit(ChatSchemaConstants.INITIAL_MESSAGE_PAGE_SIZE)
         }
         emitAll(
-            query.snapshots(MetadataChanges.INCLUDE)
+            query.snapshots()
                 .map { snapshot ->
                     val docs = snapshot.documents
                     val parsed = docs.mapNotNull { doc -> runCatching { doc.toChatMessage() }.getOrNull() }
@@ -2661,6 +2662,10 @@ class ChatRepository(
                         oldestSnapshot = if (floorMs > 0L) null else docs.lastOrNull(),
                         mightHaveMore = true
                     )
+                }
+                .distinctUntilChanged { old, new ->
+                    old.messages == new.messages &&
+                        old.mightHaveMore == new.mightHaveMore
                 }
                 .catch { error ->
                     val firestoreError = unwrapFirestoreException(error)

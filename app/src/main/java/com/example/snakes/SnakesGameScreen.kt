@@ -715,8 +715,10 @@ fun SnakesGameScreen(
                 val elapsed = nowMs - spinStartMs
                 val rollNow = latestRoom.game.lastRoll
                 val hasNewRoll = rollNow != null && rollNow.rollId.isNotBlank() && rollNow.rollId != lastAnimatedRollId
-                if (!latestIsLocalRollPending && !hasNewRoll && elapsed >= 180L) {
-                    // Online RTDB transaction failed/aborted before committing rollId: cleanly restore ready state
+                if ((!latestIsLocalRollPending && !hasNewRoll && elapsed >= 180L) ||
+                    (!hasNewRoll && elapsed >= com.example.ludo.LUDO_DICE_MAX_OPTIMISTIC_SPIN_MS)
+                ) {
+                    // Online RTDB transaction failed/aborted or stalled: cleanly stop spinning instead of spinning 4-5s.
                     isDiceRolling = false
                     isDiceRollingFast = false
                     displayedTickerText = if (isMyTurn) "Your Turn • Tap Dice" else displayedTickerText
