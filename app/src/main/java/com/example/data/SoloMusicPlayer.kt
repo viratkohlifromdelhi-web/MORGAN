@@ -81,6 +81,9 @@ object SoloMusicPlayer {
     private const val TAG = "SoloMusicPlayer"
     private const val USER_AGENT = "MorganAndroid/1.0"
     private const val STREAM_UNAVAILABLE_MSG = "Stream unavailable — try another station or track"
+    private const val VOICE_DUCK_FACTOR = 0.28f
+    private const val DUCK_DOWN_DURATION_MS = 160L
+    private const val DUCK_UP_DURATION_MS = 360L
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -105,6 +108,15 @@ object SoloMusicPlayer {
 
     @Volatile
     private var progressJob: Job? = null
+
+    @Volatile
+    private var voiceDuckActive: Boolean = false
+
+    @Volatile
+    private var duckMultiplier: Float = 1.0f
+
+    @Volatile
+    private var duckJob: Job? = null
 
     private val _state = MutableStateFlow(SoloPlaybackState())
     val state: StateFlow<SoloPlaybackState> = _state.asStateFlow()
@@ -193,7 +205,7 @@ object SoloMusicPlayer {
         )
 
         ioScope.launch {
-            val mediaUri = resolveMediaUri(rawSource)
+            val mediaUri = resolveMediaUri(rawSource, track.sourceType)
             if (playbackGeneration.get() != generation) return@launch
             activeSourceUsed = mediaUri.toString()
 
@@ -240,7 +252,7 @@ object SoloMusicPlayer {
                     }
                     _state.update { it.copy(status = nextStatus, toastMessage = null) }
                     runCatching {
-                        player.volume = (current.volume / 100f).coerceIn(0f, 1f)
+                        player.volume = effectiveVolumeScalar(current.volume)
                         player.play()
                     }
                     if (!track.isRadio) {
@@ -270,21 +282,58 @@ object SoloMusicPlayer {
 
     fun setVolume(volumePercent: Int) {
         val clamped = volumePercent.coerceIn(0, 100)
-        val scalar = clamped / 100f
         _state.update { it.copy(volume = clamped) }
         mainScope.launch {
-            runCatching { exoPlayer?.volume = scalar }
+            runCatching { exoPlayer?.volume = effectiveVolumeScalar(clamped) }
         }
     }
 
     /**
+     * Smoothly ducks Solo Music playback volume while someone speaks inside an active Agora voice
+     * channel (Smart Auto-Ducking) and gently restores full volume once speech pauses.
+     */
+    fun setVoiceSpeechDucking(active: Boolean) {
+        if (voiceDuckActive == active) return
+        voiceDuckActive = active
+        val target = if (active) VOICE_DUCK_FACTOR else 1.0f
+        val start = duckMultiplier
+        val steps = if (active) 8 else 12
+        val totalMs = if (active) DUCK_DOWN_DURATION_MS else DUCK_UP_DURATION_MS
+        val stepDelayMs = (totalMs / steps).coerceAtLeast(16L)
+
+        duckJob?.cancel()
+        duckJob = mainScope.launch {
+            for (i in 1..steps) {
+                val frac = i.toFloat() / steps.toFloat()
+                duckMultiplier = start + (target - start) * frac
+                runCatching {
+                    exoPlayer?.volume = effectiveVolumeScalar(_state.value.volume)
+                }
+                delay(stepDelayMs)
+            }
+            duckMultiplier = target
+            runCatching {
+                exoPlayer?.volume = effectiveVolumeScalar(_state.value.volume)
+            }
+        }
+    }
+
+    private fun effectiveVolumeScalar(volumePercent: Int): Float {
+        return (volumePercent.coerceIn(0, 100) / 100f) * duckMultiplier.coerceIn(0f, 1f)
+    }
+
+    /**
      * Immediately stops Solo playback. Called both by the user's Stop control
-     * and automatically by [VoiceCallManager.joinChannel] for clean audio handoff into Agora Voice.
+     * and when a Room DJ broadcast explicitly starts playing.
      */
     fun stop() {
         playbackGeneration.incrementAndGet()
         activeTrackRef = null
         activeSourceUsed = ""
+        voiceDuckActive = false
+        duckMultiplier = 1.0f
+        duckJob?.cancel()
+        duckJob = null
         stopProgressTicker()
         _progress.value = SoloPlaybackProgress()
         val currentVolume = _state.value.volume
@@ -299,7 +348,10 @@ object SoloMusicPlayer {
         }
     }
 
-    private suspend fun resolveMediaUri(rawSource: String): Uri {
+    private suspend fun resolveMediaUri(
+        rawSource: String,
+        sourceType: DjSourceType? = null
+    ): Uri {
         val trimmed = rawSource.trim()
         if (!trimmed.startsWith("http://", ignoreCase = true) &&
             !trimmed.startsWith("https://", ignoreCase = true)
@@ -307,7 +359,7 @@ object SoloMusicPlayer {
             val file = File(trimmed.removePrefix("file://"))
             return if (file.exists()) Uri.fromFile(file) else Uri.parse(trimmed)
         }
-        val finalUrl = RoomDjRepository.resolvePlayableStreamUrl(trimmed)
+        val finalUrl = RoomDjRepository.resolvePlayableStreamUrl(trimmed, sourceType)
         return Uri.parse(finalUrl)
     }
 
@@ -319,8 +371,13 @@ object SoloMusicPlayer {
             .setUserAgent(USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(12_000)
-            .setReadTimeoutMs(15_000)
-            .setDefaultRequestProperties(mapOf("Icy-MetaData" to "0"))
+            .setReadTimeoutMs(18_000)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Accept" to "*/*",
+                    "Icy-MetaData" to "0"
+                )
+            )
 
         val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext, httpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
@@ -351,7 +408,7 @@ object SoloMusicPlayer {
             val player = getOrCreatePlayerOnMain(context)
             player.stop()
             player.clearMediaItems()
-            player.volume = (volumePercent / 100f).coerceIn(0f, 1f)
+            player.volume = effectiveVolumeScalar(volumePercent)
             player.setMediaItem(MediaItem.fromUri(mediaUri))
             player.prepare()
             player.playWhenReady = true
@@ -434,12 +491,13 @@ object SoloMusicPlayer {
                 error
             )
 
-            // Automatic recovery #1: For Vault MP3s, evict any corrupt local cache and download fresh copy.
-            if (!activeRetryAttempted && track != null && ctx != null && track.sourceType == DjSourceType.VAULT && track.streamUrl.isNotBlank()) {
+            // Automatic recovery #1: For finite MP3 tracks (Vault & Audius), evict any corrupt local cache
+            // and download a fresh copy to play directly from disk.
+            val cacheName = track?.let { RoomDjRepository.cacheFileNameForTrack(it) }.orEmpty()
+            if (!activeRetryAttempted && track != null && ctx != null && cacheName.isNotBlank() && track.streamUrl.isNotBlank()) {
                 activeRetryAttempted = true
                 val failedSource = activeSourceUsed
                 ioScope.launch {
-                    val cacheName = SharedMusicRepository.cacheFileName(track.id)
                     if (!failedSource.startsWith("http", ignoreCase = true)) {
                         MediaFileCache.evictNamedFile(ctx, cacheName)
                     }

@@ -30,6 +30,7 @@ import com.example.ui.components.KineticStickerPack
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -2448,11 +2449,18 @@ private fun LudoOutOfBoardStatusTicker(
             dotColor = Color(0xFFFFB74D),
             isRetryTap = true
         )
-        boardState.isSubmitting && isMineNow -> LudoTickerDisplayState(
+        boardState.isDiceRollingOptimistic && isMineNow -> LudoTickerDisplayState(
             text = "Rolling dice…",
             bgColor = Color(0xFF161926),
             borderColor = activeSeatColor.copy(alpha = 0.7f),
             textColor = Color.White,
+            dotColor = activeSeatColor
+        )
+        boardState.isSubmitting && isMineNow && game.phase == LudoGamePhase.MOVE -> LudoTickerDisplayState(
+            text = "Moving piece…",
+            bgColor = Color(0xFF161926),
+            borderColor = activeSeatColor.copy(alpha = 0.55f),
+            textColor = Color(0xFFE2E8F0),
             dotColor = activeSeatColor
         )
         tumblingSeat != null && tumblingSeat == game.turnSeat -> LudoTickerDisplayState(
@@ -2644,32 +2652,38 @@ private fun PlayerCornerHudCard(
         lastBubble = reactionBubble
     }
 
-    Box(modifier = modifier.height(56.dp)) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = when {
-                player.isLeft -> Color(0xCC1E293B)
-                isChampion -> Color(0xFF332609)
-                isActiveTurn -> seatPal.dark.copy(alpha = 0.55f)
-                else -> boardTheme.hudCardBg.copy(alpha = 0.94f)
-            },
-            border = BorderStroke(
-                width = when {
-                    player.isLeft -> 1.dp
-                    isChampion -> 2.dp
-                    isActiveTurn -> 1.8.dp
-                    else -> 1.dp
-                },
-                color = when {
-                    player.isLeft -> Color(0xFF64748B).copy(alpha = 0.6f)
-                    isChampion -> Color(0xFFFFD54F)
-                    isActiveTurn -> seatPal.primary
-                    else -> boardTheme.hudBorder.copy(alpha = 0.72f)
-                }
-            ),
-            shadowElevation = if ((isActiveTurn || isChampion) && !player.isLeft) 8.dp else 2.dp,
+    val cardShape = RoundedCornerShape(16.dp)
+    val cardBg = when {
+        player.isLeft -> Color(0xCC1E293B)
+        isChampion -> Color(0xFF332609)
+        isActiveTurn -> seatPal.dark.copy(alpha = 0.55f)
+        else -> boardTheme.hudCardBg.copy(alpha = 0.94f)
+    }
+    val cardBorderWidth = when {
+        player.isLeft -> 1.dp
+        isChampion -> 2.dp
+        isActiveTurn -> 1.8.dp
+        else -> 1.dp
+    }
+    val cardBorderColor = when {
+        player.isLeft -> Color(0xFF64748B).copy(alpha = 0.6f)
+        isChampion -> Color(0xFFFFD54F)
+        isActiveTurn -> seatPal.primary
+        else -> boardTheme.hudBorder.copy(alpha = 0.72f)
+    }
+
+    // Unclipped card container so the 3D tumbling cube, glow, and bounce arc are never sliced by card edges.
+    Box(
+        modifier = modifier
+            .height(58.dp)
+            .graphicsLayer { clip = false }
+    ) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer { clip = false }
+                .background(cardBg, cardShape)
+                .border(cardBorderWidth, cardBorderColor, cardShape)
                 .then(
                     if (canTapPlayer) {
                         Modifier
@@ -2678,13 +2692,18 @@ private fun PlayerCornerHudCard(
                     } else Modifier
                 )
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { clip = false }
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                        .graphicsLayer { clip = false }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (alignEnd) {
                         TumblingDiceBox(
@@ -2759,13 +2778,15 @@ private fun PlayerCornerHudCard(
                     }
                 }
 
-                // Clean full-width bottom countdown progress bar inside the active player's pod
+                // Clean bottom countdown progress bar inside the active player's pod (clipped only on the bar itself)
                 if (isActiveTurn) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
+                            .padding(horizontal = 10.dp)
                             .height(3.dp)
+                            .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.08f))
                     ) {
                         Box(
@@ -3286,7 +3307,7 @@ private fun TumblingDiceBox(
     tumbleDurationMs: Int = 480,
     onRoll: () -> Unit
 ) {
-    val visualSize = if (isProminent || canRoll) 43.dp else 34.dp
+    val visualSize = if (isProminent || canRoll) 40.dp else 34.dp
     Ludo3DTumbleDice(
         diceValue = diceValue,
         isRolling = isRolling,
@@ -3295,7 +3316,7 @@ private fun TumblingDiceBox(
         accentHighlight = seat.color,
         accentDark = seat.darkColor,
         dieSize = visualSize,
-        touchTargetSize = 48.dp,
+        touchTargetSize = 54.dp,
         isProminent = isProminent,
         tintBody = false,
         tumbleDurationMs = tumbleDurationMs,
@@ -3303,6 +3324,7 @@ private fun TumblingDiceBox(
         rollId = rollId,
         isLocalRollPending = isLocalRollPending,
         testTag = "ludo_dice_button_${seat.index}",
+        modifier = Modifier.graphicsLayer { clip = false },
         onRoll = onRoll
     )
 }

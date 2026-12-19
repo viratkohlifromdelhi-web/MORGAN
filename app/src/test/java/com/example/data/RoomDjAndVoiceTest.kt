@@ -37,6 +37,33 @@ class RoomDjAndVoiceTest {
     }
 
     @Test
+    fun resolvePlayableStreamUrl_skipsVaultStaticHttpsUrl() = runBlocking {
+        val vaultUrl = "https://f005.backblazeb2.com/file/morgan/music/track_1.mp3"
+        assertEquals(
+            vaultUrl,
+            RoomDjRepository.resolvePlayableStreamUrl(vaultUrl, DjSourceType.VAULT)
+        )
+    }
+
+    @Test
+    fun cacheFileNameForTrack_handlesVaultAudiusAndRadio() {
+        val vaultTrack = DjTrack("abc/123", "Song", "Artist", "", "https://example.com/a.mp3", DjSourceType.VAULT)
+        val audiusTrack = DjTrack("xyz:99", "Beat", "Producer", "", "https://api.audius.co/v1/tracks/xyz/stream", DjSourceType.AUDIUS)
+        val radioTrack = DjTrack("r1", "FM", "Live", "", "https://stream.example.com/live", DjSourceType.RADIO)
+
+        assertEquals("music_abc_123.mp3", RoomDjRepository.cacheFileNameForTrack(vaultTrack))
+        assertEquals("audius_xyz_99.mp3", RoomDjRepository.cacheFileNameForTrack(audiusTrack))
+        assertEquals("", RoomDjRepository.cacheFileNameForTrack(radioTrack))
+    }
+
+    @Test
+    fun audioMixingCycleFor_returnsSinglePlayCycleForAllSources() {
+        assertEquals(1, VoiceCallManager.audioMixingCycleFor(DjSourceType.RADIO))
+        assertEquals(1, VoiceCallManager.audioMixingCycleFor(DjSourceType.AUDIUS))
+        assertEquals(1, VoiceCallManager.audioMixingCycleFor(DjSourceType.VAULT))
+    }
+
+    @Test
     fun soloPlaybackState_seekabilityAndStatusFlags() {
         val song = DjTrack(
             id = "track-1",

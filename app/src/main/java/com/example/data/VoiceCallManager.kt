@@ -26,8 +26,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class VoiceConnectionState {
     IDLE,
@@ -147,6 +152,9 @@ data class VoiceCallUiState(
     val isInVoice: Boolean
         get() = activeChannelId != null && connectionState != VoiceConnectionState.IDLE
 
+    val isVoiceConnecting: Boolean
+        get() = activeChannelId != null && connectionState == VoiceConnectionState.JOINING
+
     val isReconnecting: Boolean
         get() = isInVoice && connectionState == VoiceConnectionState.RECONNECTING
 
@@ -209,6 +217,7 @@ object VoiceCallManager {
     private const val DJ_STREAM_UNAVAILABLE_MSG = "Stream unavailable — try another station or track"
     private const val DJ_VOLUME_RTDB_THROTTLE_MS = 120L
     private const val DJ_REMOTE_VOLUME_GUARD_MS = 650L
+    private const val SPEECH_DUCK_HOLD_MS = 700L
 
     /**
      * Agora SDK 4.x `setAINSMode(enabled, mode)` AI Noise Suppression mode constants:
@@ -265,6 +274,11 @@ object VoiceCallManager {
 
     @Volatile
     private var userDesiredMuted: Boolean = false
+
+    private val joinInFlight = AtomicBoolean(false)
+
+    @Volatile
+    private var speechDuckRestoreJob: Job? = null
 
     private val knownParticipantUids = LinkedHashSet<String>()
 
@@ -325,6 +339,8 @@ object VoiceCallManager {
 
     @Volatile
     private var activeDjRetryAttempted: Boolean = false
+    @Volatile
+    private var activeDjOriginalRetryAttempted: Boolean = false
 
     @Volatile
     private var activeDjUsername: String = "DJ"
@@ -868,7 +884,7 @@ object VoiceCallManager {
         }
 
         val volume = _djState.value.musicVolume.coerceIn(0, 100)
-        val cycle = if (track.isRadio) -1 else 1
+        val cycle = audioMixingCycleFor(track.sourceType)
         val safeDjName = djUsername.trim().ifBlank { "DJ" }
         val djUid = voice.localFirebaseUid.orEmpty()
         val rawMixSource = mixSourcePathOverride?.takeIf { it.isNotBlank() } ?: track.streamUrl.trim()
@@ -877,9 +893,13 @@ object VoiceCallManager {
             return
         }
 
+        // Stop local Solo Music only when a Room DJ broadcast explicitly starts so tracks never duplicate.
+        SoloMusicPlayer.stop()
+
         val generation = djPlaybackGeneration.incrementAndGet()
         mixStartedGeneration = 0L
         activeDjRetryAttempted = false
+        activeDjOriginalRetryAttempted = false
         activeDjUsername = safeDjName
 
         synchronized(engineLock) {
@@ -911,11 +931,25 @@ object VoiceCallManager {
         )
 
         djBgScope.launch {
+            // Wait briefly for Agora channel join to complete before calling startAudioMixing,
+            // since starting audio mixing while JOINING/RECONNECTING fails silently on SDK 4.x.
+            if (_state.value.connectionState == VoiceConnectionState.JOINING ||
+                _state.value.connectionState == VoiceConnectionState.RECONNECTING
+            ) {
+                val settled = withTimeoutOrNull(6_000L) {
+                    _state.first {
+                        it.connectionState == VoiceConnectionState.CONNECTED || !it.isInVoice
+                    }
+                }
+                if (djPlaybackGeneration.get() != generation) return@launch
+                if (settled != null && !settled.isInVoice) return@launch
+            }
+
             val resolvedSource = if (
                 rawMixSource.startsWith("http://", ignoreCase = true) ||
                 rawMixSource.startsWith("https://", ignoreCase = true)
             ) {
-                RoomDjRepository.resolvePlayableStreamUrl(rawMixSource)
+                RoomDjRepository.resolvePlayableStreamUrl(rawMixSource, track.sourceType)
             } else {
                 rawMixSource
             }
@@ -932,11 +966,28 @@ object VoiceCallManager {
 
             if (startCode == 0 || djPlaybackGeneration.get() != generation) return@launch
 
-            // Automatic Vault fallback: if remote URL or stale cached file couldn't open, refresh disk cache and retry.
+            // Automatic fallback #1: If pre-resolved URL differed from original streamUrl, retry original once.
+            if (!activeDjOriginalRetryAttempted &&
+                track.streamUrl.isNotBlank() &&
+                !resolvedSource.equals(track.streamUrl, ignoreCase = true)
+            ) {
+                activeDjOriginalRetryAttempted = true
+                activeDjMixSource = track.streamUrl
+                val retryCode = startAgoraMixIfCurrent(
+                    source = track.streamUrl,
+                    cycle = cycle,
+                    volume = _djState.value.musicVolume.coerceIn(0, 100),
+                    generation = generation
+                )
+                if (retryCode == 0 || djPlaybackGeneration.get() != generation) return@launch
+            }
+
+            // Automatic fallback #2: For finite MP3 tracks (Vault & Audius), download to local disk and mix
+            // directly from file — bypasses Agora native FFmpeg HTTPS/redirect/TLS 1.3 issues.
             val ctx = appContext
-            if (track.sourceType == DjSourceType.VAULT && ctx != null && track.streamUrl.isNotBlank()) {
+            val cacheName = RoomDjRepository.cacheFileNameForTrack(track)
+            if (cacheName.isNotBlank() && ctx != null && track.streamUrl.isNotBlank()) {
                 activeDjRetryAttempted = true
-                val cacheName = SharedMusicRepository.cacheFileName(track.id)
                 if (!resolvedSource.startsWith("http", ignoreCase = true)) {
                     MediaFileCache.evictNamedFile(ctx, cacheName)
                 }
@@ -958,22 +1009,6 @@ object VoiceCallManager {
                 }
             }
 
-            // Automatic fallback #2: If pre-resolved URL differed from original streamUrl, retry original once.
-            if (!activeDjRetryAttempted &&
-                track.streamUrl.isNotBlank() &&
-                !resolvedSource.equals(track.streamUrl, ignoreCase = true)
-            ) {
-                activeDjRetryAttempted = true
-                activeDjMixSource = track.streamUrl
-                val retryCode = startAgoraMixIfCurrent(
-                    source = track.streamUrl,
-                    cycle = cycle,
-                    volume = _djState.value.musicVolume.coerceIn(0, 100),
-                    generation = generation
-                )
-                if (retryCode == 0 || djPlaybackGeneration.get() != generation) return@launch
-            }
-
             Log.w(TAG, "Agora startAudioMixing failed with code=$startCode for ${track.title} ($resolvedSource)")
             synchronized(engineLock) {
                 runCatching { rtcEngine?.stopAudioMixing() }
@@ -983,11 +1018,13 @@ object VoiceCallManager {
                 clearDjStateFromRtdb()
                 _djState.value = LocalDjControlState(
                     musicVolume = _djState.value.musicVolume,
-                    toastMessage = DJ_STREAM_UNAVAILABLE_MSG
+                    toastMessage = "$DJ_STREAM_UNAVAILABLE_MSG (code $startCode)"
                 )
             }
         }
     }
+
+    internal fun audioMixingCycleFor(@Suppress("UNUSED_PARAMETER") sourceType: DjSourceType): Int = 1
 
     private fun startAgoraMixIfCurrent(
         source: String,
@@ -1199,6 +1236,9 @@ object VoiceCallManager {
                     val remoteUid = remoteState.djUid.trim()
                     if (remoteUid.isNotBlank() && remoteUid != myUid) {
                         // Another room member took over DJ: yield immediately so two songs NEVER overlap.
+                        if (remoteState.isPlaying) {
+                            SoloMusicPlayer.stop()
+                        }
                         if (currentDj.isBroadcasting || mixStartedGeneration != 0L || activeDjStateRef != null) {
                             stopLocalMixingOnRemoteTakeoverOrStop(preserveVolume = remoteState.volume)
                         } else if (nowMs - lastLocalVolumeTouchMs > DJ_REMOTE_VOLUME_GUARD_MS &&
@@ -1421,15 +1461,18 @@ object VoiceCallManager {
         if (current.isInVoice && current.activeChannelId == sanitizedChannel) {
             return
         }
-
-        if (current.isInVoice) {
-            leaveChannel()
+        // Prevent rapid double-taps from triggering duplicate joinChannel calls.
+        if (!joinInFlight.compareAndSet(false, true)) {
+            return
         }
 
-        // Smart Handoff: stop Solo Listening MediaPlayer cleanly so it never clashes with Agora Voice.
-        SoloMusicPlayer.stop()
+        try {
+            if (current.isInVoice) {
+                leaveChannel()
+            }
 
-        val localAgoraUid = toAgoraUid(safeUid)
+            // Seamless audio coexistence: keep SoloMusicPlayer playing (Smart Auto-Ducking handles speech).
+            val localAgoraUid = toAgoraUid(safeUid)
         val token = AgoraTokenBuilder.buildRtcTokenWithUid(
             appId = appId,
             appCertificate = appCertificate,
@@ -1530,6 +1573,9 @@ object VoiceCallManager {
                 )
             }
         }
+        } finally {
+            joinInFlight.set(false)
+        }
     }
 
     fun toggleMute() {
@@ -1618,7 +1664,24 @@ object VoiceCallManager {
         resetGranularVoiceState()
         clearVoicePresence()
         FeedbackManager.setVoiceDucking(false)
+        stopSpeechAutoDucking()
+        joinInFlight.set(false)
         _state.value = VoiceCallUiState()
+    }
+
+    private fun triggerSpeechAutoDucking() {
+        SoloMusicPlayer.setVoiceSpeechDucking(true)
+        speechDuckRestoreJob?.cancel()
+        speechDuckRestoreJob = djBgScope.launch {
+            delay(SPEECH_DUCK_HOLD_MS)
+            SoloMusicPlayer.setVoiceSpeechDucking(false)
+        }
+    }
+
+    private fun stopSpeechAutoDucking() {
+        speechDuckRestoreJob?.cancel()
+        speechDuckRestoreJob = null
+        SoloMusicPlayer.setVoiceSpeechDucking(false)
     }
 
     fun leaveIfInChannel(channelId: String) {
@@ -1968,6 +2031,9 @@ object VoiceCallManager {
                     }
                 }
             }
+            if (activeSpeakers.isNotEmpty()) {
+                triggerSpeechAutoDucking()
+            }
             if (activeSpeakers != _speakingAgoraUidsFlow.value) {
                 _speakingAgoraUidsFlow.value = activeSpeakers
             }
@@ -2041,6 +2107,7 @@ object VoiceCallManager {
                         detachVoiceControlsObserver()
                         resetGranularVoiceState()
                         FeedbackManager.setVoiceDucking(false)
+                        stopSpeechAutoDucking()
                         clearVoicePresence()
                         _state.value = VoiceCallUiState(
                             errorMessage = "Voice connection closed (reason $reason)."
@@ -2095,6 +2162,7 @@ object VoiceCallManager {
                 detachVoiceControlsObserver()
                 resetGranularVoiceState()
                 FeedbackManager.setVoiceDucking(false)
+                stopSpeechAutoDucking()
                 clearVoicePresence()
                 _state.value = VoiceCallUiState(errorMessage = reasonText)
             } else {
@@ -2141,17 +2209,35 @@ object VoiceCallManager {
                 Constants.AUDIO_MIXING_STATE_FAILED -> {
                     Log.w(TAG, "Agora audio mixing failed (reason=$reason) for ${activeTrack.title} ($activeDjMixSource)")
 
-                    // Auto-recovery #1: For Vault MP3s, evict stale local cache if needed and download fresh copy.
+                    // Auto-recovery #1: If pre-resolved URL differed from original streamUrl, retry original once.
+                    if (!activeDjOriginalRetryAttempted &&
+                        activeTrack.streamUrl.isNotBlank() &&
+                        !activeDjMixSource.equals(activeTrack.streamUrl, ignoreCase = true)
+                    ) {
+                        activeDjOriginalRetryAttempted = true
+                        activeDjMixSource = activeTrack.streamUrl
+                        val cycle = audioMixingCycleFor(activeTrack.sourceType)
+                        val retryCode = startAgoraMixIfCurrent(
+                            source = activeTrack.streamUrl,
+                            cycle = cycle,
+                            volume = currentDj.musicVolume,
+                            generation = generation
+                        )
+                        if (retryCode == 0 || djPlaybackGeneration.get() != generation) return
+                    }
+
+                    // Auto-recovery #2: For finite MP3 tracks (Vault & Audius), download fresh copy to disk
+                    // and mix locally so Agora avoids remote HTTPS/redirect/TLS failures.
                     val ctx = appContext
+                    val cacheName = RoomDjRepository.cacheFileNameForTrack(activeTrack)
                     if (!activeDjRetryAttempted &&
-                        activeTrack.sourceType == DjSourceType.VAULT &&
+                        cacheName.isNotBlank() &&
                         ctx != null &&
                         activeTrack.streamUrl.isNotBlank()
                     ) {
                         activeDjRetryAttempted = true
                         val failedSource = activeDjMixSource
                         djBgScope.launch {
-                            val cacheName = SharedMusicRepository.cacheFileName(activeTrack.id)
                             if (!failedSource.startsWith("http", ignoreCase = true)) {
                                 MediaFileCache.evictNamedFile(ctx, cacheName)
                             }
@@ -2179,28 +2265,11 @@ object VoiceCallManager {
                                 clearDjStateFromRtdb()
                                 _djState.value = LocalDjControlState(
                                     musicVolume = _djState.value.musicVolume,
-                                    toastMessage = DJ_STREAM_UNAVAILABLE_MSG
+                                    toastMessage = "$DJ_STREAM_UNAVAILABLE_MSG (reason $reason)"
                                 )
                             }
                         }
                         return
-                    }
-
-                    // Auto-recovery #2: If pre-resolved URL failed, retry once with original streamUrl.
-                    if (!activeDjRetryAttempted &&
-                        activeTrack.streamUrl.isNotBlank() &&
-                        !activeDjMixSource.equals(activeTrack.streamUrl, ignoreCase = true)
-                    ) {
-                        activeDjRetryAttempted = true
-                        activeDjMixSource = activeTrack.streamUrl
-                        val cycle = if (activeTrack.isRadio) -1 else 1
-                        val retryCode = startAgoraMixIfCurrent(
-                            source = activeTrack.streamUrl,
-                            cycle = cycle,
-                            volume = currentDj.musicVolume,
-                            generation = generation
-                        )
-                        if (retryCode == 0 || djPlaybackGeneration.get() != generation) return
                     }
 
                     if (djPlaybackGeneration.get() == generation) {
@@ -2211,7 +2280,7 @@ object VoiceCallManager {
                         clearDjStateFromRtdb()
                         _djState.value = LocalDjControlState(
                             musicVolume = currentDj.musicVolume,
-                            toastMessage = DJ_STREAM_UNAVAILABLE_MSG
+                            toastMessage = "$DJ_STREAM_UNAVAILABLE_MSG (reason $reason)"
                         )
                     }
                 }

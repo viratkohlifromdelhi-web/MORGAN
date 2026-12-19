@@ -1973,13 +1973,13 @@ fun SnakesGameScreen(
                     }
                 }
 
-                // Strictly clipped Dice container so roll animation NEVER overflows the pod border!
+                // Unclipped Dice slot hosting true 3D projected Canvas cube (mathematically impossible to clip!)
                 val canTapDice = isMyTurn && !isAnimatingTurn && !uiState.isSubmittingRoll &&
                     !uiState.isLocalRollPending && !isFinished && !isDiceRolling
                 Box(
                     modifier = Modifier
-                        .size(60.dp)
-                        .clipToBounds(),
+                        .size(56.dp)
+                        .graphicsLayer { clip = false },
                     contentAlignment = Alignment.Center
                 ) {
                     Snakes3DDiceButton(
@@ -1987,7 +1987,7 @@ fun SnakesGameScreen(
                         canRoll = canTapDice,
                         isRolling = isDiceRolling,
                         hasRolled = game.phase != SnakesGamePhase.ROLLING && !isDiceRolling && game.lastRoll?.rollId == lastAnimatedRollId,
-                        tumbleDurationMs = if (isDiceRollingFast) 210 else 440,
+                        tumbleDurationMs = if (isDiceRollingFast) 210 else 380,
                         accentColor = myPlayer?.seatEnum?.accentColor ?: colors.primary,
                         onClick = {
                             if (canTapDice) {
@@ -2659,209 +2659,26 @@ private fun Snakes3DDiceButton(
     canRoll: Boolean,
     isRolling: Boolean = false,
     hasRolled: Boolean = false,
-    tumbleDurationMs: Int = 440,
+    tumbleDurationMs: Int = 380,
     accentColor: Color,
     onClick: () -> Unit
 ) {
-    val view = LocalView.current
-    val reducedMotion = LocalReducedMotion.current
-    val pulseScaleState: State<Float> = if (canRoll && !isRolling && !reducedMotion) {
-        val pulseTransition = rememberInfiniteTransition(label = "snakes_dice_pulse")
-        pulseTransition.animateFloat(
-            initialValue = 0.98f,
-            targetValue = 1.04f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(700, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "snakes_dice_scale"
-        )
-    } else {
-        remember { mutableFloatStateOf(1f) }
-    }
-
-    val rotX = remember { Animatable(0f) }
-    val rotY = remember { Animatable(0f) }
-    val rotZ = remember { Animatable(0f) }
-    val bounceY = remember { Animatable(0f) }
-    val scaleAnim = remember { Animatable(1f) }
-    var wasRolling by remember { mutableStateOf(false) }
-
-    LaunchedEffect(isRolling, if (isRolling) null else value, reducedMotion) {
-        if (isRolling) {
-            wasRolling = true
-            if (!reducedMotion) {
-                kotlinx.coroutines.coroutineScope {
-                    // Stage A: Continuous frame-driven spin with clamped ±26° wobble (zero 90° vertical sliver!)
-                    launch {
-                        val startNanos = withFrameNanos { it }
-                        var prevNanos = startNanos
-                        var accumZ = rotZ.value % 360f
-                        while (true) {
-                            val nowNanos = withFrameNanos { it }
-                            val dtMs = ((nowNanos - prevNanos) / 1_000_000f).coerceIn(0f, 34f)
-                            prevNanos = nowNanos
-                            val elapsedSec = (nowNanos - startNanos) / 1_000_000_000f
-                            accumZ += dtMs * 0.76f
-                            rotZ.snapTo(accumZ)
-                            rotX.snapTo((sin(elapsedSec * 15.5) * 24.0).toFloat().coerceIn(-26f, 26f))
-                            rotY.snapTo((kotlin.math.cos(elapsedSec * 13.0) * 26.0).toFloat().coerceIn(-26f, 26f))
-                        }
-                    }
-                    launch {
-                        scaleAnim.animateTo(1.14f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
-                    }
-                    launch {
-                        bounceY.animateTo(-10f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
-                    }
-                }
-            }
-        } else {
-            val landedFromSpin = wasRolling
-            wasRolling = false
-            if (landedFromSpin && value in 1..6 && !reducedMotion) {
-                // Stage B: Forward-only snap to exact next 360° multiple + crisp 130ms spring settle (stiffness 620f)
-                val currentZ = rotZ.value
-                val modZ = ((currentZ % 360f) + 360f) % 360f
-                val remainingZ = if (modZ < 2f || modZ > 358f) 0f else (360f - modZ)
-                val targetZ = currentZ + remainingZ
-                val settleMs = com.example.ludo.LUDO_DICE_SETTLE_MS.toInt()
-                kotlinx.coroutines.coroutineScope {
-                    launch {
-                        if (targetZ != currentZ) {
-                            rotZ.animateTo(targetZ, tween(durationMillis = settleMs, easing = FastOutSlowInEasing))
-                        }
-                        rotZ.snapTo(0f)
-                    }
-                    launch {
-                        rotX.animateTo(0f, tween(durationMillis = 100, easing = FastOutSlowInEasing))
-                    }
-                    launch {
-                        rotY.animateTo(0f, tween(durationMillis = 100, easing = FastOutSlowInEasing))
-                    }
-                    launch {
-                        bounceY.animateTo(0f, tween(durationMillis = 110, easing = FastOutSlowInEasing))
-                    }
-                    launch {
-                        scaleAnim.snapTo(1.14f)
-                        scaleAnim.animateTo(
-                            targetValue = 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = 620f
-                            )
-                        )
-                    }
-                }
-            } else {
-                rotX.snapTo(0f)
-                rotY.snapTo(0f)
-                rotZ.snapTo(0f)
-                bounceY.snapTo(0f)
-                scaleAnim.snapTo(1f)
-            }
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .size(54.dp)
-            .graphicsLayer {
-                cameraDistance = 12f * density
-                val readyMul = if (canRoll && !isRolling) pulseScaleState.value else 1f
-                val totalScale = (readyMul * scaleAnim.value).coerceIn(0.84f, 1.18f)
-                scaleX = totalScale
-                scaleY = totalScale
-                rotationX = rotX.value.coerceIn(-28f, 28f)
-                rotationY = rotY.value.coerceIn(-28f, 28f)
-                rotationZ = rotZ.value
-                translationY = bounceY.value
-            }
-            .shadow(
-                elevation = if (canRoll) 8.dp else 3.dp,
-                shape = RoundedCornerShape(14.dp),
-                ambientColor = accentColor,
-                spotColor = accentColor
-            )
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFFFFFDF7), Color(0xFFF2E5CE))
-                )
-            )
-            .border(
-                width = if (canRoll) 2.2.dp else 1.1.dp,
-                color = if (canRoll) accentColor else Color(0x558B7355),
-                shape = RoundedCornerShape(14.dp)
-            )
-            .clickable(enabled = canRoll && !isRolling) {
-                GameHaptics.onDiceTap(view)
-                GameSoundEngine.play(GameSoundEngine.GameSfxCue.DICE_SHAKE)
-                onClick()
-            }
-            .semantics {
-                contentDescription = when {
-                    isRolling -> "Rolling dice"
-                    canRoll && value !in 1..6 -> "Roll Snakes and Ladders dice"
-                    canRoll -> "Roll Snakes and Ladders dice, last roll $value"
-                    value in 1..6 -> "Dice showing $value"
-                    else -> "Waiting for turn"
-                }
-            }
-            .testTag("snakes_roll_dice_button"),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(9.dp)) {
-            val w = size.width
-            val h = size.height
-            if (value !in 1..6 && !isRolling) {
-                // Pre-roll neutral ready emblem (zero number spoiler)
-                val readyRingColor = if (canRoll) accentColor.copy(alpha = 0.85f) else Color(0x668B7355)
-                drawCircle(
-                    color = readyRingColor,
-                    radius = size.minDimension * 0.28f,
-                    center = Offset(w * 0.5f, h * 0.5f),
-                    style = Stroke(width = (size.minDimension * 0.08f).coerceAtLeast(2f))
-                )
-                drawCircle(
-                    color = readyRingColor,
-                    radius = (size.minDimension * 0.11f).coerceAtLeast(2.5f),
-                    center = Offset(w * 0.5f, h * 0.5f)
-                )
-                return@Canvas
-            }
-            val pipR = (size.minDimension * 0.12f).coerceAtLeast(3f)
-            val pipAlpha = if (!isRolling && !hasRolled && canRoll) 0.45f else 1f
-            // Highlight 1 in rich crimson-terracotta since 1 is the Unlock + Bonus Roll face!
-            val pipColor = (if (value == 1) Color(0xFFD93829) else Color(0xFF1F1711)).copy(alpha = pipAlpha)
-            val positions = when (value.coerceIn(1, 6)) {
-                1 -> listOf(Offset(w * 0.5f, h * 0.5f))
-                2 -> listOf(Offset(w * 0.22f, h * 0.22f), Offset(w * 0.78f, h * 0.78f))
-                3 -> listOf(Offset(w * 0.22f, h * 0.22f), Offset(w * 0.5f, h * 0.5f), Offset(w * 0.78f, h * 0.78f))
-                4 -> listOf(
-                    Offset(w * 0.22f, h * 0.22f), Offset(w * 0.78f, h * 0.22f),
-                    Offset(w * 0.22f, h * 0.78f), Offset(w * 0.78f, h * 0.78f)
-                )
-                5 -> listOf(
-                    Offset(w * 0.22f, h * 0.22f), Offset(w * 0.78f, h * 0.22f),
-                    Offset(w * 0.5f, h * 0.5f),
-                    Offset(w * 0.22f, h * 0.78f), Offset(w * 0.78f, h * 0.78f)
-                )
-                else -> listOf(
-                    Offset(w * 0.22f, h * 0.18f), Offset(w * 0.78f, h * 0.18f),
-                    Offset(w * 0.22f, h * 0.5f), Offset(w * 0.78f, h * 0.5f),
-                    Offset(w * 0.22f, h * 0.82f), Offset(w * 0.78f, h * 0.82f)
-                )
-            }
-            positions.forEach { pos ->
-                drawCircle(
-                    color = pipColor,
-                    radius = if (value == 1) pipR * 1.35f else pipR,
-                    center = pos
-                )
-            }
-        }
-    }
+    com.example.ludo.Ludo3DTumbleDice(
+        diceValue = value,
+        isRolling = isRolling,
+        canRoll = canRoll,
+        accentColor = accentColor,
+        dieSize = 40.dp,
+        touchTargetSize = 54.dp,
+        isProminent = true,
+        tintBody = false,
+        tumbleDurationMs = tumbleDurationMs,
+        hasRolled = hasRolled,
+        highlightOneAsSpecial = true,
+        testTag = "snakes_roll_dice_button",
+        modifier = Modifier.graphicsLayer { clip = false },
+        onRoll = onClick
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

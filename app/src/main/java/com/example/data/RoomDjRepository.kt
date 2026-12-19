@@ -147,6 +147,15 @@ object RoomDjRepository {
             .build()
     }
 
+    private val noRedirectHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
+
     internal fun isPlaylistStreamUrl(url: String): Boolean {
         val path = url.substringBefore('?').substringBefore('#').trim().lowercase()
         return path.endsWith(".m3u8") ||
@@ -156,57 +165,84 @@ object RoomDjRepository {
             path.endsWith(".xspf")
     }
 
+    internal fun cacheFileNameForTrack(track: DjTrack): String = when (track.sourceType) {
+        DjSourceType.VAULT -> SharedMusicRepository.cacheFileName(track.id)
+        DjSourceType.AUDIUS -> {
+            val safeId = track.id.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "track" }
+            "audius_${safeId}.mp3"
+        }
+        DjSourceType.RADIO -> ""
+    }
+
     /**
-     * Resolves HTTP 301/302/307/308 redirects (such as Audius `/v1/tracks/{id}/stream` and
-     * Radio Browser redirectors) to their final direct media URL without downloading the body.
-     * Falls back cleanly to [rawUrl] if resolution fails, returns an error status, resolves to
-     * a playlist manifest, or the source is a local file path.
+     * Resolves HTTP 301/302/303/307/308 redirects (such as Audius `/v1/tracks/{id}/stream` and
+     * Radio Browser redirectors) by following `Location` headers hop-by-hop without opening or
+     * consuming the live media body. This avoids tripping single-connection limits on Icecast/
+     * Shoutcast radio servers while keeping direct HTTPS Vault MP3 URLs zero-overhead.
      */
-    suspend fun resolvePlayableStreamUrl(rawUrl: String): String = withContext(Dispatchers.IO) {
+    suspend fun resolvePlayableStreamUrl(
+        rawUrl: String,
+        sourceType: DjSourceType? = null
+    ): String = withContext(Dispatchers.IO) {
         val clean = rawUrl.trim()
         if (!clean.startsWith("http://", ignoreCase = true) &&
             !clean.startsWith("https://", ignoreCase = true)
         ) {
             return@withContext clean
         }
-        runCatching {
-            val req = Request.Builder()
-                .url(clean)
-                .header("User-Agent", RADIO_USER_AGENT)
-                .header("Range", "bytes=0-1")
-                .header("Icy-MetaData", "0")
-                .get()
-                .build()
-            httpClient.newCall(req).execute().use { response ->
-                val finalUrl = response.request.url.toString().trim()
-                val isHttp = finalUrl.startsWith("http://", ignoreCase = true) ||
-                    finalUrl.startsWith("https://", ignoreCase = true)
-                if (response.isSuccessful || response.code == 206) {
-                    return@runCatching if (isHttp && !isPlaylistStreamUrl(finalUrl)) finalUrl else clean
-                }
-                if (response.code in setOf(400, 403, 405, 416, 501)) {
-                    val headReq = Request.Builder()
-                        .url(clean)
-                        .header("User-Agent", RADIO_USER_AGENT)
-                        .header("Icy-MetaData", "0")
-                        .head()
-                        .build()
-                    httpClient.newCall(headReq).execute().use { headResp ->
-                        val headFinal = headResp.request.url.toString().trim()
-                        val headIsHttp = headFinal.startsWith("http://", ignoreCase = true) ||
-                            headFinal.startsWith("https://", ignoreCase = true)
-                        return@runCatching if (headResp.isSuccessful && headIsHttp && !isPlaylistStreamUrl(headFinal)) {
-                            headFinal
-                        } else {
-                            clean
+        if (sourceType == DjSourceType.VAULT) {
+            return@withContext clean
+        }
+
+        val visited = HashSet<String>()
+        var current = clean
+        for (hop in 0 until 5) {
+            if (!visited.add(current)) break
+            val nextLocation = runCatching {
+                val parsed = current.toHttpUrlOrNull() ?: return@runCatching null
+                val headReq = Request.Builder()
+                    .url(parsed)
+                    .header("User-Agent", RADIO_USER_AGENT)
+                    .header("Accept", "*/*")
+                    .header("Icy-MetaData", "0")
+                    .head()
+                    .build()
+                noRedirectHttpClient.newCall(headReq).execute().use { resp ->
+                    if (resp.code in setOf(301, 302, 303, 307, 308)) {
+                        val loc = resp.header("Location")?.trim().orEmpty()
+                        return@runCatching if (loc.isNotBlank()) parsed.resolve(loc)?.toString() else null
+                    }
+                    // If server rejects HEAD, fall back once to Range GET solely to inspect 3xx Location.
+                    if (resp.code in setOf(400, 403, 405, 501)) {
+                        val getReq = Request.Builder()
+                            .url(parsed)
+                            .header("User-Agent", RADIO_USER_AGENT)
+                            .header("Accept", "*/*")
+                            .header("Range", "bytes=0-1")
+                            .header("Icy-MetaData", "0")
+                            .header("Connection", "close")
+                            .get()
+                            .build()
+                        noRedirectHttpClient.newCall(getReq).execute().use { getResp ->
+                            if (getResp.code in setOf(301, 302, 303, 307, 308)) {
+                                val loc = getResp.header("Location")?.trim().orEmpty()
+                                return@runCatching if (loc.isNotBlank()) parsed.resolve(loc)?.toString() else null
+                            }
                         }
                     }
+                    null
                 }
-                clean
-            }
-        }.onFailure { err ->
-            Log.d(TAG, "Stream URL redirect pre-resolve fallback for $clean: ${err.message}")
-        }.getOrDefault(clean)
+            }.onFailure { err ->
+                Log.d(TAG, "Stream redirect probe skipped for $current: ${err.message}")
+            }.getOrNull()
+
+            if (nextLocation.isNullOrBlank()) break
+            val isHttp = nextLocation.startsWith("http://", ignoreCase = true) ||
+                nextLocation.startsWith("https://", ignoreCase = true)
+            if (!isHttp || isPlaylistStreamUrl(nextLocation)) break
+            current = nextLocation
+        }
+        current
     }
 
     suspend fun fetchRadioStations(

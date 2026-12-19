@@ -502,7 +502,7 @@ fun GameMusicMicroPill(
 
     val isLocalVoiceDj = isInVoice && localDj.isBroadcasting && localDj.activeTrack != null
     val isRemoteVoiceDj = isInVoice && !isLocalVoiceDj && roomDjState != null && roomDjState.isActive
-    val isSoloActive = !isInVoice && soloState.isActive && soloState.activeTrack != null
+    val isSoloActive = !isLocalVoiceDj && !isRemoteVoiceDj && soloState.isActive && soloState.activeTrack != null
 
     val visible = isLocalVoiceDj || isRemoteVoiceDj || isSoloActive
     if (!visible) return

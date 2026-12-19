@@ -2,7 +2,9 @@ package com.example.ludo
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -241,21 +243,28 @@ internal fun LudoSixPlayerArenaContent(
             val centerSeat = LudoSeat.fromIndex(bottomCenterSeat)
             val centerPal = boardTheme.seatPalette(bottomCenterSeat)
             val isCenterTurn = game.turnSeat == bottomCenterSeat && !isMatchFinished
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (isCenterTurn) centerPal.dark.copy(alpha = 0.65f) else boardTheme.hudCardBg.copy(alpha = 0.94f),
-                border = BorderStroke(
-                    width = if (isCenterTurn) 1.8.dp else 1.dp,
-                    color = if (isCenterTurn) centerPal.primary else boardTheme.hudBorder.copy(alpha = 0.72f)
-                ),
+            val pillShape = RoundedCornerShape(14.dp)
+            Box(
                 modifier = Modifier
                     .weight(1.35f)
-                    .height(50.dp)
+                    .height(54.dp)
+                    .graphicsLayer { clip = false }
+                    .background(
+                        if (isCenterTurn) centerPal.dark.copy(alpha = 0.65f) else boardTheme.hudCardBg.copy(alpha = 0.94f),
+                        pillShape
+                    )
+                    .border(
+                        width = if (isCenterTurn) 1.8.dp else 1.dp,
+                        color = if (isCenterTurn) centerPal.primary else boardTheme.hudBorder.copy(alpha = 0.72f),
+                        shape = pillShape
+                    )
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .graphicsLayer { clip = false }
+                        .padding(start = 8.dp, end = 4.dp, top = 0.dp, bottom = 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -292,7 +301,7 @@ internal fun LudoSixPlayerArenaContent(
                         accentHighlight = centerPal.highlight,
                         accentDark = centerPal.dark,
                         dieSize = 38.dp,
-                        touchTargetSize = 48.dp,
+                        touchTargetSize = 54.dp,
                         isProminent = isCenterTurn || isCenterDiceRolling,
                         tintBody = false,
                         pauseIdleAnimations = pauseIdleAnimations,
@@ -301,6 +310,7 @@ internal fun LudoSixPlayerArenaContent(
                         rollId = game.lastRoll.rollId,
                         isLocalRollPending = isLocalRollPending,
                         testTag = "hex_ludo_roll_dice_button",
+                        modifier = Modifier.graphicsLayer { clip = false },
                         onRoll = { if (isMyRollPhase) onRollDice() }
                     )
                 }

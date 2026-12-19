@@ -201,7 +201,7 @@ fun RoomDjSheet(
 
     val isLiveRoomMode = isInActiveVoice || localDj.isBroadcasting || (roomDjState?.isActive == true)
     val isAnyPlaying = (isInActiveVoice && localDj.status == DjPlaybackStatus.PLAYING) ||
-        (!isInActiveVoice && soloState.isPlaying) ||
+        soloState.isPlaying ||
         (roomDjState?.isPlaying == true)
 
     // Smooth top radial ambient glow tinted by the active playing track's artwork/genre palette
@@ -216,7 +216,8 @@ fun RoomDjSheet(
         palette.accent
     ) {
         val activeLocalTrack = if (isInActiveVoice && localDj.isBroadcasting) localDj.activeTrack else null
-        val activeSoloTrack = if (!isInActiveVoice && soloState.isActive) soloState.activeTrack else null
+        val activeRemoteRoom = isInActiveVoice && roomDjState != null && roomDjState.isActive
+        val activeSoloTrack = if (activeLocalTrack == null && !activeRemoteRoom && soloState.isActive) soloState.activeTrack else null
         when {
             activeLocalTrack != null -> resolveTrackAmbientColor(activeLocalTrack)
             activeSoloTrack != null -> resolveTrackAmbientColor(activeSoloTrack)
@@ -1362,7 +1363,7 @@ private fun DjDeckBar(
 ) {
     val showLocalVoiceDeck = isInActiveVoice && localDj.isBroadcasting && localDj.activeTrack != null
     val showRemoteVoiceDeck = isInActiveVoice && !showLocalVoiceDeck && roomDjState != null && roomDjState.isActive
-    val showSoloDeck = !isInActiveVoice && soloState.isActive && soloState.activeTrack != null
+    val showSoloDeck = !showLocalVoiceDeck && !showRemoteVoiceDeck && soloState.isActive && soloState.activeTrack != null
     val isVoiceDeck = showLocalVoiceDeck || showRemoteVoiceDeck
 
     AnimatedVisibility(

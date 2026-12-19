@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -50,6 +52,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -58,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -123,11 +128,24 @@ fun GameTopBar(
     onToggleHaptics: () -> Unit,
     extraOverflowActions: List<GameOverflowAction> = emptyList(),
     onLeaveMatch: () -> Unit = onBack,
+    onLeaveVoice: () -> Unit = { VoiceCallManager.leaveChannel() },
     applyCutoutPadding: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
     var overflowExpanded by remember { mutableStateOf(false) }
+
+    val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val localDj by VoiceCallManager.djState.collectAsStateWithLifecycle()
+    val soloState by SoloMusicPlayer.state.collectAsStateWithLifecycle()
+    val canUseVoice = !isSoloMode && voiceChannelId != null
+    val isInVoice = canUseVoice && voiceState.isInChannel(voiceChannelId)
+    val isVoiceConnecting = canUseVoice && voiceState.isVoiceConnecting && voiceState.activeChannelId == VoiceCallManager.sanitizeChannelId(voiceChannelId)
+    val liveVoiceCount = (1 + voiceState.remoteAgoraUids.size).coerceAtLeast(1)
+    val isLocalVoiceDj = isInVoice && localDj.isBroadcasting && localDj.activeTrack != null
+    val isRemoteVoiceDj = isInVoice && !isLocalVoiceDj && roomDjState != null && roomDjState.isActive
+    val isSoloMusicActive = !isLocalVoiceDj && !isRemoteVoiceDj && soloState.isActive && soloState.activeTrack != null
+    val isMusicActive = isLocalVoiceDj || isRemoteVoiceDj || isSoloMusicActive
 
     val surfacePill = if (colors.isDark) {
         colors.textPrimary.copy(alpha = 0.09f)
@@ -282,6 +300,167 @@ fun GameTopBar(
                     HorizontalDivider(
                         color = colors.textPrimary.copy(alpha = 0.08f),
                         modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
+
+                // Always-available Voice Chat toggle right at the top of the overflow menu
+                if (canUseVoice) {
+                    val voiceSubtitle = when {
+                        isVoiceConnecting -> "Connecting…"
+                        isInVoice && voiceState.isHostMutedMe -> "Connected • Host muted"
+                        isInVoice && voiceState.isMuted -> "Connected • Muted"
+                        isInVoice -> "Connected • $liveVoiceCount live"
+                        isMusicActive -> "Join while music plays"
+                        else -> "Tap to join room voice"
+                    }
+                    val toggleVoiceAction: () -> Unit = {
+                        if (!isVoiceConnecting) {
+                            overflowExpanded = false
+                            FeedbackManager.playUiTap()
+                            if (isInVoice) {
+                                onLeaveVoice()
+                            } else {
+                                onJoinVoice()
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(min = 228.dp)
+                            .heightIn(min = 52.dp)
+                            .clickable(enabled = !isVoiceConnecting, onClick = toggleVoiceAction)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("game_overflow_voice_toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.size(22.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isVoiceConnecting) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = emeraldTint,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isInVoice) Icons.Rounded.Mic else Icons.Rounded.Headphones,
+                                    contentDescription = null,
+                                    tint = if (isInVoice) emeraldTint else colors.textPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "Voice Chat",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                color = colors.textPrimary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = voiceSubtitle,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 11.sp,
+                                color = if (isInVoice) emeraldTint else colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Switch(
+                            checked = isInVoice,
+                            onCheckedChange = { toggleVoiceAction() },
+                            enabled = !isVoiceConnecting,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = emeraldTint,
+                                uncheckedThumbColor = colors.textSecondary,
+                                uncheckedTrackColor = colors.textPrimary.copy(alpha = 0.14f),
+                                uncheckedBorderColor = Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .scale(0.82f)
+                                .testTag("game_overflow_voice_switch")
+                        )
+                    }
+
+                    if (isInVoice) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = when {
+                                        voiceState.isHostMutedMe -> "Mic Locked by Host"
+                                        voiceState.isMuted -> "Unmute Mic"
+                                        else -> "Mute Mic"
+                                    },
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp,
+                                    color = if (voiceState.isMuted || voiceState.isHostMutedMe) errorTint else colors.textPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = when {
+                                        voiceState.isHostMutedMe -> Icons.Rounded.Lock
+                                        voiceState.isMuted -> Icons.Rounded.MicOff
+                                        else -> Icons.Rounded.Mic
+                                    },
+                                    contentDescription = null,
+                                    tint = if (voiceState.isMuted || voiceState.isHostMutedMe) errorTint else emeraldTint,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                FeedbackManager.playUiTap()
+                                if (voiceState.isHostMutedMe) {
+                                    onOpenVoiceSheet()
+                                } else {
+                                    VoiceCallManager.toggleMute()
+                                }
+                            },
+                            modifier = Modifier.testTag("game_overflow_voice_mute")
+                        )
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Voice & DJ Controls",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp,
+                                    color = colors.textPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    tint = skyTint,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                FeedbackManager.playUiTap()
+                                onOpenVoiceSheet()
+                            },
+                            modifier = Modifier.testTag("game_overflow_voice_controls")
+                        )
+                    }
+
+                    HorizontalDivider(
+                        color = colors.textPrimary.copy(alpha = 0.08f),
+                        modifier = Modifier.padding(vertical = 4.dp)
                     )
                 }
 
@@ -488,13 +667,17 @@ fun GameAudioTopPill(
 
     val canUseVoice = !isSoloMode && voiceChannelId != null
     val isInVoice = canUseVoice && voiceState.isInChannel(voiceChannelId)
+    val isVoiceConnecting = canUseVoice &&
+        voiceState.isVoiceConnecting &&
+        voiceState.activeChannelId == VoiceCallManager.sanitizeChannelId(voiceChannelId)
     val anyoneSpeaking = isInVoice && speakingUids.isNotEmpty()
     val hasSelectiveTarget = isInVoice && speakTargets.isNotEmpty()
     val liveVoiceCount = (1 + voiceState.remoteAgoraUids.size).coerceAtLeast(1)
 
     val isLocalVoiceDj = isInVoice && localDj.isBroadcasting && localDj.activeTrack != null
     val isRemoteVoiceDj = isInVoice && !isLocalVoiceDj && roomDjState != null && roomDjState.isActive
-    val isSoloActive = !isInVoice && soloState.isActive && soloState.activeTrack != null
+    // Keep SoloMusicPlayer visible and controllable even after enabling Voice Chat unless Room DJ takes over.
+    val isSoloActive = !isLocalVoiceDj && !isRemoteVoiceDj && soloState.isActive && soloState.activeTrack != null
     val isMusicActive = isLocalVoiceDj || isRemoteVoiceDj || isSoloActive
 
     val rawTitle = when {
@@ -535,7 +718,7 @@ fun GameAudioTopPill(
 
     val voiceTint by animateColorAsState(
         targetValue = when {
-            !isInVoice -> colors.textPrimary
+            !isInVoice -> emerald
             voiceState.isHostMutedMe || voiceState.isMuted -> crimson
             hasSelectiveTarget -> warmAccent
             else -> emerald
@@ -545,6 +728,7 @@ fun GameAudioTopPill(
     )
 
     val voiceStatusText = when {
+        isVoiceConnecting -> "Connecting…"
         !isInVoice -> "Voice"
         voiceState.isHostMutedMe -> "Host muted"
         voiceState.isMuted -> "Muted • $liveVoiceCount live"
@@ -558,147 +742,343 @@ fun GameAudioTopPill(
         else -> "Voice • $liveVoiceCount live"
     }
 
-    when {
-        // State 1: Audio / Music active (Room DJ or Solo Music) — full-width marquee bar + inline Play/Pause (& Mic if in Voice)
-        showMusicBar -> {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = djPalette.pillBg.copy(alpha = 0.94f),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (isPlaying) djPalette.accent.copy(alpha = 0.55f) else djPalette.borderSubtle
-                ),
-                modifier = modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 40.dp)
-                    .testTag("game_top_bar_music_pill")
-            ) {
-                Row(
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        when {
+            // State A & B: Music playing (Solo Music or Room DJ)
+            // - State A (Voice OFF): Marquee Music pill (weight 1f) + dedicated 40.dp circular Voice Join button
+            // - State B (Voice ON):  Marquee Music pill (weight 1f) + dedicated 40.dp circular Live Mic button
+            showMusicBar -> {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = djPalette.pillBg.copy(alpha = 0.94f),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isPlaying) djPalette.accent.copy(alpha = 0.55f) else djPalette.borderSubtle
+                    ),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .weight(1f)
+                        .heightIn(min = 40.dp)
+                        .testTag("game_top_bar_music_pill")
                 ) {
-                    // Single generous touch target covering equalizer/music icon + track title + voice subtitle
                     Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clickable {
-                                FeedbackManager.playUiTap()
-                                onOpenRoomDj()
-                            }
-                            .padding(vertical = 4.dp),
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Box(
-                            modifier = Modifier.size(18.dp),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp)
+                                .minimumInteractiveComponentSize()
+                                .clickable {
+                                    FeedbackManager.playUiTap()
+                                    onOpenRoomDj()
+                                }
+                                .padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            when {
-                                isBuffering -> {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 1.8.dp,
-                                        color = djPalette.accent,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                            Box(
+                                modifier = Modifier.size(18.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                when {
+                                    isBuffering -> {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 1.8.dp,
+                                            color = djPalette.accent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    isPlaying -> {
+                                        AnimatedEqualizerBars(
+                                            isPlaying = true,
+                                            barColor = djPalette.accent,
+                                            barCount = 3,
+                                            barWidth = 2.4.dp,
+                                            maxHeight = 14.dp
+                                        )
+                                    }
+                                    else -> {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MusicNote,
+                                            contentDescription = "Music paused",
+                                            tint = djPalette.accent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
-                                isPlaying -> {
-                                    AnimatedEqualizerBars(
-                                        isPlaying = true,
-                                        barColor = djPalette.accent,
-                                        barCount = 3,
-                                        barWidth = 2.4.dp,
-                                        maxHeight = 14.dp
-                                    )
-                                }
-                                else -> {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MusicNote,
-                                        contentDescription = "Music paused",
-                                        tint = djPalette.accent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = trackTitle,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = if (isInVoice) 11.5.sp else 12.5.sp,
+                                        lineHeight = if (isInVoice) 13.sp else 15.sp
+                                    ),
+                                    color = djPalette.textPrimary,
+                                    maxLines = 1,
+                                    modifier = Modifier.basicMarquee()
+                                )
+                                if (isInVoice) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (anyoneSpeaking && !voiceState.isMuted && !voiceState.isHostMutedMe) {
+                                            SpeakingPulseDot(color = voiceTint, dotSize = 5.5.dp)
+                                        }
+                                        Text(
+                                            text = voiceStatusText,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 9.5.sp,
+                                                lineHeight = 11.sp
+                                            ),
+                                            color = voiceTint.copy(alpha = 0.92f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = trackTitle,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = if (isInVoice) 11.5.sp else 12.5.sp,
-                                    lineHeight = if (isInVoice) 13.sp else 15.sp
-                                ),
-                                color = djPalette.textPrimary,
-                                maxLines = 1,
-                                modifier = Modifier.basicMarquee()
-                            )
-                            if (isInVoice) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (anyoneSpeaking && !voiceState.isMuted && !voiceState.isHostMutedMe) {
-                                        SpeakingPulseDot(color = voiceTint, dotSize = 5.5.dp)
-                                    }
-                                    Text(
-                                        text = voiceStatusText,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 9.5.sp,
-                                            lineHeight = 11.sp
-                                        ),
-                                        color = voiceTint.copy(alpha = 0.92f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                        // Compact inline Play/Pause toggle (32.dp visual inside 48.dp touch target)
+                        IconButton(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                if (isLocalVoiceDj || isRemoteVoiceDj) {
+                                    VoiceCallManager.toggleRoomDjPauseResume(roomDjState)
+                                } else {
+                                    SoloMusicPlayer.togglePauseResume()
                                 }
+                            },
+                            enabled = !isBuffering,
+                            modifier = Modifier
+                                .semantics {
+                                    contentDescription = if (isPlaying) "Pause music" else "Resume music"
+                                }
+                                .testTag("game_top_bar_music_pill_toggle")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .requiredSize(32.dp)
+                                    .clip(CircleShape)
+                                    .background(djPalette.accentSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = djPalette.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
+                }
 
-                    // Inline Play/Pause quick button (32.dp visual inside 48.dp touch target)
+                // State B: Voice ON -> dedicated 40.dp circular Live Mic button beside Music pill
+                if (isInVoice) {
                     IconButton(
                         onClick = {
                             FeedbackManager.playUiTap()
-                            if (isLocalVoiceDj || isRemoteVoiceDj) {
-                                VoiceCallManager.toggleRoomDjPauseResume(roomDjState)
+                            if (voiceState.isHostMutedMe) {
+                                onOpenVoiceSheet()
                             } else {
-                                SoloMusicPlayer.togglePauseResume()
+                                VoiceCallManager.toggleMute()
                             }
                         },
-                        enabled = !isBuffering,
                         modifier = Modifier
                             .semantics {
-                                contentDescription = if (isPlaying) "Pause music" else "Resume music"
+                                contentDescription = when {
+                                    voiceState.isHostMutedMe -> "Muted by host — open voice controls"
+                                    voiceState.isMuted -> "Unmute microphone"
+                                    else -> "Mute microphone"
+                                }
                             }
-                            .testTag("game_top_bar_music_pill_toggle")
+                            .testTag("game_top_bar_mic_toggle")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .requiredSize(32.dp)
-                                .clip(CircleShape)
-                                .background(djPalette.accentSoft),
-                            contentAlignment = Alignment.Center
+                        Surface(
+                            shape = CircleShape,
+                            color = voiceTint.copy(alpha = 0.20f),
+                            border = BorderStroke(
+                                width = if (anyoneSpeaking && !voiceState.isMuted && !voiceState.isHostMutedMe) 1.5.dp else 1.dp,
+                                color = voiceTint.copy(alpha = if (anyoneSpeaking) 0.90f else 0.55f)
+                            ),
+                            modifier = Modifier.requiredSize(40.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = djPalette.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = when {
+                                        voiceState.isHostMutedMe -> Icons.Rounded.Lock
+                                        voiceState.isMuted -> Icons.Rounded.MicOff
+                                        hasSelectiveTarget -> Icons.Rounded.RecordVoiceOver
+                                        else -> Icons.Rounded.Mic
+                                    },
+                                    contentDescription = null,
+                                    tint = voiceTint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
+                } else if (canUseVoice) {
+                    // State A: Voice OFF while Music plays -> ALWAYS show dedicated 40.dp circular Voice Join button
+                    IconButton(
+                        onClick = {
+                            if (!isVoiceConnecting) {
+                                FeedbackManager.playUiTap()
+                                onJoinVoice()
+                            }
+                        },
+                        enabled = !isVoiceConnecting,
+                        modifier = Modifier
+                            .semantics {
+                                contentDescription = if (isVoiceConnecting) "Connecting Voice Chat" else "Enable Voice Chat"
+                            }
+                            .testTag("game_top_bar_voice_join_button")
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = emerald.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, emerald.copy(alpha = 0.52f)),
+                            modifier = Modifier.requiredSize(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (isVoiceConnecting) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = emerald,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Headphones,
+                                        contentDescription = "Enable Voice Chat",
+                                        tint = emerald,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
-                    // Inline Mic Mute quick toggle when Voice is also active (32.dp visual inside 48.dp touch target)
-                    if (isInVoice) {
+            // State C: Voice Chat ON, Music OFF -> Voice pill (weight 1f) + dedicated 40.dp circular Music/DJ button
+            isInVoice -> {
+                val bgColor = when {
+                    voiceState.isHostMutedMe || voiceState.isMuted -> crimson.copy(alpha = 0.16f)
+                    hasSelectiveTarget -> warmAccent.copy(alpha = 0.20f)
+                    else -> emerald.copy(alpha = 0.16f)
+                }
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = bgColor,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = voiceTint.copy(alpha = if (anyoneSpeaking) 0.72f else 0.36f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp)
+                        .testTag("game_top_bar_voice_pill")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp)
+                                .minimumInteractiveComponentSize()
+                                .clickable {
+                                    FeedbackManager.playUiTap()
+                                    onOpenVoiceSheet()
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            if (isVoiceConnecting) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = voiceTint,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            } else if (anyoneSpeaking && !voiceState.isMuted && !voiceState.isHostMutedMe) {
+                                SpeakingPulseDot(color = voiceTint, dotSize = 8.dp)
+                            } else {
+                                Icon(
+                                    imageVector = when {
+                                        voiceState.isHostMutedMe -> Icons.Rounded.Lock
+                                        voiceState.isMuted -> Icons.Rounded.MicOff
+                                        hasSelectiveTarget -> Icons.Rounded.RecordVoiceOver
+                                        else -> Icons.Rounded.Mic
+                                    },
+                                    contentDescription = "Open voice controls",
+                                    tint = voiceTint,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+
+                            Text(
+                                text = voiceStatusText,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                ),
+                                color = voiceTint,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .basicMarquee()
+                            )
+                        }
+
+                        if (hasSelectiveTarget) {
+                            IconButton(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    VoiceCallManager.resetSpeakTargetsToEveryone()
+                                },
+                                modifier = Modifier.testTag("game_voice_pill_reset_everyone")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .requiredSize(26.dp)
+                                        .clip(CircleShape)
+                                        .background(warmAccent.copy(alpha = if (colors.isDark) 0.28f else 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Reset speak to Everyone",
+                                        tint = if (colors.isDark) Color.White else warmAccent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         IconButton(
                             onClick = {
                                 FeedbackManager.playUiTap()
@@ -722,14 +1102,13 @@ fun GameAudioTopPill(
                                 modifier = Modifier
                                     .requiredSize(32.dp)
                                     .clip(CircleShape)
-                                    .background(voiceTint.copy(alpha = 0.18f)),
+                                    .background(voiceTint.copy(alpha = 0.20f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = when {
                                         voiceState.isHostMutedMe -> Icons.Rounded.Lock
                                         voiceState.isMuted -> Icons.Rounded.MicOff
-                                        hasSelectiveTarget -> Icons.Rounded.RecordVoiceOver
                                         else -> Icons.Rounded.Mic
                                     },
                                     contentDescription = null,
@@ -740,182 +1119,93 @@ fun GameAudioTopPill(
                         }
                     }
                 }
-            }
-        }
 
-        // State 2: Voice active without Music — expanded live Voice pill with inline Music shortcut & Mic Mute toggle
-        isInVoice -> {
-            val bgColor = when {
-                voiceState.isHostMutedMe || voiceState.isMuted -> crimson.copy(alpha = 0.16f)
-                hasSelectiveTarget -> warmAccent.copy(alpha = 0.20f)
-                else -> emerald.copy(alpha = 0.16f)
-            }
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = bgColor,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = voiceTint.copy(alpha = if (anyoneSpeaking) 0.72f else 0.36f)
-                ),
-                modifier = modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 40.dp)
-                    .testTag("game_top_bar_voice_pill")
-            ) {
-                Row(
+                // Dedicated 40.dp circular Music / DJ button beside active Voice pill
+                IconButton(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        onOpenRoomDj()
+                    },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        .semantics { contentDescription = "Open Music and Room DJ" }
+                        .testTag("game_top_bar_music_pill")
                 ) {
-                    // Tappable live status area opens Voice control sheet
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clickable {
-                                FeedbackManager.playUiTap()
-                                onOpenVoiceSheet()
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    Surface(
+                        shape = CircleShape,
+                        color = surfacePill,
+                        border = BorderStroke(1.dp, djPalette.accent.copy(alpha = 0.42f)),
+                        modifier = Modifier.requiredSize(40.dp)
                     ) {
-                        if (anyoneSpeaking && !voiceState.isMuted && !voiceState.isHostMutedMe) {
-                            SpeakingPulseDot(color = voiceTint, dotSize = 8.dp)
-                        } else {
-                            Icon(
-                                imageVector = when {
-                                    voiceState.isHostMutedMe -> Icons.Rounded.Lock
-                                    voiceState.isMuted -> Icons.Rounded.MicOff
-                                    hasSelectiveTarget -> Icons.Rounded.RecordVoiceOver
-                                    else -> Icons.Rounded.Mic
-                                },
-                                contentDescription = "Open voice controls",
-                                tint = voiceTint,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-
-                        Text(
-                            text = voiceStatusText,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp
-                            ),
-                            color = voiceTint,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .basicMarquee()
-                        )
-                    }
-
-                    // 1-tap reset back to Everyone when speaking privately (26.dp visual inside 48.dp target)
-                    if (hasSelectiveTarget) {
-                        IconButton(
-                            onClick = {
-                                FeedbackManager.playUiTap()
-                                VoiceCallManager.resetSpeakTargetsToEveryone()
-                            },
-                            modifier = Modifier.testTag("game_voice_pill_reset_everyone")
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .requiredSize(26.dp)
-                                    .clip(CircleShape)
-                                    .background(warmAccent.copy(alpha = if (colors.isDark) 0.28f else 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Reset speak to Everyone",
-                                    tint = if (colors.isDark) Color.White else warmAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Quick Music / DJ Vault launcher (32.dp visual inside 48.dp target)
-                    IconButton(
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            onOpenRoomDj()
-                        },
-                        modifier = Modifier
-                            .semantics { contentDescription = "Open Room DJ and Music Vault" }
-                            .testTag("game_top_bar_music_pill")
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .requiredSize(32.dp)
-                                .clip(CircleShape)
-                                .background(colors.textPrimary.copy(alpha = 0.08f)),
-                            contentAlignment = Alignment.Center
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
+                                contentDescription = "Open Music and Room DJ",
                                 tint = djPalette.accent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-
-                    // Inline Mic Mute toggle (32.dp visual inside 48.dp target)
-                    IconButton(
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            if (voiceState.isHostMutedMe) {
-                                onOpenVoiceSheet()
-                            } else {
-                                VoiceCallManager.toggleMute()
-                            }
-                        },
-                        modifier = Modifier
-                            .semantics {
-                                contentDescription = when {
-                                    voiceState.isHostMutedMe -> "Muted by host — open voice controls"
-                                    voiceState.isMuted -> "Unmute microphone"
-                                    else -> "Mute microphone"
-                                }
-                            }
-                            .testTag("game_top_bar_mic_toggle")
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .requiredSize(32.dp)
-                                .clip(CircleShape)
-                                .background(voiceTint.copy(alpha = 0.20f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = when {
-                                    voiceState.isHostMutedMe -> Icons.Rounded.Lock
-                                    voiceState.isMuted -> Icons.Rounded.MicOff
-                                    else -> Icons.Rounded.Mic
-                                },
-                                contentDescription = null,
-                                tint = voiceTint,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
             }
-        }
 
-        // State 3: Idle (neither Voice nor Music active) — clean, balanced twin Voice & Music pills
-        else -> {
-            Row(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (canUseVoice) {
+            // State D: Both Idle — balanced twin Voice & Music pills
+            else -> {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (canUseVoice) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = surfacePill,
+                            modifier = Modifier
+                                .weight(1f)
+                                .widthIn(min = 76.dp)
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable(enabled = !isVoiceConnecting) {
+                                    FeedbackManager.playUiTap()
+                                    onJoinVoice()
+                                }
+                                .testTag("game_top_bar_voice_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                            ) {
+                                if (isVoiceConnecting) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = emerald,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.HeadsetMic,
+                                        contentDescription = "Join live voice",
+                                        tint = emerald,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isVoiceConnecting) "Joining…" else "Voice",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = surfacePill,
@@ -927,9 +1217,9 @@ fun GameAudioTopPill(
                             .clip(RoundedCornerShape(20.dp))
                             .clickable {
                                 FeedbackManager.playUiTap()
-                                onJoinVoice()
+                                onOpenRoomDj()
                             }
-                            .testTag("game_top_bar_voice_pill")
+                            .testTag("game_top_bar_music_pill")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp),
@@ -937,13 +1227,13 @@ fun GameAudioTopPill(
                             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.HeadsetMic,
-                                contentDescription = "Join live voice",
-                                tint = emerald,
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = "Open Music and Room DJ",
+                                tint = djPalette.accent,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Voice",
+                                text = "Music",
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp
@@ -953,45 +1243,6 @@ fun GameAudioTopPill(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = surfacePill,
-                    modifier = Modifier
-                        .weight(1f)
-                        .widthIn(min = 76.dp)
-                        .minimumInteractiveComponentSize()
-                        .heightIn(min = 40.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable {
-                            FeedbackManager.playUiTap()
-                            onOpenRoomDj()
-                        }
-                        .testTag("game_top_bar_music_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MusicNote,
-                            contentDescription = "Open Music and Room DJ",
-                            tint = djPalette.accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Music",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp
-                            ),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                 }
             }

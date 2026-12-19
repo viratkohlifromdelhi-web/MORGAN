@@ -1318,63 +1318,60 @@ private fun ClassicArenaCenterDiceTray(
         0f
     }
 
-    Surface(
-        onClick = {
-            if (canRoll && !isRolling && !isLocalRollPending) {
+    val trayShape = RoundedCornerShape(14.dp)
+    val trayBorderBrush = Brush.linearGradient(
+        colors = if (canRoll) {
+            listOf(
+                Color(0xFFFFF3A1),
+                Color(0xFFE5C158),
+                activeSeatPalette.primary.copy(alpha = 0.6f + 0.4f * glowPulse)
+            )
+        } else {
+            listOf(Color(0xFFD6B24E), Color(0xFF9C7622))
+        }
+    )
+
+    Box(
+        modifier = modifier
+            .graphicsLayer { clip = false }
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFFFAF0EC), Color(0xFFEBDDD6))
+                ),
+                trayShape
+            )
+            .border(
+                width = if (canRoll) 3.dp else 2.2.dp,
+                brush = trayBorderBrush,
+                shape = trayShape
+            )
+            .clickable(enabled = canRoll && !isRolling && !isLocalRollPending) {
                 com.example.games.GameHaptics.onDiceTap(view)
                 com.example.games.GameSoundEngine.play(com.example.games.GameSoundEngine.GameSfxCue.DICE_SHAKE)
                 onRollDice()
             }
-        },
-        enabled = canRoll && !isRolling && !isLocalRollPending,
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFFF6E9E4),
-        border = BorderStroke(
-            width = if (canRoll) 3.dp else 2.2.dp,
-            brush = Brush.linearGradient(
-                colors = if (canRoll) {
-                    listOf(
-                        Color(0xFFFFF3A1),
-                        Color(0xFFE5C158),
-                        activeSeatPalette.primary.copy(alpha = 0.6f + 0.4f * glowPulse)
-                    )
-                } else {
-                    listOf(Color(0xFFD6B24E), Color(0xFF9C7622))
-                }
-            )
-        ),
-        shadowElevation = if (canRoll) 12.dp else 6.dp,
-        modifier = modifier.testTag("classic_arena_center_dice")
+            .padding(4.dp)
+            .testTag("classic_arena_center_dice"),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0xFFFAF0EC), Color(0xFFEBDDD6))
-                    )
-                )
-                .padding(8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Ludo3DTumbleDice(
-                diceValue = diceValue,
-                isRolling = isRolling,
-                canRoll = canRoll,
-                accentColor = activeSeatPalette.primary,
-                accentHighlight = activeSeatPalette.highlight,
-                accentDark = activeSeatPalette.dark,
-                dieSize = 52.dp,
-                touchTargetSize = 58.dp,
-                isProminent = true,
-                tintBody = true,
-                pauseIdleAnimations = pauseIdleAnimations,
-                tumbleDurationMs = tumbleDurationMs,
-                hasRolled = hasRolled,
-                rollId = rollId,
-                isLocalRollPending = isLocalRollPending,
-                onRoll = onRollDice
-            )
-        }
+        Ludo3DTumbleDice(
+            diceValue = diceValue,
+            isRolling = isRolling,
+            canRoll = canRoll,
+            accentColor = activeSeatPalette.primary,
+            accentHighlight = activeSeatPalette.highlight,
+            accentDark = activeSeatPalette.dark,
+            dieSize = 48.dp,
+            touchTargetSize = 58.dp,
+            isProminent = true,
+            tintBody = true,
+            pauseIdleAnimations = pauseIdleAnimations,
+            tumbleDurationMs = tumbleDurationMs,
+            hasRolled = hasRolled,
+            rollId = rollId,
+            isLocalRollPending = isLocalRollPending,
+            modifier = Modifier.graphicsLayer { clip = false },
+            onRoll = onRollDice
+        )
     }
 }

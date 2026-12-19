@@ -281,7 +281,12 @@ object MediaFileCache {
         if (pending != null) return@withContext pending.await()?.takeIf { it.length() <= maxSingleFileBytes }
 
         try {
-            val req = Request.Builder().url(cleanUrl).get().build()
+            val req = Request.Builder()
+                .url(cleanUrl)
+                .header("User-Agent", "MorganAndroid/1.0")
+                .header("Accept", "*/*")
+                .get()
+                .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext null
                 val body = resp.body ?: return@withContext null
