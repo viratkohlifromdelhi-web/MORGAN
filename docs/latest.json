@@ -1,14 +1,23 @@
 {
-  "versionCode": 145,
-  "versionName": "2.17",
-  "fileName": "Morgan-v2.17-b145.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-145/Morgan-v2.17-b145.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-145/Morgan-v2.17-b145.apk",
+  "versionCode": 146,
+  "versionName": "2.19",
+  "fileName": "Morgan-v2.19-b146.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.19-146/Morgan-v2.19-b146.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.19-146/Morgan-v2.19-b146.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(chess): add local pass-and-play mode and improve move evaluation\n\nIntroduce local pass-and-play support with auto-flip options and UI controls. Enhance chess evaluation algorithms, improve move classification for sacrifices, and update search documentation.",
-  "publishedAt": "2026-12-19T11:14:06Z",
-  "publishedAtIst": "19 Dec 2026, 04:44 PM IST",
+  "releaseNotes": "feat: enhance media caching, audio ducking, and ludo UI\n\nImplement audio ducking during voice calls in SoloMusicPlayer, improve media file caching reliability with standard User-Agent headers, expand repository redirect logic, and refine the Ludo classic arena layout tray styling and interactivity.",
+  "publishedAt": "2026-12-19T13:49:42Z",
+  "publishedAtIst": "19 Dec 2026, 07:19 PM IST",
   "history": [
+    {
+      "versionName": "2.19",
+      "versionCode": 146,
+      "fileName": "Morgan-v2.19-b146.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.19-146/Morgan-v2.19-b146.apk",
+      "timestampIso": "2026-12-19T13:49:42Z",
+      "timestampIst": "19 Dec 2026, 07:19 PM IST",
+      "summary": "feat: enhance media caching, audio ducking, and ludo UI\n\nImplement audio ducking during voice calls in SoloMusicPlayer, improve media file caching reliability with standard User-Agent headers, expand repository redirect logic, and refine the Ludo classic arena layout tray styling and interactivity."
+    },
     {
       "versionName": "2.17",
       "versionCode": 145,
