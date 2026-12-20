@@ -1,14 +1,23 @@
 {
-  "versionCode": 148,
-  "versionName": "2.22",
-  "fileName": "Morgan-v2.22-b148.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.22-148/Morgan-v2.22-b148.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.22-148/Morgan-v2.22-b148.apk",
+  "versionCode": 149,
+  "versionName": "2.23",
+  "fileName": "Morgan-v2.23-b149.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.23-149/Morgan-v2.23-b149.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.23-149/Morgan-v2.23-b149.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(chess): add pending offers, state tracking, and FCM token sync",
-  "publishedAt": "2026-12-19T19:39:38Z",
-  "publishedAtIst": "20 Dec 2026, 01:09 AM IST",
+  "releaseNotes": "feat(chat): add chat lock and PIN protection functionality",
+  "publishedAt": "2026-12-20T15:29:12Z",
+  "publishedAtIst": "20 Dec 2026, 08:59 PM IST",
   "history": [
+    {
+      "versionName": "2.23",
+      "versionCode": 149,
+      "fileName": "Morgan-v2.23-b149.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.23-149/Morgan-v2.23-b149.apk",
+      "timestampIso": "2026-12-20T15:29:12Z",
+      "timestampIst": "20 Dec 2026, 08:59 PM IST",
+      "summary": "feat(chat): add chat lock and PIN protection functionality"
+    },
     {
       "versionName": "2.22",
       "versionCode": 148,
