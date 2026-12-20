@@ -67,7 +67,8 @@ data class UiChatRow(
     val lastReceiptStatus: MessageDeliveryStatus,
     val contentType: String,
     val hasDraft: Boolean = false,
-    val sortTimestampMs: Long = 0L
+    val sortTimestampMs: Long = 0L,
+    val isLocked: Boolean = false
 )
 
 /**
@@ -82,9 +83,11 @@ data class HomeFilteredLists(
     val personal: List<UiChatRow> = emptyList(),
     val groups: List<UiChatRow> = emptyList(),
     val voiceLive: List<UiChatRow> = emptyList(),
+    val locked: List<UiChatRow> = emptyList(),
     val activeRailChats: List<ChatRoom> = emptyList(),
     val unreadCount: Int = 0,
-    val voiceLiveCount: Int = 0
+    val voiceLiveCount: Int = 0,
+    val lockedCount: Int = 0
 ) {
     fun rowsFor(filter: ChatHubFilter): List<UiChatRow> = when (filter) {
         ChatHubFilter.ALL -> all
@@ -92,6 +95,7 @@ data class HomeFilteredLists(
         ChatHubFilter.PERSONAL -> personal
         ChatHubFilter.GROUPS -> groups
         ChatHubFilter.VOICE_LIVE -> voiceLive
+        ChatHubFilter.LOCKED -> locked
     }
 }
 
@@ -153,7 +157,8 @@ object UiDisplayModelMapper {
         onlineUserIds: Set<String>,
         typingByChatId: Map<String, List<TypingMemberInfo>>,
         activeVoiceByChannel: Map<String, List<VoiceParticipant>> = emptyMap(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        lockedChatIds: Set<String> = emptySet()
     ): List<UiChatRow> {
         if (chats.isEmpty()) return emptyList()
         val orderedChats = chats.sortedWith(
@@ -232,7 +237,8 @@ object UiDisplayModelMapper {
                     isLastMessageOutgoing = isLastMessageOutgoing,
                     lastReceiptStatus = lastReceiptStatus,
                     contentType = if (chat.isGroup) "group_thread" else "dm_thread",
-                    sortTimestampMs = chat.effectiveSortTimestampMs
+                    sortTimestampMs = chat.effectiveSortTimestampMs,
+                    isLocked = chatId in lockedChatIds
                 )
             }.getOrNull()
             if (row != null) {
@@ -249,7 +255,8 @@ object UiDisplayModelMapper {
         typingByChatId: Map<String, List<TypingMemberInfo>>,
         activeVoiceByChannel: Map<String, List<VoiceParticipant>>,
         nowMillis: Long = System.currentTimeMillis(),
-        draftIds: Set<String> = emptySet()
+        draftIds: Set<String> = emptySet(),
+        lockedChatIds: Set<String> = emptySet()
     ): HomeFilteredLists {
         if (chats.isEmpty()) return HomeFilteredLists()
         val rows = buildUiChatRows(
@@ -258,7 +265,8 @@ object UiDisplayModelMapper {
             onlineUserIds = onlineUserIds,
             typingByChatId = typingByChatId,
             activeVoiceByChannel = activeVoiceByChannel,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            lockedChatIds = lockedChatIds
         )
         val allRows = if (draftIds.isEmpty()) rows else rows.map { row ->
             if (row.chatId in draftIds) row.copy(hasDraft = true) else row
@@ -267,12 +275,14 @@ object UiDisplayModelMapper {
         val personalRows = ArrayList<UiChatRow>()
         val groupRows = ArrayList<UiChatRow>()
         val voiceLiveRows = ArrayList<UiChatRow>()
+        val lockedRows = ArrayList<UiChatRow>()
         val liveVoiceRail = ArrayList<ChatRoom>()
         val onlineFriendRail = ArrayList<ChatRoom>()
 
         for (row in allRows) {
             if (row.unreadCount > 0) unreadRows.add(row)
             if (row.isGroup) groupRows.add(row) else personalRows.add(row)
+            if (row.isLocked) lockedRows.add(row)
             if (!row.isDemoChat && row.liveVoiceCount > 0) {
                 voiceLiveRows.add(row)
                 liveVoiceRail.add(row.chat)
@@ -297,9 +307,11 @@ object UiDisplayModelMapper {
             personal = personalRows,
             groups = groupRows,
             voiceLive = voiceLiveRows,
+            locked = lockedRows,
             activeRailChats = activeRail,
             unreadCount = unreadRows.size,
-            voiceLiveCount = voiceLiveRows.size
+            voiceLiveCount = voiceLiveRows.size,
+            lockedCount = lockedRows.size
         )
     }
 

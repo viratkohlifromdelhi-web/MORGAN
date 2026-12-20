@@ -41,6 +41,8 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -103,7 +105,9 @@ import com.example.admin.SuperAdminIdentity
 import com.example.data.AccentPalette
 import com.example.data.ActivityLogEvent
 import com.example.data.ActivityLogger
+import com.example.data.ChatLockManager
 import com.example.data.MorganChatTheme
+import com.example.data.PinFlowMode
 import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
 import com.example.data.UiState
@@ -252,6 +256,31 @@ fun MorganWorkspaceScreen(
     var showSoloLudoSetupSheet by remember { mutableStateOf(false) }
     var contextMenuChat by remember { mutableStateOf<ChatRoom?>(null) }
     var pendingDeleteChat by remember { mutableStateOf<ChatRoom?>(null) }
+    val lockedChatIds by ChatLockManager.lockedChatIds.collectAsStateWithLifecycle()
+    val sessionUnlockedChatIds by ChatLockManager.sessionUnlockedChatIds.collectAsStateWithLifecycle()
+    var activePinFlow by remember { mutableStateOf<Triple<ChatRoom, PinFlowMode, Boolean>?>(null) }
+    val latestChatsState by androidx.compose.runtime.rememberUpdatedState(chatsState)
+    val latestCurrentUser by androidx.compose.runtime.rememberUpdatedState(currentUser)
+
+    LaunchedEffect(viewModel.currentUserId) {
+        ChatLockManager.startObserving(context, viewModel.currentUserId)
+    }
+
+    val openChatWithLockGate: (String?) -> Unit = { targetChatId ->
+        if (targetChatId == null) {
+            viewModel.selectChat(null)
+        } else {
+            val isLocked = targetChatId in lockedChatIds
+            val isUnlockedNow = targetChatId in sessionUnlockedChatIds
+            val latestAdmin = SuperAdminIdentity.isSuperAdminUser(latestCurrentUser)
+            val targetRoom = (latestChatsState as? UiState.Success)?.data?.firstOrNull { it.id == targetChatId }
+            if (isLocked && !isUnlockedNow && !latestAdmin && targetRoom != null) {
+                activePinFlow = Triple(targetRoom, PinFlowMode.UNLOCK, true)
+            } else {
+                viewModel.selectChat(targetChatId)
+            }
+        }
+    }
 
     val handleOpenUserProfileFull: (UserProfile) -> Unit = { target ->
         val targetUid = target.uid.ifBlank { target.id }
@@ -467,7 +496,7 @@ fun MorganWorkspaceScreen(
                 isGroupInfoOpen = false
                 activeTab = WorkspaceNavTab.CHATS
                 viewModel.selectChatFilter(ChatHubFilter.ALL)
-                viewModel.selectChat(target.chatId)
+                openChatWithLockGate(target.chatId)
                 onDeepLinkConsumed()
             }
             is com.example.DeepLinkTarget.OpenLudoRoom -> {
@@ -784,7 +813,7 @@ fun MorganWorkspaceScreen(
         val now = android.os.SystemClock.elapsedRealtime()
         if (targetChatId == null || now - lastNavActionMs >= 180L || selectedChatId != targetChatId) {
             lastNavActionMs = now
-            viewModel.selectChat(targetChatId)
+            openChatWithLockGate(targetChatId)
         }
     }
 
@@ -1014,6 +1043,7 @@ fun MorganWorkspaceScreen(
                                     },
                                     onUpdateQuickBio = viewModel::updateQuickBio,
                                     onToggleShowInWorld = { visible -> viewModel.updateWorldVisibility(context, visible) },
+                                    onOpenChatLockFlow = { chat, mode -> activePinFlow = Triple(chat, mode, false) },
                                     selectedTabIndex = activeTab.ordinal,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -1024,7 +1054,7 @@ fun MorganWorkspaceScreen(
                                     selectedChatId = selectedChatId,
                                     homeFilteredListsFlow = viewModel.homeFilteredLists,
                                     typingByChatId = homeTypingByChatId,
-                                    onSelectChat = viewModel::selectChat,
+                                    onSelectChat = openChatWithLockGate,
                                     onLongPressChat = { chat -> contextMenuChat = chat },
                                     onOpenCreateGroup = {
                                         viewModel.ensureDirectoryUsersLoaded()
@@ -1043,7 +1073,7 @@ fun MorganWorkspaceScreen(
                                     selectedFilterFlow = viewModel.selectedChatFilter,
                                     homeFilteredListsFlow = viewModel.homeFilteredLists,
                                     onSelectFilter = viewModel::selectChatFilter,
-                                    onSelectChat = viewModel::selectChat,
+                                    onSelectChat = openChatWithLockGate,
                                     onLongPressChat = { chat -> contextMenuChat = chat },
                                     onOpenNewChat = viewModel::openNewChatModal,
                                     onOpenCreateGroup = {
@@ -1155,6 +1185,7 @@ fun MorganWorkspaceScreen(
                                         onForwardMessage = viewModel::forwardMessage,
                                         onSendMediaBatch = { drafts, caption -> viewModel.sendMediaBatch(context, drafts, caption) },
                                         onDeleteChat = { pendingDeleteChat = selectedRoom },
+                                        onOpenChatLockFlow = { chat, mode -> activePinFlow = Triple(chat, mode, false) },
                                         openSearchTrigger = chatSearchTrigger,
                                         startVoiceTrigger = chatVoiceTrigger,
                                         isOtherUserBlockedByMe = isBlockedByMeExp,
@@ -1411,6 +1442,7 @@ fun MorganWorkspaceScreen(
                                         },
                                         onUpdateQuickBio = viewModel::updateQuickBio,
                                         onToggleShowInWorld = { visible -> viewModel.updateWorldVisibility(context, visible) },
+                                        onOpenChatLockFlow = { chat, mode -> activePinFlow = Triple(chat, mode, false) },
                                         selectedTabIndex = activeTab.ordinal,
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -1582,6 +1614,7 @@ fun MorganWorkspaceScreen(
                                     onForwardMessage = viewModel::forwardMessage,
                                     onSendMediaBatch = { drafts, caption -> viewModel.sendMediaBatch(context, drafts, caption) },
                                     onDeleteChat = { pendingDeleteChat = roomToShow },
+                                    onOpenChatLockFlow = { chat, mode -> activePinFlow = Triple(chat, mode, false) },
                                     openSearchTrigger = chatSearchTrigger,
                                     startVoiceTrigger = chatVoiceTrigger,
                                     isOtherUserBlockedByMe = isBlockedByMeCompact,
@@ -3055,6 +3088,126 @@ fun MorganWorkspaceScreen(
                 HorizontalDivider(color = sheetColors.hairline.copy(alpha = 0.6f))
                 Spacer(modifier = Modifier.height(6.dp))
 
+                val isTargetLocked = targetChat.id in lockedChatIds
+                if (!isTargetLocked) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                FeedbackManager.playUiTap()
+                                contextMenuChat = null
+                                activePinFlow = Triple(targetChat, PinFlowMode.SET_NEW, false)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 14.dp)
+                            .testTag("chat_context_lock_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = sheetColors.primary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Lock Chat",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = sheetColors.textPrimary
+                            )
+                            Text(
+                                text = "Protect with a 4-digit PIN on your account",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sheetColors.textSecondary
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                FeedbackManager.playUiTap()
+                                contextMenuChat = null
+                                if (isCurrentUserAdmin) {
+                                    viewModel.selectChat(targetChat.id)
+                                } else {
+                                    activePinFlow = Triple(targetChat, PinFlowMode.UNLOCK, true)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 14.dp)
+                            .testTag("chat_context_open_locked_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LockOpen,
+                            contentDescription = null,
+                            tint = sheetColors.primary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = if (isCurrentUserAdmin) "Open Chat (Admin Bypass)" else "Open Chat",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = sheetColors.textPrimary
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                FeedbackManager.playUiTap()
+                                contextMenuChat = null
+                                activePinFlow = Triple(targetChat, PinFlowMode.VERIFY_FOR_CHANGE, false)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 14.dp)
+                            .testTag("chat_context_change_pin_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = sheetColors.textPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = "Change PIN",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = sheetColors.textPrimary
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                FeedbackManager.playUiTap()
+                                contextMenuChat = null
+                                activePinFlow = Triple(targetChat, PinFlowMode.VERIFY_FOR_DELETE, false)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 14.dp)
+                            .testTag("chat_context_remove_pin_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LockOpen,
+                            contentDescription = null,
+                            tint = Color(0xFFEF4444),
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = "Remove PIN",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = Color(0xFFEF4444)
+                        )
+                    }
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -3206,6 +3359,35 @@ fun MorganWorkspaceScreen(
                 ) {
                     Text("Cancel", color = dialogColors.textPrimary)
                 }
+            }
+        )
+    }
+    activePinFlow?.let { (targetChat, flowMode, openAfterUnlock) ->
+        ChatLockScreen(
+            chatId = targetChat.id,
+            chatName = targetChat.displayTitle(viewModel.currentUserId).ifBlank {
+                if (targetChat.isGroup) "Group Chat" else "Conversation"
+            },
+            chatPhotoUrl = targetChat.displayPhotoUrl(viewModel.currentUserId),
+            isGroup = targetChat.isGroup,
+            initialMode = flowMode,
+            isAdmin = isCurrentUserAdmin,
+            onDismiss = { activePinFlow = null },
+            onUnlocked = {
+                activePinFlow = null
+                if (openAfterUnlock) {
+                    viewModel.selectChat(targetChat.id)
+                }
+            },
+            onAdminBypass = {
+                activePinFlow = null
+                if (openAfterUnlock) {
+                    viewModel.selectChat(targetChat.id)
+                }
+            },
+            onCompletedWithMessage = { message ->
+                activePinFlow = null
+                viewModel.emitSnackbar(message)
             }
         )
     }

@@ -289,7 +289,7 @@ internal fun ChatOverflowGlassPopover(
                 // Chat Lock (Soft Indigo badge + compact Off / On in Mint pill toggle)
                 OverflowControlRow(
                     icon = if (isChatLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
-                    label = "Chat Lock",
+                    label = if (isChatLocked) "Chat Lock Settings" else "Lock Chat",
                     iconTint = PopoverIndigo,
                     badgeBg = PopoverIndigo.copy(alpha = 0.15f),
                     textColor = textPrimary,

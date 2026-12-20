@@ -134,6 +134,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -230,6 +231,7 @@ fun MagazineProfileScreen(
     onOpenFollowersSheet: (initialTab: Int) -> Unit = {},
     onUpdateQuickBio: (String, () -> Unit) -> Unit = { _, done -> done() },
     onToggleShowInWorld: (Boolean) -> Unit = {},
+    onOpenChatLockFlow: (com.example.data.ChatRoom, com.example.data.PinFlowMode) -> Unit = { _, _ -> },
     selectedTabIndex: Int = 3,
     modifier: Modifier = Modifier
 ) {
@@ -246,6 +248,11 @@ fun MagazineProfileScreen(
     var showAccountSetupDialog by remember { mutableStateOf(false) }
     var showUpdatePasswordDialog by remember { mutableStateOf(false) }
     var showBlockedUsersSheet by remember { mutableStateOf(false) }
+    var showLockedChatsSheet by remember { mutableStateOf(false) }
+    val lockedChatIds by com.example.data.ChatLockManager.lockedChatIds.collectAsStateWithLifecycle()
+    val lockedChats = remember(chats, lockedChatIds) {
+        chats.filter { it.id in lockedChatIds }
+    }
     var showCareerFlexCard by remember { mutableStateOf(false) }
     var showQuickBioDialog by remember { mutableStateOf(false) }
     var quickBioDraft by remember(userProfile?.bio) { mutableStateOf(userProfile?.bio.orEmpty()) }
@@ -1379,6 +1386,24 @@ fun MagazineProfileScreen(
                         modifier = Modifier.testTag("profile_blocked_users_row")
                     )
 
+                    InsetHairlineDivider()
+
+                    val lockedCount = lockedChats.size
+                    SettingsActionRow(
+                        icon = Icons.Rounded.Lock,
+                        iconTint = if (lockedCount > 0) colors.primary else colors.textSecondary,
+                        title = "Locked Chats",
+                        subtitle = if (lockedCount == 0) {
+                            "Protect chats with a 4-digit PIN"
+                        } else {
+                            "Manage your PIN-protected conversations"
+                        },
+                        badgeText = if (lockedCount > 0) "$lockedCount locked" else null,
+                        badgeAccent = lockedCount > 0,
+                        onClick = { showLockedChatsSheet = true },
+                        modifier = Modifier.testTag("profile_locked_chats_row")
+                    )
+
                     if (SuperAdminIdentity.isSuperAdminUser(userProfile)) {
                         InsetHairlineDivider()
                         SettingsActionRow(
@@ -1793,6 +1818,155 @@ fun MagazineProfileScreen(
                     }
                 }
             )
+        }
+        if (showLockedChatsSheet) {
+            val myUid = userProfile?.uid.orEmpty()
+            ModalBottomSheet(
+                onDismissRequest = { showLockedChatsSheet = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = colors.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 28.dp)
+                        .testTag("locked_chats_sheet"),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Locked Chats (${lockedChats.size})",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary
+                        )
+                        IconButton(onClick = { showLockedChatsSheet = false }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = colors.textSecondary
+                            )
+                        }
+                    }
+
+                    if (lockedChats.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = colors.surfaceElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                                Text(
+                                    text = "No locked chats yet",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "Long-press any chat on Home or Groups and select Lock Chat to protect it with a 4-digit PIN.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    } else {
+                        lockedChats.forEach { lockedChat ->
+                            val chatTitle = lockedChat.displayTitle(myUid).ifBlank {
+                                if (lockedChat.isGroup) "Group Chat" else "Conversation"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(0.8.dp, colors.hairline.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    com.example.ui.components.MorganSquircleAvatar(
+                                        name = chatTitle,
+                                        photoUrl = lockedChat.displayPhotoUrl(myUid),
+                                        seed = lockedChat.id,
+                                        size = 42.dp,
+                                        isGroup = lockedChat.isGroup
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = chatTitle,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "4-digit PIN protected",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            showLockedChatsSheet = false
+                                            onOpenChatLockFlow(lockedChat, com.example.data.PinFlowMode.VERIFY_FOR_CHANGE)
+                                        },
+                                        shape = CircleShape,
+                                        color = colors.primary.copy(alpha = 0.14f),
+                                        modifier = Modifier.testTag("profile_change_pin_${lockedChat.id}")
+                                    ) {
+                                        Text(
+                                            text = "Change",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.primary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            showLockedChatsSheet = false
+                                            onOpenChatLockFlow(lockedChat, com.example.data.PinFlowMode.VERIFY_FOR_DELETE)
+                                        },
+                                        shape = CircleShape,
+                                        color = colors.danger.copy(alpha = 0.14f),
+                                        modifier = Modifier.testTag("profile_remove_pin_${lockedChat.id}")
+                                    ) {
+                                        Text(
+                                            text = "Remove",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.danger,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         if (showBlockedUsersSheet) {
             ModalBottomSheet(

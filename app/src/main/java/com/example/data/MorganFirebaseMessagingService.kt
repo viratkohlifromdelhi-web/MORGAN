@@ -109,14 +109,20 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
                     val serverSentAtMs = remoteMessage.sentTime.takeIf { it > 0L } ?: payloadSentAtMs
                     val now = if (serverSentAtMs > 0L) serverSentAtMs else System.currentTimeMillis()
 
-                    val displayPreview = previewRaw.ifBlank {
-                        when (mediaType) {
-                            "image" -> "📷 Photo"
-                            "video" -> "🎥 Video"
-                            "album" -> "🖼️ Media Album"
-                            "audio" -> "🎤 Voice note"
-                            "poll" -> "📊 Poll"
-                            else -> "New message"
+                    val isChatLockedLocally = chatId.isNotBlank() &&
+                        ChatLockManager.isChatLockedLocally(appCtx, myUid, chatId)
+                    val displayPreview = if (isChatLockedLocally && !isTest) {
+                        "New message in a locked chat"
+                    } else {
+                        previewRaw.ifBlank {
+                            when (mediaType) {
+                                "image" -> "📷 Photo"
+                                "video" -> "🎥 Video"
+                                "album" -> "🖼️ Media Album"
+                                "audio" -> "🎤 Voice note"
+                                "poll" -> "📊 Poll"
+                                else -> "New message"
+                            }
                         }
                     }
 

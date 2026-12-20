@@ -170,6 +170,7 @@ class MainActivity : ComponentActivity() {
                 ?: PushDiagnosticsStore.getSavedUid(appCtx)
             if (!uid.isNullOrBlank()) {
                 PushDispatcher.syncFcmTokenIfStale(appCtx, uid)
+                com.example.data.ChatLockManager.startObserving(appCtx, uid)
             }
         }
     }
@@ -182,6 +183,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         AppNotificationManager.setAppInForeground(false)
         ActiveChatTracker.onAppBackgrounded(this)
+        com.example.data.ChatLockManager.clearSessionUnlocks()
         super.onStop()
     }
 

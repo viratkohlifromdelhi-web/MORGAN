@@ -30,14 +30,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -108,6 +114,16 @@ fun AdminChatInspectorScreen(
     var errorText by remember(chat.id) { mutableStateOf<String?>(null) }
     var lightboxUrl by remember { mutableStateOf<String?>(null) }
     var videoPlayerUrl by remember { mutableStateOf<String?>(null) }
+    var lockingUids by remember(chat.id) { mutableStateOf<List<String>>(emptyList()) }
+    var overflowExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(chat.id, chat.participantIds) {
+        lockingUids = com.example.data.ChatLockManager.adminFindLockingUsers(
+            context = context,
+            chatId = chat.id,
+            participantIds = chat.participantIds
+        )
+    }
 
     val listState = rememberLazyListState()
     val exactFormatter = remember { SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault()) }
@@ -223,7 +239,8 @@ fun AdminChatInspectorScreen(
 
                     Surface(
                         shape = CircleShape,
-                        color = colors.accentGold.copy(alpha = 0.16f)
+                        color = colors.accentGold.copy(alpha = 0.16f),
+                        modifier = Modifier.testTag("admin_inspector_status_pill")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -231,16 +248,78 @@ fun AdminChatInspectorScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Visibility,
+                                imageVector = if (lockingUids.isNotEmpty()) Icons.Rounded.Lock else Icons.Rounded.Visibility,
                                 contentDescription = null,
                                 tint = colors.accentGold,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = "Spectating (Read-Only)",
+                                text = if (lockingUids.isNotEmpty()) "Locked by user • Admin View" else "Spectating (Read-Only)",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = colors.accentGold
+                                color = colors.accentGold,
+                                maxLines = 1
                             )
+                        }
+                    }
+
+                    if (lockingUids.isNotEmpty()) {
+                        Box {
+                            IconButton(
+                                onClick = { overflowExpanded = true },
+                                modifier = Modifier.testTag("admin_inspector_overflow_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Admin chat options",
+                                    tint = colors.textPrimary
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = overflowExpanded,
+                                onDismissRequest = { overflowExpanded = false }
+                            ) {
+                                lockingUids.forEach { targetUid ->
+                                    val targetLabel = chat.participantInfo[targetUid]?.username
+                                        ?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                                        ?: chat.participantInfo[targetUid]?.displayName
+                                            ?.takeIf { it.isNotBlank() }
+                                        ?: "user"
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (lockingUids.size > 1) "Remove $targetLabel's Chat Lock"
+                                                else "Remove User's Chat Lock"
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.LockOpen,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            scope.launch {
+                                                val res = com.example.data.ChatLockManager.adminRemoveUserLock(
+                                                    context = context,
+                                                    targetUid = targetUid,
+                                                    chatId = chat.id
+                                                )
+                                                if (res.isSuccess) {
+                                                    lockingUids = lockingUids - targetUid
+                                                    onShowSnackbar("Removed chat lock for $targetLabel")
+                                                } else {
+                                                    onShowSnackbar(
+                                                        res.exceptionOrNull()?.localizedMessage
+                                                            ?: "Couldn't remove chat lock"
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("admin_remove_user_chat_lock_$targetUid")
+                                    )
+                                }
+                            }
                         }
                     }
                 }

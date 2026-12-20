@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PeopleOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -564,15 +565,39 @@ private fun GroupFloatingTonalTile(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            MorganSquircleAvatar(
-                name = row.title,
-                photoUrl = row.photoUrl,
-                size = 52.dp,
-                seed = row.chatId,
-                isGroup = true,
-                isOnline = false,
-                isVoiceActive = isVoiceLive
-            )
+            val isLocked = row.isLocked
+            Box(modifier = Modifier.size(52.dp)) {
+                MorganSquircleAvatar(
+                    name = row.title,
+                    photoUrl = row.photoUrl,
+                    size = 52.dp,
+                    seed = row.chatId,
+                    isGroup = true,
+                    isOnline = false,
+                    isVoiceActive = isVoiceLive
+                )
+                if (isLocked) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(colors.canvas)
+                            .padding(1.dp)
+                            .clip(CircleShape)
+                            .background(colors.primary)
+                            .testTag("group_lock_badge_${chat.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Locked group",
+                            tint = colors.onPrimary,
+                            modifier = Modifier.size(9.dp)
+                        )
+                    }
+                }
+            }
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -676,75 +701,102 @@ private fun GroupFloatingTonalTile(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    if (!isTyping && row.isLastMessageOutgoing) {
-                        val (tickIcon, tickTint, tickDesc) = when (row.lastReceiptStatus) {
-                            MessageDeliveryStatus.SEEN -> Triple(
-                                Icons.Rounded.DoneAll,
-                                colors.accentGold,
-                                "Seen"
-                            )
-                            MessageDeliveryStatus.DELIVERED -> Triple(
-                                Icons.Rounded.DoneAll,
-                                colors.textSecondary.copy(alpha = 0.68f),
-                                "Delivered"
-                            )
-                            else -> Triple(
-                                Icons.Rounded.Done,
-                                colors.textSecondary.copy(alpha = 0.68f),
-                                "Sent"
-                            )
-                        }
-                        Icon(
-                            imageVector = tickIcon,
-                            contentDescription = tickDesc,
-                            tint = tickTint,
-                            modifier = Modifier.size(14.5.dp)
-                        )
-                    }
-
-                    if (!isTyping && row.previewBadgeKind != null) {
+                    if (isLocked) {
                         Row(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("group_locked_preview_${chat.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            if (!row.previewSenderPrefix.isNullOrBlank()) {
-                                Text(
-                                    text = row.previewSenderPrefix,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 13.sp,
-                                        fontWeight = if (hasUnread) FontWeight.Medium else FontWeight.Normal
-                                    ),
-                                    color = if (hasUnread) colors.textPrimary.copy(alpha = 0.90f) else colors.textSecondary,
-                                    maxLines = 1
-                                )
-                            }
-                            GameInvitePreviewBadge(
-                                kind = row.previewBadgeKind,
-                                isDark = colors.isDark
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = colors.primary.copy(alpha = 0.85f),
+                                modifier = Modifier.size(12.5.dp)
+                            )
+                            Text(
+                                text = "Locked chat",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (hasUnread) colors.textPrimary.copy(alpha = 0.90f) else colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     } else {
-                        Text(
-                            text = when {
-                                isTyping -> typingText
-                                row.previewText.isNotBlank() -> row.previewText
-                                else -> "Tap to start chatting in this group"
-                            },
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 13.sp,
-                                fontWeight = if (hasUnread) FontWeight.Medium else FontWeight.Normal,
-                                fontStyle = if (isTyping) FontStyle.Italic else FontStyle.Normal
-                            ),
-                            color = when {
-                                isTyping -> colors.primary
-                                hasUnread -> colors.textPrimary.copy(alpha = 0.90f)
-                                else -> colors.textSecondary
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (!isTyping && row.isLastMessageOutgoing) {
+                            val (tickIcon, tickTint, tickDesc) = when (row.lastReceiptStatus) {
+                                MessageDeliveryStatus.SEEN -> Triple(
+                                    Icons.Rounded.DoneAll,
+                                    colors.accentGold,
+                                    "Seen"
+                                )
+                                MessageDeliveryStatus.DELIVERED -> Triple(
+                                    Icons.Rounded.DoneAll,
+                                    colors.textSecondary.copy(alpha = 0.68f),
+                                    "Delivered"
+                                )
+                                else -> Triple(
+                                    Icons.Rounded.Done,
+                                    colors.textSecondary.copy(alpha = 0.68f),
+                                    "Sent"
+                                )
+                            }
+                            Icon(
+                                imageVector = tickIcon,
+                                contentDescription = tickDesc,
+                                tint = tickTint,
+                                modifier = Modifier.size(14.5.dp)
+                            )
+                        }
+
+                        if (!isTyping && row.previewBadgeKind != null) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (!row.previewSenderPrefix.isNullOrBlank()) {
+                                    Text(
+                                        text = row.previewSenderPrefix,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = if (hasUnread) FontWeight.Medium else FontWeight.Normal
+                                        ),
+                                        color = if (hasUnread) colors.textPrimary.copy(alpha = 0.90f) else colors.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                                GameInvitePreviewBadge(
+                                    kind = row.previewBadgeKind,
+                                    isDark = colors.isDark
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = when {
+                                    isTyping -> typingText
+                                    row.previewText.isNotBlank() -> row.previewText
+                                    else -> "Tap to start chatting in this group"
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = if (hasUnread) FontWeight.Medium else FontWeight.Normal,
+                                    fontStyle = if (isTyping) FontStyle.Italic else FontStyle.Normal
+                                ),
+                                color = when {
+                                    isTyping -> colors.primary
+                                    hasUnread -> colors.textPrimary.copy(alpha = 0.90f)
+                                    else -> colors.textSecondary
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
 
                     if (row.isMuted) {

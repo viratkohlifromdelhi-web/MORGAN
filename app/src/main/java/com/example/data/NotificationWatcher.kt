@@ -345,9 +345,14 @@ object NotificationWatcher {
             return
         }
 
-        val preview = doc.getString("lastMessageText")?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?: "New message"
+        val isLockedLocally = watcherCtx != null && ChatLockManager.isChatLockedLocally(watcherCtx, myUid, doc.id)
+        val preview = if (isLockedLocally) {
+            "New message in a locked chat"
+        } else {
+            doc.getString("lastMessageText")?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: "New message"
+        }
         val isGroup = doc.getBoolean("isGroup") == true
         val groupName = doc.getString("groupName")?.trim().orEmpty()
         @Suppress("UNCHECKED_CAST")

@@ -128,6 +128,22 @@ service cloud.firestore {
         allow delete: if isSuperAdmin();
       }
 
+      match /chatLocks/{chatId} {
+        allow read: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
+        allow create, update: if isSignedIn() && request.auth.uid == uid &&
+          noSecrets(request.resource.data) &&
+          request.resource.data.keys().hasAll(['chatId', 'ownerUid', 'isLocked', 'salt', 'pinHash', 'failedAttempts', 'lockedUntilMs', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['chatId', 'ownerUid', 'isLocked', 'salt', 'pinHash', 'failedAttempts', 'lockedUntilMs', 'updatedAt']) &&
+          request.resource.data.ownerUid == request.auth.uid &&
+          request.resource.data.chatId == chatId &&
+          request.resource.data.isLocked is bool &&
+          request.resource.data.salt is string && request.resource.data.salt.size() >= 16 && request.resource.data.salt.size() <= 128 &&
+          request.resource.data.pinHash is string && request.resource.data.pinHash.size() >= 32 && request.resource.data.pinHash.size() <= 128 &&
+          request.resource.data.failedAttempts is int && request.resource.data.failedAttempts >= 0 &&
+          request.resource.data.lockedUntilMs is number && request.resource.data.lockedUntilMs >= 0;
+        allow delete: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
+      }
+
       match /sessions/{sessionId} {
         allow read: if isSignedIn() && (request.auth.uid == uid || isInspector());
         allow create: if isSignedIn() && request.auth.uid == uid && noSecrets(request.resource.data);

@@ -56,5 +56,6 @@ object AppLifecycleTracker : DefaultLifecycleObserver {
         ActiveChatTracker.onAppBackgrounded()
         AppNotificationManager.setAppInForeground(false)
         AppNotificationManager.setCurrentlyOpenChat(null)
+        ChatLockManager.clearSessionUnlocks()
     }
 }

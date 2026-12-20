@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.Mic
@@ -135,7 +136,8 @@ enum class ChatHubFilter {
     UNREAD,
     PERSONAL,
     GROUPS,
-    VOICE_LIVE
+    VOICE_LIVE,
+    LOCKED
 }
 
 @Composable
@@ -206,20 +208,29 @@ fun ChatListPane(
         }
     }
     val homeLists = precomputedHomeLists ?: fallbackHomeLists ?: HomeFilteredLists()
+    val showLockedFilter = homeLists.lockedCount >= 1
+    val filterPageCount = if (showLockedFilter) 4 else 3
     val selectedFilterIndex = when (resolvedFilter) {
         ChatHubFilter.ALL -> 0
         ChatHubFilter.UNREAD -> 1
         ChatHubFilter.VOICE_LIVE -> 2
+        ChatHubFilter.LOCKED -> if (showLockedFilter) 3 else 0
         ChatHubFilter.GROUPS, ChatHubFilter.PERSONAL -> 0
     }
     val filterPagerState = rememberPagerState(
         initialPage = selectedFilterIndex,
-        pageCount = { 3 }
+        pageCount = { filterPageCount }
     )
 
     val pagerOffscreenLimit = 0
     val reducedMotion = com.example.ui.theme.LocalReducedMotion.current
     val latestFilter by androidx.compose.runtime.rememberUpdatedState(resolvedFilter)
+    val latestShowLocked by androidx.compose.runtime.rememberUpdatedState(showLockedFilter)
+    LaunchedEffect(showLockedFilter, resolvedFilter) {
+        if (!showLockedFilter && resolvedFilter == ChatHubFilter.LOCKED) {
+            onSelectFilter(ChatHubFilter.ALL)
+        }
+    }
     LaunchedEffect(selectedFilterIndex, reducedMotion) {
         if (filterPagerState.currentPage != selectedFilterIndex || filterPagerState.isScrollInProgress) {
             if (reducedMotion) filterPagerState.scrollToPage(selectedFilterIndex)
@@ -235,7 +246,7 @@ fun ChatListPane(
         snapshotFlow { filterPagerState.settledPage }
             .distinctUntilChanged()
             .collect { settled ->
-                val targetFilter = chatHubFilterForPage(settled)
+                val targetFilter = chatHubFilterForPage(settled, latestShowLocked)
                 if (targetFilter != latestFilter && !(latestFilter == ChatHubFilter.PERSONAL && settled == 0)) {
                     onSelectFilter(targetFilter)
                 }
@@ -344,38 +355,54 @@ fun ChatListPane(
 
                 Spacer(modifier = Modifier.height(if (colors.isCinematicTheme) 12.dp else 24.dp))
 
-                // GPU-only drawBehind GentleDeckSpring sliding pill bar: All | Unread | Voice Live
+                // GPU-only drawBehind GentleDeckSpring sliding pill bar: All | Unread | Voice Live | (Locked)
                 val unreadChatsCount = homeLists.unreadCount
                 val liveVoiceChatsCount = homeLists.voiceLiveCount
+                val lockedChatsCount = homeLists.lockedCount
                 val allFilterLabel = stringResource(R.string.chats_filter_all)
-                val filterItems = remember(allFilterLabel, unreadChatsCount, liveVoiceChatsCount) {
-                    listOf(
-                        SlidingFilterPillItem(
-                            key = "filter_all",
-                            label = allFilterLabel,
-                            testTag = "chat_filter_all"
-                        ),
-                        SlidingFilterPillItem(
-                            key = "filter_unread",
-                            label = if (unreadChatsCount > 0) "Unread · $unreadChatsCount" else "Unread",
-                            testTag = "chat_filter_unread"
-                        ),
-                        SlidingFilterPillItem(
-                            key = "filter_voice",
-                            label = if (liveVoiceChatsCount > 0) "Voice Live · $liveVoiceChatsCount" else "Voice Live",
-                            leadingDotColor = if (liveVoiceChatsCount > 0) colors.secondary else null,
-                            testTag = "chat_filter_voice_live"
+                val filterItems = remember(allFilterLabel, unreadChatsCount, liveVoiceChatsCount, lockedChatsCount) {
+                    buildList {
+                        add(
+                            SlidingFilterPillItem(
+                                key = "filter_all",
+                                label = allFilterLabel,
+                                testTag = "chat_filter_all"
+                            )
                         )
-                    )
+                        add(
+                            SlidingFilterPillItem(
+                                key = "filter_unread",
+                                label = if (unreadChatsCount > 0) "Unread · $unreadChatsCount" else "Unread",
+                                testTag = "chat_filter_unread"
+                            )
+                        )
+                        add(
+                            SlidingFilterPillItem(
+                                key = "filter_voice",
+                                label = if (liveVoiceChatsCount > 0) "Voice Live · $liveVoiceChatsCount" else "Voice Live",
+                                leadingDotColor = if (liveVoiceChatsCount > 0) colors.secondary else null,
+                                testTag = "chat_filter_voice_live"
+                            )
+                        )
+                        if (lockedChatsCount >= 1) {
+                            add(
+                                SlidingFilterPillItem(
+                                    key = "filter_locked",
+                                    label = "Locked · $lockedChatsCount",
+                                    testTag = "chat_filter_locked"
+                                )
+                            )
+                        }
+                    }
                 }
                 SlidingFilterPillBar(
                     items = filterItems,
-                    selectedIndex = filterPagerState.currentPage,
+                    selectedIndex = filterPagerState.currentPage.coerceIn(0, (filterItems.size - 1).coerceAtLeast(0)),
                     pagerProgressProvider = {
                         filterPagerState.currentPage + filterPagerState.currentPageOffsetFraction
                     },
                     onSelect = { idx ->
-                        val next = chatHubFilterForPage(idx)
+                        val next = chatHubFilterForPage(idx, lockedChatsCount >= 1)
                         onSelectFilter(next)
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -483,7 +510,7 @@ fun ChatListPane(
                                 key = { it },
                                 modifier = Modifier.fillMaxSize()
                             ) { pageIndex ->
-                                val pageFilter = chatHubFilterForPage(pageIndex)
+                                val pageFilter = chatHubFilterForPage(pageIndex, showLockedFilter)
                                 val pageListState = rememberLazyListState()
                                 val rowsForPage = homeLists.rowsFor(pageFilter)
                                 FilterChatListPage(
@@ -510,9 +537,10 @@ fun ChatListPane(
     }
 }
 
-private fun chatHubFilterForPage(pageIndex: Int): ChatHubFilter = when (pageIndex) {
+private fun chatHubFilterForPage(pageIndex: Int, showLocked: Boolean = false): ChatHubFilter = when (pageIndex) {
     1 -> ChatHubFilter.UNREAD
     2 -> ChatHubFilter.VOICE_LIVE
+    3 -> if (showLocked) ChatHubFilter.LOCKED else ChatHubFilter.ALL
     else -> ChatHubFilter.ALL
 }
 
@@ -669,6 +697,13 @@ private fun FilterChatListPage(
                         Icons.Rounded.GraphicEq,
                         "No live voice rooms",
                         "Open any conversation and tap the headset icon to start live voice.",
+                        "Show All Chats",
+                        onShowAllChats
+                    )
+                    ChatHubFilter.LOCKED -> FilterEmptySpec(
+                        Icons.Rounded.Lock,
+                        "No locked chats",
+                        "Long-press any conversation to protect it with a 4-digit PIN.",
                         "Show All Chats",
                         onShowAllChats
                     )
@@ -1009,16 +1044,40 @@ private fun MorganChatThreadRow(
             .testTag("chat_item_${chat.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left: 50.dp MorganSquircleAvatar (hairline rim + warm default group gradient)
-        MorganSquircleAvatar(
-            name = title,
-            photoUrl = photoUrl,
-            seed = chat.id,
-            size = 52.dp,
-            isGroup = chat.isGroup,
-            isOnline = isOnline,
-            isVoiceActive = isVoiceLive
-        )
+        val isLocked = precomputed?.isLocked == true
+        // Left: 50.dp MorganSquircleAvatar (hairline rim + warm default group gradient + optional 14.dp padlock badge)
+        Box(modifier = Modifier.size(52.dp)) {
+            MorganSquircleAvatar(
+                name = title,
+                photoUrl = photoUrl,
+                seed = chat.id,
+                size = 52.dp,
+                isGroup = chat.isGroup,
+                isOnline = isOnline,
+                isVoiceActive = isVoiceLive
+            )
+            if (isLocked) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(colors.canvas)
+                        .padding(1.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary)
+                        .testTag("chat_lock_badge_${chat.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Locked chat",
+                        tint = colors.onPrimary,
+                        modifier = Modifier.size(9.dp)
+                    )
+                }
+            }
+        }
 
         // Middle: Display Name + Pin/Muted/Demo metadata & Preview / Game Invite badge
         Column(
@@ -1087,90 +1146,118 @@ private fun MorganChatThreadRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (precomputed?.hasDraft == true) {
-                    Text("Draft", color = colors.primary,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1, modifier = Modifier.padding(end = 6.dp).testTag("home_draft_${chat.id}"))
-                }
-                if (typingPreview != null) {
-                    Text(
-                        text = typingPreview,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 13.5.sp,
-                            lineHeight = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontStyle = FontStyle.Italic
-                        ),
-                        color = colors.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                if (isLocked) {
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("home_typing_${chat.id}")
-                    )
-                } else {
-                    if (isLastMessageOutgoing) {
-                        val (tickIcon, tickTint, tickDesc) = when (lastReceiptStatus) {
-                            MessageDeliveryStatus.SEEN -> Triple(
-                                Icons.Rounded.DoneAll,
-                                colors.accentGold,
-                                "Seen"
-                            )
-                            MessageDeliveryStatus.DELIVERED -> Triple(
-                                Icons.Rounded.DoneAll,
-                                colors.textSecondary.copy(alpha = 0.68f),
-                                "Delivered"
-                            )
-                            else -> Triple(
-                                Icons.Rounded.Done,
-                                colors.textSecondary.copy(alpha = 0.68f),
-                                "Sent"
-                            )
-                        }
+                            .testTag("home_locked_preview_${chat.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
                         Icon(
-                            imageVector = tickIcon,
-                            contentDescription = tickDesc,
-                            tint = tickTint,
-                            modifier = Modifier.size(14.5.dp)
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = colors.primary.copy(alpha = 0.85f),
+                            modifier = Modifier.size(13.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
-
-                    if (previewBadgeKind != null) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            if (!previewSenderPrefix.isNullOrBlank()) {
-                                Text(
-                                    text = previewSenderPrefix,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 13.sp,
-                                        lineHeight = 18.sp
-                                    ),
-                                    color = if (hasUnread) colors.textPrimary else colors.textSecondary,
-                                    maxLines = 1
-                                )
-                            }
-                            GameInvitePreviewBadge(
-                                kind = previewBadgeKind,
-                                isDark = colors.isDark
-                            )
-                        }
-                    } else {
                         Text(
-                            text = preview,
+                            text = "Locked chat",
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 13.5.sp,
                                 lineHeight = 18.sp,
-                                fontStyle = if (isPreviewEmpty) FontStyle.Italic else FontStyle.Normal
+                                fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Medium
                             ),
                             color = if (hasUnread) colors.textPrimary else colors.textSecondary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            overflow = TextOverflow.Ellipsis
                         )
+                    }
+                } else {
+                    if (precomputed?.hasDraft == true) {
+                        Text("Draft", color = colors.primary,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1, modifier = Modifier.padding(end = 6.dp).testTag("home_draft_${chat.id}"))
+                    }
+                    if (typingPreview != null) {
+                        Text(
+                            text = typingPreview,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.5.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontStyle = FontStyle.Italic
+                            ),
+                            color = colors.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_typing_${chat.id}")
+                        )
+                    } else {
+                        if (isLastMessageOutgoing) {
+                            val (tickIcon, tickTint, tickDesc) = when (lastReceiptStatus) {
+                                MessageDeliveryStatus.SEEN -> Triple(
+                                    Icons.Rounded.DoneAll,
+                                    colors.accentGold,
+                                    "Seen"
+                                )
+                                MessageDeliveryStatus.DELIVERED -> Triple(
+                                    Icons.Rounded.DoneAll,
+                                    colors.textSecondary.copy(alpha = 0.68f),
+                                    "Delivered"
+                                )
+                                else -> Triple(
+                                    Icons.Rounded.Done,
+                                    colors.textSecondary.copy(alpha = 0.68f),
+                                    "Sent"
+                                )
+                            }
+                            Icon(
+                                imageVector = tickIcon,
+                                contentDescription = tickDesc,
+                                tint = tickTint,
+                                modifier = Modifier.size(14.5.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+
+                        if (previewBadgeKind != null) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (!previewSenderPrefix.isNullOrBlank()) {
+                                    Text(
+                                        text = previewSenderPrefix,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.sp
+                                        ),
+                                        color = if (hasUnread) colors.textPrimary else colors.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                                GameInvitePreviewBadge(
+                                    kind = previewBadgeKind,
+                                    isDark = colors.isDark
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = preview,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 18.sp,
+                                    fontStyle = if (isPreviewEmpty) FontStyle.Italic else FontStyle.Normal
+                                ),
+                                color = if (hasUnread) colors.textPrimary else colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }

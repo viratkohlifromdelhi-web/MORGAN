@@ -1382,12 +1382,13 @@ class ChatWorkspaceViewModel(
      * `Voice Live`) plus the Live Voice / Online Now rail so filter switching takes 0ms on UI thread.
      */
     val homeFilteredLists: StateFlow<HomeFilteredLists> = combine(
-        chatsState,
-        onlineUserIds,
-        homeTypingByChatId,
-        activeVoiceByChannel,
-        draftIds
-    ) { state, onlineIds, typingMap, voiceMap, draftsInHome ->
+        combine(chatsState, onlineUserIds, homeTypingByChatId) { state, onlineIds, typingMap ->
+            Triple(state, onlineIds, typingMap)
+        },
+        combine(activeVoiceByChannel, draftIds, com.example.data.ChatLockManager.lockedChatIds) { voiceMap, draftsInHome, lockedIds ->
+            Triple(voiceMap, draftsInHome, lockedIds)
+        }
+    ) { (state, onlineIds, typingMap), (voiceMap, draftsInHome, lockedIds) ->
         val rooms = (state as? UiState.Success)?.data ?: return@combine HomeFilteredLists()
         UiDisplayModelMapper.buildHomeFilteredLists(
             chats = rooms,
@@ -1395,7 +1396,8 @@ class ChatWorkspaceViewModel(
             onlineUserIds = onlineIds,
             typingByChatId = typingMap,
             activeVoiceByChannel = voiceMap,
-            draftIds = draftsInHome
+            draftIds = draftsInHome,
+            lockedChatIds = lockedIds
         )
     }
         .flowOn(Dispatchers.Default)
@@ -1407,7 +1409,8 @@ class ChatWorkspaceViewModel(
                 currentUserId = currentUserId,
                 onlineUserIds = emptySet(),
                 typingByChatId = emptyMap(),
-                activeVoiceByChannel = emptyMap()
+                activeVoiceByChannel = emptyMap(),
+                lockedChatIds = com.example.data.ChatLockManager.lockedChatIds.value
             )
         )
 
@@ -2002,6 +2005,7 @@ class ChatWorkspaceViewModel(
         if (previousChatId == chatId) return
         if (previousChatId != null) {
             clearTypingStatus(previousChatId)
+            com.example.data.ChatLockManager.relockSession(previousChatId)
             val text = if (_editingTarget.value != null) beforeEdit else _composerText.value
             if (text.isNotEmpty() && previousChatId !in _locallyDeletedChatIds.value) {
                 drafts[previousChatId] = text
@@ -2044,6 +2048,7 @@ class ChatWorkspaceViewModel(
         lastFailedMediaBatch = null
         _uploadState.value = MediaUploadState()
         _selectedChatId.value = null
+        com.example.data.ChatLockManager.stopObserving()
         _olderMessages.value = emptyList()
         _pendingMessages.value = emptyList()
         _replyTarget.value = null

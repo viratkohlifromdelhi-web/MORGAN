@@ -342,6 +342,7 @@ fun ConversationPane(
     precomputedMessageList: UiMessageList? = null,
     precomputedMessageItems: List<UiMessageItem>? = null,
     onMediaPreviewStateChanged: ((MediaPreviewOverlayRequest?) -> Unit)? = null,
+    onOpenChatLockFlow: (ChatRoom, com.example.data.PinFlowMode) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -423,7 +424,19 @@ fun ConversationPane(
     var showQuickMediaStrip by remember(chat.id) { mutableStateOf(false) }
     var isSearchOpen by remember(chat.id) { mutableStateOf(false) }
     var searchQuery by remember(chat.id) { mutableStateOf("") }
-    var isChatLocked by remember(chat.id) { mutableStateOf(false) }
+    val lockedChatIds by com.example.data.ChatLockManager.lockedChatIds.collectAsStateWithLifecycle()
+    val isChatLocked = chat.id in lockedChatIds
+    var showChatLockSettingsSheet by remember(chat.id) { mutableStateOf(false) }
+    var isLockedByUserForAdmin by remember(chat.id, isSuperAdmin) { mutableStateOf(false) }
+    LaunchedEffect(chat.id, isSuperAdmin, chat.participantIds) {
+        if (isSuperAdmin && !chat.isDemoChat) {
+            isLockedByUserForAdmin = com.example.data.ChatLockManager
+                .adminFindLockingUsers(context, chat.id, chat.participantIds)
+                .any { it != currentUserId }
+        } else {
+            isLockedByUserForAdmin = false
+        }
+    }
     var isOverflowMenuOpen by remember(chat.id) { mutableStateOf(false) }
     var isChatThemeDialogOpen by remember(chat.id) { mutableStateOf(false) }
     var highlightedMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
@@ -946,7 +959,7 @@ fun ConversationPane(
     val latestRow = uiItems.firstOrNull()?.takeIf { row ->
         latestMessageStableId != null && row.containsMessageId(latestMessageStableId)
     }
-    val canSeeFeed = isOverlayActive && !isChatLocked && !isSearchOpen &&
+    val canSeeFeed = isOverlayActive && !isSearchOpen &&
         pendingMediaDrafts.isEmpty() && mediaViewerPayload == null && !isAttachSheetOpen
     LaunchedEffect(listState, canSeeFeed, latestRow?.stableId, latestMessageStableId) {
         if (!canSeeFeed || latestRow == null) {
@@ -1269,19 +1282,43 @@ fun ConversationPane(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = DisplayFontFamily,
-                                    fontSize = 16.sp,
-                                    lineHeight = 20.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = (-0.1).sp
-                                ),
-                                color = MorganTheme.colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = DisplayFontFamily,
+                                        fontSize = 16.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.1).sp
+                                    ),
+                                    color = MorganTheme.colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (isSuperAdmin && (isLockedByUserForAdmin || isAdminSpectating)) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MorganTheme.colors.accentGold.copy(alpha = 0.16f),
+                                        modifier = Modifier.testTag("admin_locked_view_pill")
+                                    ) {
+                                        Text(
+                                            text = if (isLockedByUserForAdmin) "Locked by user • Admin View" else "Admin View",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MorganTheme.colors.accentGold,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
                             when {
                                 isOtherUserBlockedByMe -> {
                                     Text(
@@ -1536,7 +1573,11 @@ fun ConversationPane(
                                 onToggleLock = {
                                     isOverflowMenuOpen = false
                                     FeedbackManager.playUiTap()
-                                    isChatLocked = !isChatLocked
+                                    if (isChatLocked) {
+                                        showChatLockSettingsSheet = true
+                                    } else {
+                                        onOpenChatLockFlow(chat, com.example.data.PinFlowMode.SET_NEW)
+                                    }
                                 },
                                 onOpenChatTheme = {
                                     isOverflowMenuOpen = false
@@ -2305,61 +2346,11 @@ fun ConversationPane(
                                 .fillMaxSize()
                                 .then(
                                     when {
-                                        isChatLocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> Modifier.blur(20.dp)
                                         (actionTargetMessage != null || infoTargetMessage != null) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> Modifier.blur(10.dp)
                                         else -> Modifier
                                     }
                                 )
                         )
-                    }
-                }
-
-                // Local Session Privacy Shield overlay when Chat Lock is toggled on
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = isChatLocked,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MorganTheme.colors.canvas.copy(alpha = 0.90f))
-                            .clickable { isChatLocked = false }
-                            .testTag("chat_lock_privacy_overlay"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(0.5.dp, chatColors.barHairline),
-                            shadowElevation = 6.dp,
-                            modifier = Modifier.padding(24.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 26.dp, vertical = 20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = "Chat locked",
-                                    tint = chatColors.displayAccent,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                                Text(
-                                    text = "Privacy Shield Active",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Messages are blurred for privacy. Tap anywhere to unlock.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
                     }
                 }
 
@@ -2861,6 +2852,21 @@ fun ConversationPane(
             chat = chat,
             currentUserId = currentUserId,
             onDismiss = { pollVotesTarget = null }
+        )
+    }
+
+    if (showChatLockSettingsSheet) {
+        ChatLockSettingsSheet(
+            isSuperAdmin = isSuperAdmin,
+            onDismiss = { showChatLockSettingsSheet = false },
+            onChangePin = {
+                showChatLockSettingsSheet = false
+                onOpenChatLockFlow(chat, com.example.data.PinFlowMode.VERIFY_FOR_CHANGE)
+            },
+            onRemovePin = {
+                showChatLockSettingsSheet = false
+                onOpenChatLockFlow(chat, com.example.data.PinFlowMode.VERIFY_FOR_DELETE)
+            }
         )
     }
 
@@ -5932,3 +5938,136 @@ internal fun DockedStageHost(
         content()
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatLockSettingsSheet(
+    isSuperAdmin: Boolean,
+    onDismiss: () -> Unit,
+    onChangePin: () -> Unit,
+    onRemovePin: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MorganTheme.colors.surfaceElevated,
+        contentColor = MorganTheme.colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .testTag("chat_lock_settings_sheet"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(bottom = 4.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MorganTheme.colors.primary.copy(alpha = 0.14f),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = MorganTheme.colors.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Chat Lock Settings",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = DisplayFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MorganTheme.colors.textPrimary
+                    )
+                    Text(
+                        text = "Protected by your 4-digit PIN on this account",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MorganTheme.colors.textSecondary
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MorganTheme.colors.hairline.copy(alpha = 0.6f))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable {
+                        FeedbackManager.playUiTap()
+                        onChangePin()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 14.dp)
+                    .testTag("chat_lock_sheet_change_pin")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = MorganTheme.colors.primary,
+                    modifier = Modifier.size(21.dp)
+                )
+                Text(
+                    text = "Change 4-Digit PIN",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MorganTheme.colors.textPrimary
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable {
+                        FeedbackManager.playUiTap()
+                        onRemovePin()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 14.dp)
+                    .testTag("chat_lock_sheet_remove_pin")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.LockOpen,
+                    contentDescription = null,
+                    tint = Color(0xFFEF4444),
+                    modifier = Modifier.size(21.dp)
+                )
+                Text(
+                    text = "Remove PIN",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color(0xFFEF4444)
+                )
+            }
+
+            if (isSuperAdmin) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MorganTheme.colors.accentGold.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Admin bypass active: you can open locked chats directly and remove user locks from Admin Inspector.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MorganTheme.colors.accentGold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
