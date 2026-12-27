@@ -71,8 +71,8 @@ import com.example.data.FeedbackManager
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.MorganTonalTextField
-import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.morganDisplayFont
 import com.example.ui.theme.withTabularDigits
 import java.util.Calendar
 import java.util.Locale
@@ -143,7 +143,7 @@ internal fun ProfileMetricTile(
             Text(
                 text = value,
                 style = MaterialTheme.typography.headlineSmall.copy(
-                    fontFamily = DisplayFontFamily,
+                    fontFamily = morganDisplayFont(),
                     fontWeight = FontWeight.Bold
                 ).withTabularDigits(),
                 color = accentColor
@@ -170,11 +170,17 @@ internal fun AppearancePillCard(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val cardShape = RoundedCornerShape(if (colors.isNothing) 14.dp else 20.dp)
+    val cardBorder = when {
+        selected -> BorderStroke(1.5.dp, colors.primary)
+        colors.isNothing -> BorderStroke(1.dp, colors.hairline)
+        else -> null
+    }
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
+        shape = cardShape,
         color = if (selected) colors.primaryContainer else colors.surface,
-        border = if (selected) BorderStroke(1.5.dp, colors.primary) else null,
+        border = cardBorder,
         modifier = modifier
     ) {
         Column(
@@ -215,7 +221,7 @@ internal fun AppearancePillCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary,
@@ -469,7 +475,7 @@ internal fun UpdatePasswordDialog(
                             Text(
                                 text = "Update Password",
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = DisplayFontFamily,
+                                    fontFamily = morganDisplayFont(),
                                     fontWeight = FontWeight.Bold
                                 ),
                                 color = colors.textPrimary
@@ -703,7 +709,7 @@ internal fun AccountSetupDialog(
                             Text(
                                 text = "Set Up Account",
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = DisplayFontFamily,
+                                    fontFamily = morganDisplayFont(),
                                     fontWeight = FontWeight.Bold
                                 ),
                                 color = colors.textPrimary

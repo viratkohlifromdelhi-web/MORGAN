@@ -58,6 +58,11 @@ enum class ThemeMode(
         subtitle = "Limbo slate blue & totem brass",
         isCinematic = true
     ),
+    NOTHING(
+        displayLabel = "Nothing OS",
+        fullTitle = "Nothing OS",
+        subtitle = "Pure OLED black, dot-matrix & red dots"
+    ),
     OAT_LIGHT(
         displayLabel = "Rice Paper",
         fullTitle = "Rice Paper",
@@ -79,6 +84,7 @@ enum class ThemeMode(
             "DUNE" -> DUNE
             "LOTR" -> LOTR
             "INCEPTION" -> INCEPTION
+            "NOTHING" -> NOTHING
             "OAT_LIGHT", "LIGHT" -> OAT_LIGHT
             // Unknown or stale stored values safely resolve to the default Doomsday theme.
             else -> DOOMSDAY
@@ -121,6 +127,10 @@ enum class MorganChatTheme(
     AMBER_VINYL(
         displayLabel = "Amber Vinyl",
         subtitle = "Warm espresso walnut and honey gold"
+    ),
+    NOTHING(
+        displayLabel = "Nothing OS",
+        subtitle = "Pure OLED black, dot-matrix & red dots"
     );
 
     val isLight: Boolean
@@ -137,6 +147,7 @@ enum class MorganChatTheme(
             "MATCHA_PAPER" -> MATCHA_PAPER
             "OCEAN_ABYSS" -> OCEAN_ABYSS
             "AMBER_VINYL" -> AMBER_VINYL
+            "NOTHING" -> NOTHING
             else -> MIDNIGHT_CARNIVAL
         }
     }
@@ -176,17 +187,31 @@ object HeaderArtworkModes {
 data class ThemeSettings(
     val themeMode: ThemeMode = ThemeMode.DOOMSDAY,
     val chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL,
+    val chatThemeOverridesGlobal: Boolean = false,
     val accentPalette: AccentPalette = AccentPalette.NOIR_GRADIENT,
     val oledPureBlack: Boolean = false,
     val chatWallpaper: ChatWallpaper = ChatWallpaper.CLEAN_MINIMAL,
     val headerArtworkMode: String = HeaderArtworkModes.AUTO
-)
+) {
+    /**
+     * Resolves the active chat conversation theme. When Nothing OS is selected as the global app
+     * theme, chats automatically inherit [MorganChatTheme.NOTHING] unless the user explicitly
+     * picked a different chat theme override.
+     */
+    val effectiveChatTheme: MorganChatTheme
+        get() = if (themeMode == ThemeMode.NOTHING && !chatThemeOverridesGlobal) {
+            MorganChatTheme.NOTHING
+        } else {
+            chatTheme
+        }
+}
 
 private val Context.themeDataStore: DataStore<Preferences> by preferencesDataStore(name = "morgan_theme_prefs")
 
 class ThemePreferences(private val context: Context) {
     private val themeModeKey = stringPreferencesKey("theme_mode_v2")
     private val chatThemeKey = stringPreferencesKey("morgan_chat_theme")
+    private val chatThemeOverridesGlobalKey = booleanPreferencesKey("chat_theme_overrides_global_v1")
     private val accentPaletteKey = stringPreferencesKey("accent_palette")
     private val oledPureBlackKey = booleanPreferencesKey("oled_pure_black")
     private val chatWallpaperKey = stringPreferencesKey("chat_wallpaper")
@@ -198,6 +223,7 @@ class ThemePreferences(private val context: Context) {
             val rawGlobal = prefs[themeModeKey]
             val appMode = ThemeMode.fromStored(rawGlobal)
             val chatMode = MorganChatTheme.fromStored(prefs[chatThemeKey])
+            val overridesGlobal = prefs[chatThemeOverridesGlobalKey] ?: false
             val accent = AccentPalette.entries.firstOrNull { it.name == prefs[accentPaletteKey] }
                 ?: AccentPalette.NOIR_GRADIENT
             val oled = prefs[oledPureBlackKey] ?: false
@@ -206,6 +232,7 @@ class ThemePreferences(private val context: Context) {
             ThemeSettings(
                 themeMode = appMode,
                 chatTheme = chatMode,
+                chatThemeOverridesGlobal = overridesGlobal,
                 accentPalette = accent,
                 oledPureBlack = oled,
                 chatWallpaper = wallpaper,
@@ -214,7 +241,7 @@ class ThemePreferences(private val context: Context) {
         }
 
     val themeModeFlow: Flow<ThemeMode> = settingsFlow.map { it.themeMode }
-    val chatThemeFlow: Flow<MorganChatTheme> = settingsFlow.map { it.chatTheme }
+    val chatThemeFlow: Flow<MorganChatTheme> = settingsFlow.map { it.effectiveChatTheme }
 
     /**
      * One-time automatic migration: phones that previously saved "MIDNIGHT_CARNIVAL" or legacy
@@ -240,12 +267,34 @@ class ThemePreferences(private val context: Context) {
     suspend fun setThemeMode(mode: ThemeMode) {
         context.applicationContext.themeDataStore.edit { prefs ->
             prefs[themeModeKey] = mode.name
+            if (mode == ThemeMode.NOTHING) {
+                // Auto-apply Nothing OS to chats while preserving the user's standalone chat theme
+                // so switching back to another app theme restores it cleanly.
+                prefs[chatThemeOverridesGlobalKey] = false
+            }
         }
     }
 
     suspend fun setChatTheme(chatTheme: MorganChatTheme) {
         context.applicationContext.themeDataStore.edit { prefs ->
-            prefs[chatThemeKey] = chatTheme.name
+            val activeGlobal = ThemeMode.fromStored(prefs[themeModeKey])
+            if (activeGlobal == ThemeMode.NOTHING) {
+                if (chatTheme == MorganChatTheme.NOTHING) {
+                    prefs[chatThemeOverridesGlobalKey] = false
+                } else {
+                    prefs[chatThemeKey] = chatTheme.name
+                    prefs[chatThemeOverridesGlobalKey] = true
+                }
+            } else {
+                prefs[chatThemeKey] = chatTheme.name
+                prefs[chatThemeOverridesGlobalKey] = false
+            }
+        }
+    }
+
+    suspend fun clearChatThemeOverride() {
+        context.applicationContext.themeDataStore.edit { prefs ->
+            prefs[chatThemeOverridesGlobalKey] = false
         }
     }
 

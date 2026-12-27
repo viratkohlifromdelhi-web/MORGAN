@@ -44,8 +44,8 @@ import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganTonalCard
-import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.morganDisplayFont
 
 /**
  * Friends-only 2–4 player Dots & Boxes lobby for Morgan's 4-game Hub.
@@ -97,7 +97,7 @@ fun DotsLobbySection(
                     Text(
                         text = "Grid Size",
                         style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = DisplayFontFamily,
+                            fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.Bold
                         ),
                         color = colors.textPrimary
@@ -230,7 +230,7 @@ fun DotsLobbySection(
                 Text(
                     text = "Board Theme",
                     style = MaterialTheme.typography.titleSmall.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary
@@ -364,7 +364,7 @@ fun DotsLobbySection(
                 Text(
                     text = "Join Friend's Room",
                     style = MaterialTheme.typography.titleSmall.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary
@@ -433,7 +433,7 @@ fun DotsLobbySection(
                         Text(
                             text = "Open Rooms (${lobbyState.openRooms.size})",
                             style = MaterialTheme.typography.titleSmall.copy(
-                                fontFamily = DisplayFontFamily,
+                                fontFamily = morganDisplayFont(),
                                 fontWeight = FontWeight.Bold
                             ),
                             color = colors.textPrimary

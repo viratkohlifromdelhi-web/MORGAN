@@ -513,6 +513,19 @@ fun HorizonPainting(
     artworkResOverride: Int? = null
 ) {
     val c = MorganTheme.colors
+    if (artworkResOverride == null && c.themeMode == ThemeMode.NOTHING) {
+        Box(
+            modifier = modifier
+                .background(Color(0xFF000000))
+                .nothingDotGridBackground(
+                    enabled = true,
+                    dotColor = Color(0xFF202024),
+                    spacing = 18.dp,
+                    dotRadius = 1.1.dp
+                )
+        )
+        return
+    }
     val artworkRes = artworkResOverride ?: when (c.themeMode) {
         ThemeMode.OAT_LIGHT -> R.drawable.morgan_horizon
         ThemeMode.DOOMSDAY -> R.drawable.morgan_doomsday
@@ -521,6 +534,7 @@ fun HorizonPainting(
         ThemeMode.LOTR -> R.drawable.morgan_lotr
         ThemeMode.INCEPTION -> R.drawable.morgan_inception
         ThemeMode.ESPRESSO_DARK -> if (c.isDark) R.drawable.morgan_ran else R.drawable.morgan_horizon
+        ThemeMode.NOTHING -> R.drawable.morgan_doomsday
     }
     coil.compose.AsyncImage(
         model = artworkRes,

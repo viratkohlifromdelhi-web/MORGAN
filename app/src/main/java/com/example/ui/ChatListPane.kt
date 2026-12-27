@@ -117,7 +117,7 @@ import com.example.ludo.LudoTopBarEmblem
 import com.example.ui.components.ChatListSkeleton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganSquircleShape
-import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.morganDisplayFont
 import com.example.ui.theme.MorganEmptyState
 import com.example.ui.theme.MorganFilterChip
 import com.example.ui.theme.MorganHeaderIconButton
@@ -304,7 +304,7 @@ fun ChatListPane(
                             Text(
                                 text = "MORGAN",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = DisplayFontFamily,
+                                    fontFamily = morganDisplayFont(),
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 1.5.sp
@@ -683,7 +683,7 @@ private fun FilterChatListPage(
                             Text(
                                 text = "New Group",
                                 style = MaterialTheme.typography.titleSmall.copy(
-                                    fontFamily = DisplayFontFamily,
+                                    fontFamily = morganDisplayFont(),
                                     fontWeight = FontWeight.Bold
                                 ),
                                 color = colors.textPrimary
@@ -1128,7 +1128,7 @@ private fun MorganChatThreadRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = morganDisplayFont(),
                         fontSize = 16.sp,
                         lineHeight = 21.sp,
                         fontWeight = FontWeight.SemiBold,

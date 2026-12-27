@@ -507,7 +507,7 @@ fun MorganAppRoot(
         scope.launch { themePreferences.setChatTheme(chatTheme) }
     }
     val cycleChatTheme: () -> Unit = {
-        setChatTheme(themeSettings.chatTheme.next())
+        setChatTheme(themeSettings.effectiveChatTheme.next())
     }
     val setAccentPalette: (AccentPalette) -> Unit = { palette ->
         scope.launch { themePreferences.setAccentPalette(palette) }

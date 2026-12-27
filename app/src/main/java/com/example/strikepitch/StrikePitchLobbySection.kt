@@ -63,8 +63,8 @@ import androidx.compose.ui.unit.sp
 import com.example.data.FeedbackManager
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.MorganTonalCard
-import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.morganDisplayFont
 
 /**
  * Native Morgan Games Hub lobby section for **Strike Pitch** (Football Air Hockey).
@@ -148,7 +148,7 @@ fun StrikePitchLobbySection(
                         Text(
                             text = "STRIKE PITCH",
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = DisplayFontFamily,
+                                fontFamily = morganDisplayFont(),
                                 fontWeight = FontWeight.ExtraBold
                             ),
                             color = colors.textPrimary
@@ -200,7 +200,7 @@ fun StrikePitchLobbySection(
                     Text(
                         text = "Choose Your Club",
                         style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = DisplayFontFamily,
+                            fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.Bold
                         ),
                         color = colors.textPrimary
@@ -397,7 +397,7 @@ fun StrikePitchLobbySection(
                         Text(
                             text = "Online 2-Player (2 Phones)",
                             style = MaterialTheme.typography.titleSmall.copy(
-                                fontFamily = DisplayFontFamily,
+                                fontFamily = morganDisplayFont(),
                                 fontWeight = FontWeight.Bold
                             ),
                             color = colors.textPrimary
@@ -551,7 +551,7 @@ fun StrikePitchLobbySection(
                 Text(
                     text = "Stadium Arena",
                     style = MaterialTheme.typography.titleSmall.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary

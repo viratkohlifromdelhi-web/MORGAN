@@ -96,21 +96,23 @@ suspend fun LazyListState.scrollToTrueBottomReversed(
     animated: Boolean,
     quietMotion: Boolean = false
 ) {
-    withFrameNanos { }
     if (layoutInfo.totalItemsCount <= 0) return
     if (animated && !quietMotion) {
-        if (firstVisibleItemIndex > 14) {
-            scrollToItem(index = 14, scrollOffset = 0)
+        if (firstVisibleItemIndex > 18) {
+            scrollToItem(index = 18, scrollOffset = 0)
         }
         animateScrollToItem(index = 0, scrollOffset = 0)
     } else {
         scrollToItem(index = 0, scrollOffset = 0)
     }
-    withFrameNanos { }
     if (layoutInfo.totalItemsCount > 0 &&
-        (firstVisibleItemIndex != 0 || firstVisibleItemScrollOffset != 0)
+        (firstVisibleItemIndex != 0 || firstVisibleItemScrollOffset != 0) &&
+        !isScrollInProgress
     ) {
-        scrollToItem(index = 0, scrollOffset = 0)
+        withFrameNanos { }
+        if (!isScrollInProgress && (firstVisibleItemIndex != 0 || firstVisibleItemScrollOffset != 0)) {
+            scrollToItem(index = 0, scrollOffset = 0)
+        }
     }
 }
 
@@ -173,35 +175,6 @@ fun DockedTypingIndicatorPill(
     val borderColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
     val displayLabel = labelOverride?.takeIf { it.isNotBlank() } ?: formatDockedTypingLabel(members)
 
-    val transition = rememberInfiniteTransition(label = "docked_typing_wave")
-    val d0 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 480, delayMillis = 0, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "docked_dot_0"
-    )
-    val d1 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 480, delayMillis = 150, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "docked_dot_1"
-    )
-    val d2 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 480, delayMillis = 300, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "docked_dot_2"
-    )
-
     AnimatedVisibility(
         visible = visible && displayLabel.isNotBlank(),
         enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
@@ -257,20 +230,7 @@ fun DockedTypingIndicatorPill(
                         }
                     }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.5.dp)
-                ) {
-                    listOf(d0, d1, d2).forEach { p ->
-                        Box(
-                            modifier = Modifier
-                                .offset(y = (-2.6f * p).dp)
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.48f + 0.52f * p))
-                        )
-                    }
-                }
+                AnimatedDockedTypingDots(dotColor = MaterialTheme.colorScheme.primary)
                 Text(
                     text = displayLabel,
                     style = MaterialTheme.typography.labelSmall.copy(
@@ -285,6 +245,64 @@ fun DockedTypingIndicatorPill(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun AnimatedDockedTypingDots(dotColor: Color) {
+    val transition = rememberInfiniteTransition(label = "docked_typing_wave")
+    val d0 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 480, delayMillis = 0, easing = EaseInOutSine),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "docked_dot_0"
+    )
+    val d1 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 480, delayMillis = 150, easing = EaseInOutSine),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "docked_dot_1"
+    )
+    val d2 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 480, delayMillis = 300, easing = EaseInOutSine),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "docked_dot_2"
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(y = (-2.6f * d0).dp)
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(dotColor.copy(alpha = 0.48f + 0.52f * d0))
+        )
+        Box(
+            modifier = Modifier
+                .offset(y = (-2.6f * d1).dp)
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(dotColor.copy(alpha = 0.48f + 0.52f * d1))
+        )
+        Box(
+            modifier = Modifier
+                .offset(y = (-2.6f * d2).dp)
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(dotColor.copy(alpha = 0.48f + 0.52f * d2))
+        )
     }
 }
 

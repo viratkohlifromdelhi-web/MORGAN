@@ -48,8 +48,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FeedbackManager
-import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.morganDisplayFont
 import com.example.ui.theme.withTabularDigits
 
 private data class KeypadCell(
@@ -149,7 +149,7 @@ fun PinKeypad(
                                         Text(
                                             text = cell.key,
                                             style = MaterialTheme.typography.headlineSmall.copy(
-                                                fontFamily = DisplayFontFamily,
+                                                fontFamily = morganDisplayFont(),
                                                 fontSize = if (keySize >= 70.dp) 27.sp else 24.sp,
                                                 lineHeight = 28.sp,
                                                 fontWeight = FontWeight.SemiBold
@@ -193,7 +193,7 @@ fun PinKeypad(
                                     Text(
                                         text = "C",
                                         style = MaterialTheme.typography.titleMedium.copy(
-                                            fontFamily = DisplayFontFamily,
+                                            fontFamily = morganDisplayFont(),
                                             fontSize = 19.sp,
                                             fontWeight = FontWeight.Bold
                                         ),

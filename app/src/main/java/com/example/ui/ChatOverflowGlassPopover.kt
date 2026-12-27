@@ -110,33 +110,44 @@ internal fun ChatOverflowGlassPopover(
 
     val palette = remember(chatTheme) { buildChatColors(chatTheme) }
     val isLight = chatTheme.isLight
+    val isNothing = palette.isNothing
     val themeAccent = palette.displayAccent
-    val topSurface = remember(chatTheme, isLight) {
-        if (isLight) lerp(palette.opaqueBarBg, themeAccent, 0.08f)
-        else lerp(palette.opaqueBarBg, themeAccent, 0.14f)
+    val topSurface = remember(chatTheme, isLight, isNothing) {
+        when {
+            isNothing -> Color(0xFF0A0A0C)
+            isLight -> lerp(palette.opaqueBarBg, themeAccent, 0.08f)
+            else -> lerp(palette.opaqueBarBg, themeAccent, 0.14f)
+        }
     }
-    val bottomSurface = remember(chatTheme, isLight) {
-        if (isLight) lerp(palette.chatFeedCanvas, Color.White, 0.65f)
-        else lerp(palette.chatFeedCanvas, palette.opaqueBarBg, 0.55f)
+    val bottomSurface = remember(chatTheme, isLight, isNothing) {
+        when {
+            isNothing -> Color(0xFF040405)
+            isLight -> lerp(palette.chatFeedCanvas, Color.White, 0.65f)
+            else -> lerp(palette.chatFeedCanvas, palette.opaqueBarBg, 0.55f)
+        }
     }
     val containerBrush = Brush.verticalGradient(
         colors = listOf(
-            topSurface.copy(alpha = if (isLight) 0.98f else 0.96f),
-            bottomSurface.copy(alpha = if (isLight) 0.98f else 0.97f)
+            topSurface.copy(alpha = if (isLight || isNothing) 0.99f else 0.96f),
+            bottomSurface.copy(alpha = if (isLight || isNothing) 0.99f else 0.97f)
         )
     )
-    val rimBrush = Brush.verticalGradient(
-        colors = listOf(
-            themeAccent.copy(alpha = if (isLight) 0.34f else 0.42f),
-            if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.10f)
+    val rimBrush = if (isNothing) {
+        Brush.verticalGradient(listOf(Color(0xFF3A3A40), Color(0xFF2A2A2E)))
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                themeAccent.copy(alpha = if (isLight) 0.34f else 0.42f),
+                if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.10f)
+            )
         )
-    )
+    }
     val textPrimary = if (isLight) Color(0xFF1A1614) else Color(0xFFF6F7FA)
-    val textMuted = if (isLight) Color(0xFF635A52) else Color(0xFFA6AEBE)
-    val dividerColor = if (isLight) themeAccent.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.08f)
-    val chipBg = themeAccent.copy(alpha = if (isLight) 0.12f else 0.15f)
-    val wellBg = if (isLight) themeAccent.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.05f)
-    val wellBorder = if (isLight) themeAccent.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.08f)
+    val textMuted = if (isLight) Color(0xFF635A52) else if (isNothing) Color(0xFF9A9A9E) else Color(0xFFA6AEBE)
+    val dividerColor = if (isNothing) Color(0xFF222226) else if (isLight) themeAccent.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.08f)
+    val chipBg = themeAccent.copy(alpha = if (isNothing) 0.16f else if (isLight) 0.12f else 0.15f)
+    val wellBg = if (isNothing) Color(0xFF121214) else if (isLight) themeAccent.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.05f)
+    val wellBorder = if (isNothing) Color(0xFF2A2A2E) else if (isLight) themeAccent.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.08f)
     val destructiveBg = PopoverCrimson.copy(alpha = if (isLight) 0.09f else 0.11f)
     val destructiveBorder = PopoverCrimson.copy(alpha = if (isLight) 0.22f else 0.24f)
 
@@ -148,12 +159,15 @@ internal fun ChatOverflowGlassPopover(
         MorganChatTheme.MATCHA_PAPER -> "Matcha"
         MorganChatTheme.OCEAN_ABYSS -> "Abyss"
         MorganChatTheme.AMBER_VINYL -> "Amber"
+        MorganChatTheme.NOTHING -> "Nothing"
     }
     val statusLine = buildString {
         append(if (chat.isGroup) "Group chat" else "Direct chat")
         if (isChatMuted) append(" · Muted")
         if (isChatLocked) append(" · Locked")
     }
+
+    val popoverShape = RoundedCornerShape(if (isNothing) 16.dp else 24.dp)
 
     Popup(
         alignment = Alignment.TopEnd,
@@ -162,9 +176,9 @@ internal fun ChatOverflowGlassPopover(
         properties = PopupProperties(focusable = true)
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = popoverShape,
             color = Color.Transparent,
-            shadowElevation = 22.dp,
+            shadowElevation = if (isNothing) 6.dp else 22.dp,
             border = BorderStroke(1.dp, rimBrush),
             modifier = Modifier
                 .width(274.dp)
@@ -176,14 +190,14 @@ internal fun ChatOverflowGlassPopover(
                     alpha = progress
                     transformOrigin = TransformOrigin(0.92f, 0.0f)
                 }
-                .clip(RoundedCornerShape(24.dp))
+                .clip(popoverShape)
                 .background(containerBrush)
                 .drawBehind {
                     // Ambient luminous glow tucked softly into the upper-right glass corner
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                themeAccent.copy(alpha = if (isLight) 0.14f else 0.22f),
+                                themeAccent.copy(alpha = if (isNothing) 0.14f else if (isLight) 0.14f else 0.22f),
                                 Color.Transparent
                             ),
                             center = Offset(size.width * 0.88f, size.height * 0.04f),

@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutSine
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -51,6 +52,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -70,6 +72,7 @@ import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.homeSky
 import com.example.ui.theme.morganBounceClick
+import com.example.ui.theme.morganDisplayFont
 import com.example.ui.theme.safeCutoutTopPadding
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -143,6 +146,14 @@ enum class BuiltInHeaderTheme(
         drawableRes = R.drawable.morgan_inception,
         quote = "Dreams feel real while we are in them—only an idea outlasts waking.",
         quoteTag = "LIMBO · INCEPTION"
+    ),
+    NOTHING(
+        displayName = "Nothing OS",
+        subtitle = "Pure OLED dot-matrix & red glyph",
+        accentColor = Color(0xFFD71921),
+        drawableRes = null,
+        quote = "Remove the noise until only light, grid, and signal remain.",
+        quoteTag = "GLYPH · MATRIX 01"
     )
 }
 
@@ -182,7 +193,10 @@ object SessionHeaderManager {
     private val builtInEntries: List<HeaderEntry> =
         BuiltInHeaderTheme.entries.map { HeaderEntry(it) }
 
-    private var sessionAutoEntry: HeaderEntry = builtInEntries.first()
+    private val autoRotationEntries: List<HeaderEntry> =
+        builtInEntries.filter { it.theme != BuiltInHeaderTheme.NOTHING }
+
+    private var sessionAutoEntry: HeaderEntry = autoRotationEntries.first()
 
     private val _availableEntries = MutableStateFlow(builtInEntries)
     val availableEntries: StateFlow<List<HeaderEntry>> = _availableEntries.asStateFlow()
@@ -211,10 +225,10 @@ object SessionHeaderManager {
             } else {
                 sp.getInt(LEGACY_KEY_LAST_LAUNCH_INDEX, -1)
             }
-            val nextIndex = computeNextLaunchHeaderIndex(lastIndex, builtInEntries.size)
+            val nextIndex = computeNextLaunchHeaderIndex(lastIndex, autoRotationEntries.size)
             sp.edit().putInt(KEY_LAST_LAUNCH_INDEX, nextIndex).apply()
 
-            sessionAutoEntry = builtInEntries.getOrElse(nextIndex) { builtInEntries.first() }
+            sessionAutoEntry = autoRotationEntries.getOrElse(nextIndex) { autoRotationEntries.first() }
             val rawOverride = sp.getString(KEY_OVERRIDE, VALUE_AUTO)
             val parsedOverride = rawOverride
                 ?.takeIf { !it.equals(VALUE_AUTO, ignoreCase = true) }
@@ -252,6 +266,7 @@ object SessionHeaderManager {
             com.example.data.ThemeMode.DUNE -> BuiltInHeaderTheme.DUNE
             com.example.data.ThemeMode.LOTR -> BuiltInHeaderTheme.LOTR
             com.example.data.ThemeMode.INCEPTION -> BuiltInHeaderTheme.INCEPTION
+            com.example.data.ThemeMode.NOTHING -> BuiltInHeaderTheme.NOTHING
             com.example.data.ThemeMode.ESPRESSO_DARK,
             com.example.data.ThemeMode.OAT_LIGHT -> BuiltInHeaderTheme.CRESCENT_SKY
         }
@@ -488,6 +503,11 @@ fun TabHeaderArtwork(
                             )
                         )
                     }
+                    BuiltInHeaderTheme.NOTHING -> {
+                        NothingGlyphHeaderBackdrop(
+                            modifier = backdropModifier
+                        )
+                    }
                     else -> {
                         CinematicTabHeaderBackdrop(
                             colors = colors,
@@ -687,7 +707,7 @@ fun TabHeaderArtwork(
                     Text(
                         text = "Theme switched · ${shown.displayName}",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = DisplayFontFamily,
+                            fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.5.sp
                         ),
@@ -769,5 +789,127 @@ fun TabHeaderGlassIconButton(
         Box(contentAlignment = Alignment.Center) {
             content()
         }
+    }
+}
+
+/**
+ * Pure OLED black Nothing OS Glyph Matrix animated header artwork featuring a monochrome micro dot
+ * grid, concentric segmented Glyph LED arcs, a calm sweeping white arc segment, and a breathing
+ * signal-red telemetry dot.
+ */
+@Composable
+private fun NothingGlyphHeaderBackdrop(modifier: Modifier = Modifier) {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "nothing_glyph_header")
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = tween(durationMillis = 12_000, easing = androidx.compose.animation.core.LinearEasing),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Restart
+        ),
+        label = "nothing_glyph_phase"
+    )
+    Canvas(modifier = modifier.background(Color(0xFF000000))) {
+        val w = size.width
+        val h = size.height
+        val step = 18.dp.toPx()
+        val dotR = 1.25.dp.toPx()
+        val dotColor = Color(0xFF26262A)
+        val dotActive = Color(0xFF5C5C62)
+        val redDot = Color(0xFFD71921)
+        val center = Offset(w * 0.78f, h * 0.44f)
+        val maxR = minOf(w, h) * 0.44f
+        val sweep = pulse * (2f * kotlin.math.PI.toFloat())
+        val breath: Float = (0.5f + 0.5f * kotlin.math.sin(sweep * 2f).toFloat())
+
+        var y = step * 0.6f
+        while (y < h) {
+            var x = step * 0.6f
+            while (x < w) {
+                val dx = x - center.x
+                val dy = y - center.y
+                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                val nearRing = kotlin.math.abs(dist - maxR) < step * 0.85f
+                drawCircle(
+                    color = if (nearRing) dotActive.copy(alpha = 0.42f + 0.28f * breath) else dotColor,
+                    radius = dotR,
+                    center = Offset(x, y)
+                )
+                x += step
+            }
+            y += step
+        }
+
+        // Outer segmented Glyph ring arcs
+        val ringRect = androidx.compose.ui.geometry.Size(maxR * 2f, maxR * 2f)
+        val ringTopLeft = Offset(center.x - maxR, center.y - maxR)
+        val whiteStroke = androidx.compose.ui.graphics.drawscope.Stroke(
+            width = 2.6.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        val dimStroke = androidx.compose.ui.graphics.drawscope.Stroke(
+            width = 2.0.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        drawArc(
+            color = Color.White.copy(alpha = 0.20f),
+            startAngle = -70f,
+            sweepAngle = 110f,
+            useCenter = false,
+            topLeft = ringTopLeft,
+            size = ringRect,
+            style = dimStroke
+        )
+        drawArc(
+            color = Color.White.copy(alpha = 0.14f),
+            startAngle = 80f,
+            sweepAngle = 160f,
+            useCenter = false,
+            topLeft = ringTopLeft,
+            size = ringRect,
+            style = dimStroke
+        )
+        drawArc(
+            color = Color.White.copy(alpha = 0.58f + 0.26f * breath),
+            startAngle = pulse * 360f,
+            sweepAngle = 46f,
+            useCenter = false,
+            topLeft = ringTopLeft,
+            size = ringRect,
+            style = whiteStroke
+        )
+
+        // Inner micro matrix ring & signature red telemetry dot
+        val innerR = maxR * 0.46f
+        drawCircle(
+            color = Color.White.copy(alpha = 0.16f),
+            radius = innerR,
+            center = center,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
+        )
+        drawCircle(
+            color = redDot.copy(alpha = 0.28f + 0.20f * breath),
+            radius = 12.dp.toPx() + 4.dp.toPx() * breath,
+            center = center
+        )
+        drawCircle(
+            color = redDot,
+            radius = 4.5.dp.toPx(),
+            center = center
+        )
+
+        // Lower-left hairline registration bar & red accent pip
+        val barY = h * 0.78f
+        drawLine(
+            color = Color.White.copy(alpha = 0.14f),
+            start = Offset(18.dp.toPx(), barY),
+            end = Offset(w * 0.36f, barY),
+            strokeWidth = 1.dp.toPx()
+        )
+        drawCircle(
+            color = redDot.copy(alpha = 0.65f + 0.35f * breath),
+            radius = 2.6.dp.toPx(),
+            center = Offset(18.dp.toPx(), barY)
+        )
     }
 }

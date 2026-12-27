@@ -34,6 +34,8 @@ import com.example.R
 import com.example.data.MorganChatTheme
 import com.example.ui.theme.CarnivalFeedBackdrop
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.cos
@@ -167,6 +169,11 @@ private val COLOR_STORM_WASH = Color(0xFF282224)
 private val COLOR_RICE_SEAL = Color(0xFFD14B32)
 private val COLOR_RICE_ARC = Color(0xFF8C7A66)
 private val COLOR_RICE_SPECK = Color(0xFF7D6C58)
+private val COLOR_NOTHING_RED = Color(0xFFD71921)
+private val COLOR_NOTHING_DOT = Color(0xFF232327)
+private val COLOR_NOTHING_DOT_LIT = Color(0xFF5A5A60)
+private val STROKE_NOTHING_RING = Stroke(width = 2.0f, cap = StrokeCap.Round)
+private val STROKE_NOTHING_ARC = Stroke(width = 3.2f, cap = StrokeCap.Round)
 
 /**
  * Off-main-thread cached decoder for the Midnight Carnival chat wallpaper.
@@ -256,29 +263,30 @@ fun ChatThemeWallpaper(
     val frameIntervalNs = if (compactPreview) PREVIEW_FRAME_INTERVAL_NS else FULL_CHAT_FRAME_INTERVAL_NS
 
     LaunchedEffect(chatTheme, compactPreview) {
-        var lastFrameNs = 0L
-        var lastUpdateNs = 0L
-        var phase = cycleState.floatValue
-        while (true) {
-            withFrameNanos { nowNs ->
-                if (lastFrameNs == 0L) {
-                    lastFrameNs = nowNs
-                    lastUpdateNs = nowNs
-                    return@withFrameNanos
-                }
-                val dtNs = (nowNs - lastFrameNs).coerceIn(0L, 100_000_000L)
-                lastFrameNs = nowNs
-                if (isPaused()) {
-                    // Hold current frame while scrolling so the chat feed owns the frame budget.
-                    return@withFrameNanos
-                }
-                phase = (phase + dtNs.toFloat() / CYCLE_DURATION_NS.toFloat()) % 1f
-                if (nowNs - lastUpdateNs >= frameIntervalNs) {
-                    lastUpdateNs = nowNs
-                    cycleState.floatValue = phase
+        androidx.compose.runtime.snapshotFlow { isPaused() }
+            .distinctUntilChanged()
+            .collectLatest { paused ->
+                if (paused) return@collectLatest
+                var lastFrameNs = 0L
+                var lastUpdateNs = 0L
+                var phase = cycleState.floatValue
+                while (true) {
+                    withFrameNanos { nowNs ->
+                        if (lastFrameNs == 0L) {
+                            lastFrameNs = nowNs
+                            lastUpdateNs = nowNs
+                            return@withFrameNanos
+                        }
+                        val dtNs = (nowNs - lastFrameNs).coerceIn(0L, 100_000_000L)
+                        lastFrameNs = nowNs
+                        phase = (phase + dtNs.toFloat() / CYCLE_DURATION_NS.toFloat()) % 1f
+                        if (nowNs - lastUpdateNs >= frameIntervalNs) {
+                            lastUpdateNs = nowNs
+                            cycleState.floatValue = phase
+                        }
+                    }
                 }
             }
-        }
     }
 
     val scratchPath = remember { Path() }
@@ -347,6 +355,9 @@ fun ChatThemeWallpaper(
                     )
                     MorganChatTheme.OAT_LIGHT -> Brush.verticalGradient(
                         colors = listOf(Color(0xFFFAF5EC), Color(0xFFF3ECE0), Color(0xFFECE3D3))
+                    )
+                    MorganChatTheme.NOTHING -> Brush.verticalGradient(
+                        colors = listOf(Color(0xFF000000), Color(0xFF020203), Color(0xFF000000))
                     )
                 }
 
@@ -522,6 +533,10 @@ fun ChatThemeWallpaper(
                             compact = compactPreview,
                             cycle = cycle,
                             path = scratchPath
+                        )
+                        MorganChatTheme.NOTHING -> drawNothingOsArtwork(
+                            compact = compactPreview,
+                            cycle = cycle
                         )
                     }
                 }
@@ -1054,5 +1069,99 @@ private fun DrawScope.drawRicePaperArtwork(
         val fx = (0.5f + 0.42f * cos(angle) + 0.015f * sin(cycle * TWO_PI + i)).coerceIn(0.05f, 0.95f)
         val fy = (0.5f + 0.42f * sin(angle * 1.4f) + 0.018f * sway * (if (i % 2 == 0) 1f else -1f)).coerceIn(0.05f, 0.95f)
         drawCircle(speck, radius = 1.7f, center = Offset(size.width * fx, size.height * fy))
+    }
+}
+
+private fun DrawScope.drawNothingOsArtwork(compact: Boolean, cycle: Float) {
+    val w = size.width
+    val h = size.height
+    val breath = 0.5f + 0.5f * sin(cycle * TWO_PI * 2f)
+    val step = if (compact) 22f else 42f
+    val dotR = if (compact) 1.35f else 1.75f
+    val glyphCenter = Offset(
+        w * (if (compact) 0.68f else 0.72f),
+        h * (if (compact) 0.30f else 0.24f)
+    )
+    val ringR = size.minDimension * (if (compact) 0.20f else 0.16f)
+
+    // Exposed monochrome dot-matrix grid
+    var y = step * 0.6f
+    var row = 0
+    while (y < h) {
+        var x = step * 0.6f
+        var col = 0
+        while (x < w) {
+            val dx = x - glyphCenter.x
+            val dy = y - glyphCenter.y
+            val distSq = dx * dx + dy * dy
+            val nearGlyph = distSq < (ringR * 1.9f) * (ringR * 1.9f)
+            val wave = if (nearGlyph) (0.35f + 0.65f * breath) else 1f
+            val dotColor = if (nearGlyph) {
+                COLOR_NOTHING_DOT_LIT.copy(alpha = 0.42f * wave)
+            } else {
+                COLOR_NOTHING_DOT.copy(alpha = if ((row + col) % 7 == 0) 0.90f else 0.55f)
+            }
+            drawCircle(color = dotColor, radius = dotR, center = Offset(x, y))
+            x += step
+            col++
+        }
+        y += step
+        row++
+    }
+
+    // Concentric segmented Glyph ring
+    val arcSize = Size(ringR * 2f, ringR * 2f)
+    val topLeft = Offset(glyphCenter.x - ringR, glyphCenter.y - ringR)
+    drawArc(
+        color = Color.White.copy(alpha = if (compact) 0.22f else 0.13f),
+        startAngle = -75f,
+        sweepAngle = 120f,
+        useCenter = false,
+        topLeft = topLeft,
+        size = arcSize,
+        style = STROKE_NOTHING_RING
+    )
+    drawArc(
+        color = Color.White.copy(alpha = if (compact) 0.16f else 0.09f),
+        startAngle = 80f,
+        sweepAngle = 155f,
+        useCenter = false,
+        topLeft = topLeft,
+        size = arcSize,
+        style = STROKE_NOTHING_RING
+    )
+    drawArc(
+        color = Color.White.copy(alpha = (if (compact) 0.72f else 0.42f) * (0.65f + 0.35f * breath)),
+        startAngle = cycle * 360f * 2f,
+        sweepAngle = 52f,
+        useCenter = false,
+        topLeft = topLeft,
+        size = arcSize,
+        style = STROKE_NOTHING_ARC
+    )
+
+    // Signature pulsing Signal Red dot core
+    drawCircle(
+        color = COLOR_NOTHING_RED.copy(alpha = (if (compact) 0.30f else 0.20f) + 0.16f * breath),
+        radius = ringR * (0.34f + 0.08f * breath),
+        center = glyphCenter
+    )
+    drawCircle(
+        color = COLOR_NOTHING_RED,
+        radius = if (compact) 5.5f else 7.5f,
+        center = glyphCenter
+    )
+
+    // Subtle secondary binary red pips drifting vertically along opposite column
+    val pipX = w * 0.14f
+    for (i in 0..2) {
+        val t = (cycle * 2f + i * 0.33f) % 1f
+        val py = h * (0.18f + t * 0.66f)
+        val env = sin(t * PI_F).coerceIn(0f, 1f)
+        drawCircle(
+            color = if (i == 0) COLOR_NOTHING_RED.copy(alpha = 0.62f * env) else Color.White.copy(alpha = 0.28f * env),
+            radius = if (compact) 2.2f else 2.8f,
+            center = Offset(pipX, py)
+        )
     }
 }

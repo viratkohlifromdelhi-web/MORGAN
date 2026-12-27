@@ -114,6 +114,7 @@ fun GifStickerSheet(
         MorganChatTheme.MATCHA_PAPER -> Color(0xFFFAFBF8)
         MorganChatTheme.OCEAN_ABYSS -> Color(0xFF10212B)
         MorganChatTheme.AMBER_VINYL -> Color(0xFF201912)
+        MorganChatTheme.NOTHING -> Color(0xFF050505)
     }
     val sheetElevated = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color.White.copy(alpha = 0.07f)
@@ -123,6 +124,7 @@ fun GifStickerSheet(
         MorganChatTheme.MATCHA_PAPER -> Color.Black.copy(alpha = 0.06f)
         MorganChatTheme.OCEAN_ABYSS -> Color.White.copy(alpha = 0.07f)
         MorganChatTheme.AMBER_VINYL -> Color.White.copy(alpha = 0.07f)
+        MorganChatTheme.NOTHING -> Color(0xFF141414)
     }
     val sheetAccent = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF34D399)
@@ -132,6 +134,7 @@ fun GifStickerSheet(
         MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
         MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
         MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
+        MorganChatTheme.NOTHING -> Color(0xFFD71921)
     }
     val onSheetAccent = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF062019)
@@ -141,6 +144,7 @@ fun GifStickerSheet(
         MorganChatTheme.MATCHA_PAPER -> Color(0xFFFAFBF8)
         MorganChatTheme.OCEAN_ABYSS -> Color(0xFF041820)
         MorganChatTheme.AMBER_VINYL -> Color(0xFF211305)
+        MorganChatTheme.NOTHING -> Color.White
     }
     val sheetTextPrimary = if (isLight) Color(0xFF1D1916) else Color(0xFFF3F7FA)
     val sheetTextMuted = if (isLight) Color(0xFF6B625A) else Color(0xFF93A7B8)

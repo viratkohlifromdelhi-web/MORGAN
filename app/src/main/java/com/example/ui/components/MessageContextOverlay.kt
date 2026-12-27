@@ -126,49 +126,64 @@ fun MessageContextOverlay(
 ) {
     val palette = remember(chatTheme) { buildChatColors(chatTheme) }
     val isLight = chatTheme.isLight
+    val isNothing = palette.isNothing
     val accentColor = palette.displayAccent
-    val scrimColor = if (isLight) {
-        lerp(Color(0xFF14110E), accentColor, 0.14f).copy(alpha = 0.56f)
-    } else {
-        lerp(Color(0xFF060B10), palette.chatFeedCanvas, 0.45f).copy(alpha = 0.78f)
+    val scrimColor = when {
+        isNothing -> Color.Black.copy(alpha = 0.84f)
+        isLight -> lerp(Color(0xFF14110E), accentColor, 0.14f).copy(alpha = 0.56f)
+        else -> lerp(Color(0xFF060B10), palette.chatFeedCanvas, 0.45f).copy(alpha = 0.78f)
     }
-    val topGlass = remember(chatTheme, isLight) {
-        if (isLight) lerp(palette.opaqueBarBg, accentColor, 0.08f)
-        else lerp(palette.opaqueBarBg, accentColor, 0.15f)
+    val topGlass = remember(chatTheme, isLight, isNothing) {
+        when {
+            isNothing -> Color(0xFF0E0E10)
+            isLight -> lerp(palette.opaqueBarBg, accentColor, 0.08f)
+            else -> lerp(palette.opaqueBarBg, accentColor, 0.15f)
+        }
     }
-    val bottomGlass = remember(chatTheme, isLight) {
-        if (isLight) lerp(palette.chatFeedCanvas, Color.White, 0.62f)
-        else lerp(palette.chatFeedCanvas, palette.opaqueBarBg, 0.50f)
+    val bottomGlass = remember(chatTheme, isLight, isNothing) {
+        when {
+            isNothing -> Color(0xFF060608)
+            isLight -> lerp(palette.chatFeedCanvas, Color.White, 0.62f)
+            else -> lerp(palette.chatFeedCanvas, palette.opaqueBarBg, 0.50f)
+        }
     }
     val capsuleBrush = Brush.horizontalGradient(
         colors = listOf(
-            topGlass.copy(alpha = if (isLight) 0.98f else 0.96f),
-            bottomGlass.copy(alpha = if (isLight) 0.98f else 0.95f)
+            topGlass.copy(alpha = if (isLight || isNothing) 0.99f else 0.96f),
+            bottomGlass.copy(alpha = if (isLight || isNothing) 0.99f else 0.95f)
         )
     )
     val cardBrush = Brush.verticalGradient(
         colors = listOf(
-            topGlass.copy(alpha = if (isLight) 0.98f else 0.95f),
-            bottomGlass.copy(alpha = if (isLight) 0.98f else 0.96f)
+            topGlass.copy(alpha = if (isLight || isNothing) 0.99f else 0.95f),
+            bottomGlass.copy(alpha = if (isLight || isNothing) 0.99f else 0.96f)
         )
     )
     val plusButtonBg = accentColor.copy(alpha = if (isLight) 0.14f else 0.18f)
     val chipBg = accentColor.copy(alpha = if (isLight) 0.12f else 0.15f)
     val textPrimary = if (isLight) Color(0xFF1A1614) else Color(0xFFF6F7FA)
-    val textSecondary = if (isLight) Color(0xFF635A52) else Color(0xFFA6AEBE)
-    val insetHairline = if (isLight) accentColor.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.08f)
-    val capsuleBorder = Brush.verticalGradient(
-        listOf(
-            accentColor.copy(alpha = if (isLight) 0.36f else 0.44f),
-            if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.10f)
+    val textSecondary = if (isLight) Color(0xFF635A52) else if (isNothing) Color(0xFF9A9A9E) else Color(0xFFA6AEBE)
+    val insetHairline = if (isNothing) Color(0xFF222226) else if (isLight) accentColor.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.08f)
+    val capsuleBorder = if (isNothing) {
+        Brush.verticalGradient(listOf(Color(0xFF3A3A40), Color(0xFF2A2A2E)))
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                accentColor.copy(alpha = if (isLight) 0.36f else 0.44f),
+                if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.10f)
+            )
         )
-    )
-    val detailCardBorder = Brush.verticalGradient(
-        listOf(
-            accentColor.copy(alpha = if (isLight) 0.30f else 0.38f),
-            if (isLight) Color.Black.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.08f)
+    }
+    val detailCardBorder = if (isNothing) {
+        Brush.verticalGradient(listOf(Color(0xFF3A3A40), Color(0xFF2A2A2E)))
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                accentColor.copy(alpha = if (isLight) 0.30f else 0.38f),
+                if (isLight) Color.Black.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.08f)
+            )
         )
-    )
+    }
     val dangerWellBg = CrimsonAccent.copy(alpha = if (isLight) 0.09f else 0.11f)
     val dangerWellBorder = CrimsonAccent.copy(alpha = if (isLight) 0.22f else 0.24f)
 

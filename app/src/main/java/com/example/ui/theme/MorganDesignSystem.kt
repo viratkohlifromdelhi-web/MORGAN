@@ -100,9 +100,15 @@ fun MorganCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val colors = MorganTheme.colors
     val bg = containerColor ?: MorganDesign.cardContainerColor(elevated)
-    val border = borderColor?.takeIf { it != Color.Transparent }?.let { BorderStroke(1.dp, it) }
-    val shape = RoundedCornerShape(MorganRadii.card)
+    val effectiveBorderColor = when {
+        borderColor != null && borderColor != Color.Transparent -> borderColor
+        colors.isNothing -> colors.hairline
+        else -> null
+    }
+    val border = effectiveBorderColor?.let { BorderStroke(1.dp, it) }
+    val shape = RoundedCornerShape(if (colors.isNothing) 14.dp else MorganRadii.card)
 
     if (onClick != null) {
         Surface(
@@ -110,7 +116,7 @@ fun MorganCard(
             shape = shape,
             color = bg,
             border = border,
-            shadowElevation = if (!MorganTheme.colors.isDark && containerColor == null) 1.dp else 0.dp,
+            shadowElevation = if (!colors.isDark && containerColor == null) 1.dp else 0.dp,
             tonalElevation = 0.dp,
             modifier = modifier
         ) {
@@ -121,7 +127,7 @@ fun MorganCard(
             shape = shape,
             color = bg,
             border = border,
-            shadowElevation = if (!MorganTheme.colors.isDark && containerColor == null) 1.dp else 0.dp,
+            shadowElevation = if (!colors.isDark && containerColor == null) 1.dp else 0.dp,
             tonalElevation = 0.dp,
             modifier = modifier
         ) {
@@ -147,18 +153,28 @@ fun MorganHeaderIconButton(
 ) {
     val colors = MorganTheme.colors
     val bg = when {
+        highlighted && colors.isNothing -> colors.secondaryContainer
         highlighted -> colors.primaryContainer
+        colors.isNothing -> colors.surfaceElevated
         colors.isDark -> colors.surfaceElevated
         else -> colors.surface
     }
     val borderColor = when {
+        highlighted && colors.isNothing -> colors.secondary.copy(alpha = 0.72f)
         highlighted -> colors.primary.copy(alpha = 0.28f)
+        colors.isNothing -> colors.hairline
         colors.isDark -> Color(0x16FFFFFF)
         else -> Color(0x14000000)
     }
-    val effectiveTint = if (highlighted) colors.primary else tint
+    val effectiveTint = when {
+        highlighted && colors.isNothing -> colors.secondary
+        highlighted -> colors.primary
+        colors.isNothing -> colors.textPrimary
+        else -> tint
+    }
+    val buttonShape = if (colors.isNothing) RoundedCornerShape(12.dp) else CircleShape
     Surface(
-        shape = CircleShape,
+        shape = buttonShape,
         color = bg,
         border = BorderStroke(1.dp, borderColor),
         shadowElevation = 0.dp,
@@ -199,18 +215,23 @@ fun MorganHeaderIconButton(
     val colors = MorganTheme.colors
     val bg = when {
         accentFilled -> colors.primary
+        highlighted && colors.isNothing -> colors.secondaryContainer
         highlighted -> colors.primaryContainer
         colors.isDark -> colors.surfaceElevated
         else -> colors.surface
     }
     val borderColor = when {
+        accentFilled && colors.isNothing -> colors.primary
         accentFilled -> Color(0x24FFFFFF)
+        highlighted && colors.isNothing -> colors.secondary.copy(alpha = 0.72f)
         highlighted -> colors.primary.copy(alpha = 0.28f)
+        colors.isNothing -> colors.hairline
         colors.isDark -> Color(0x16FFFFFF)
         else -> Color(0x14000000)
     }
+    val buttonShape = if (colors.isNothing) RoundedCornerShape(12.dp) else CircleShape
     Surface(
-        shape = CircleShape,
+        shape = buttonShape,
         color = bg,
         border = BorderStroke(1.dp, borderColor),
         shadowElevation = 0.dp,
@@ -218,7 +239,7 @@ fun MorganHeaderIconButton(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .size(buttonSize)
-            .clip(CircleShape)
+            .clip(buttonShape)
             .morganBounceClick(
                 pressedScale = 0.96f,
                 playSound = true,
@@ -246,16 +267,21 @@ fun MorganFilterChip(
     val colors = MorganTheme.colors
     val targetBg = when {
         selected -> colors.primary
+        colors.isNothing -> colors.surface
         colors.isDark -> colors.surfaceElevated
         else -> colors.surfaceElevated
     }
     val targetFg = when {
+        selected && colors.isNothing -> Color(0xFF000000)
         selected -> Color(0xFFFFF8F2)
+        colors.isNothing -> colors.textSecondary
         colors.isDark -> Color(0xFFC9BEB2)
         else -> Color(0xFF52473E)
     }
     val targetBorder = when {
+        selected && colors.isNothing -> colors.primary
         selected -> Color.Transparent
+        colors.isNothing -> colors.hairline
         colors.isDark -> Color(0x1AFFFFFF)
         else -> Color(0x14000000)
     }
@@ -274,7 +300,7 @@ fun MorganFilterChip(
         animationSpec = tween(durationMillis = 150),
         label = "filter_chip_border"
     )
-    val pillShape = RoundedCornerShape(999.dp)
+    val pillShape = if (colors.isNothing) RoundedCornerShape(8.dp) else RoundedCornerShape(999.dp)
 
     Surface(
         shape = pillShape,
@@ -302,21 +328,22 @@ fun MorganFilterChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (leadingDotColor != null) {
+            val resolvedDot = leadingDotColor ?: if (selected && colors.isNothing) NothingSignalRed else null
+            if (resolvedDot != null) {
                 Box(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(leadingDotColor)
+                        .background(resolvedDot)
                 )
             }
             Text(
-                text = label,
+                text = if (colors.isNothing) label.uppercase() else label,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 13.sp,
+                    fontSize = if (colors.isNothing) 11.5.sp else 13.sp,
                     lineHeight = 16.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.sp
+                    letterSpacing = if (colors.isNothing) 0.7.sp else 0.sp
                 ),
                 color = fg,
                 maxLines = 1,
@@ -371,19 +398,20 @@ fun MorganEmptyState(
             Spacer(modifier = Modifier.height(MorganSpacing.lg))
         }
 
-        Box(
-            modifier = Modifier
-                .size(70.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(colors.surfaceElevated),
-            contentAlignment = Alignment.Center
+        Surface(
+            shape = RoundedCornerShape(if (colors.isNothing) 16.dp else 24.dp),
+            color = colors.surfaceElevated,
+            border = if (colors.isNothing) BorderStroke(1.dp, colors.hairline) else null,
+            modifier = Modifier.size(70.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(30.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (colors.isNothing) colors.secondary else colors.primary,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(MorganSpacing.lg))

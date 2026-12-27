@@ -1204,9 +1204,31 @@ fun MagazineProfileScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(2.dp))
+                    SectionLabel("Monochrome / Dot-Matrix")
+                    val nothingPalette = morganColorsForMode(ThemeMode.NOTHING)
+                    AppearancePillCard(
+                        title = ThemeMode.NOTHING.fullTitle,
+                        subtitle = "${ThemeMode.NOTHING.subtitle} · Auto-applies to chats",
+                        swatchBg = nothingPalette.canvas,
+                        swatchAccent = nothingPalette.primary,
+                        selected = themeSettings.themeMode == ThemeMode.NOTHING,
+                        onClick = { selectTheme(ThemeMode.NOTHING) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_theme_nothing_card")
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val effectiveChat = themeSettings.effectiveChatTheme
+                    val chatSubtitle = if (themeSettings.themeMode == ThemeMode.NOTHING && !themeSettings.chatThemeOverridesGlobal) {
+                        "${effectiveChat.displayLabel} · Synced with Nothing OS"
+                    } else if (themeSettings.themeMode == ThemeMode.NOTHING && themeSettings.chatThemeOverridesGlobal) {
+                        "${effectiveChat.displayLabel} · Custom override"
+                    } else {
+                        "${effectiveChat.displayLabel} · Change chat appearance"
+                    }
                     SettingsDisclosureRow(
                         title = "Chat window themes",
-                        subtitle = "${themeSettings.chatTheme.displayLabel} · Change chat appearance",
+                        subtitle = chatSubtitle,
                         expanded = showChatThemes,
                         onClick = { showChatThemes = !showChatThemes },
                         tag = "profile_chat_themes_disclosure"
@@ -1224,9 +1246,9 @@ fun MagazineProfileScreen(
                                         subtitle = option.subtitle,
                                         swatchBg = previewCanvas,
                                         swatchAccent = previewOutgoing,
-                                        selected = themeSettings.chatTheme == option,
+                                        selected = effectiveChat == option,
                                         onClick = {
-                                            if (themeSettings.chatTheme != option) {
+                                            if (effectiveChat != option) {
                                                 FeedbackManager.playUiSelect()
                                             }
                                             onSelectChatTheme(option)

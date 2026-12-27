@@ -93,7 +93,7 @@ import com.example.ui.components.MorganSquircleShape
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.MorganTonalTextField
 import com.example.ui.components.WorldDirectorySkeleton
-import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.morganDisplayFont
 import com.example.ui.theme.MorganEmptyState
 import com.example.ui.theme.MorganFilterChip
 import com.example.ui.theme.MorganHeaderIconButton
@@ -552,7 +552,7 @@ fun WorldScreen(
                                 "${incomingRequests.size} incoming chat requests"
                             },
                             style = MaterialTheme.typography.labelLarge.copy(
-                                fontFamily = DisplayFontFamily,
+                                fontFamily = morganDisplayFont(),
                                 fontWeight = FontWeight.Bold
                             ).withTabularDigits(),
                             color = colors.textPrimary,
@@ -828,7 +828,7 @@ private fun WorldUserCard(
                         Text(
                             text = displayName,
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = DisplayFontFamily,
+                                fontFamily = morganDisplayFont(),
                                 fontWeight = FontWeight.Bold
                             ),
                             color = colors.textPrimary,
@@ -1223,7 +1223,7 @@ internal fun WorldUserProfileSheet(
                                 Text(
                                     text = displayName,
                                     style = MaterialTheme.typography.headlineSmall.copy(
-                                        fontFamily = DisplayFontFamily,
+                                        fontFamily = morganDisplayFont(),
                                         fontWeight = FontWeight.Bold
                                     ),
                                     color = colors.textPrimary,
@@ -1386,7 +1386,7 @@ internal fun WorldUserProfileSheet(
                         Text(
                             text = "🎲 Ludo Stats",
                             style = MaterialTheme.typography.labelLarge.copy(
-                                fontFamily = DisplayFontFamily,
+                                fontFamily = morganDisplayFont(),
                                 fontWeight = FontWeight.Bold
                             ),
                             color = colors.textPrimary
@@ -1496,7 +1496,7 @@ private fun PublicStatTile(
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontFamily = DisplayFontFamily,
+                    fontFamily = morganDisplayFont(),
                     fontWeight = FontWeight.Bold
                 ).withTabularDigits(),
                 color = if (accent) colors.accentGold else colors.textPrimary,

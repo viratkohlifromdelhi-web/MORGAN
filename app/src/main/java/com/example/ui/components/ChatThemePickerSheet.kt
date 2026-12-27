@@ -46,9 +46,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FeedbackManager
 import com.example.data.MorganChatTheme
-import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.buildChatColors
 import com.example.ui.theme.morganBounceClick
+import com.example.ui.theme.morganDisplayFont
 
 /**
  * Visual 2-column Chat Theme gallery bottom sheet replacing the plain radio-button AlertDialog.
@@ -94,7 +94,7 @@ fun ChatThemePickerSheet(
                     Text(
                         text = "Chat Theme",
                         style = MaterialTheme.typography.titleLarge.copy(
-                            fontFamily = DisplayFontFamily,
+                            fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 20.sp
                         ),
@@ -168,14 +168,13 @@ private fun ThemeGalleryCard(
     onClick: () -> Unit
 ) {
     val palette = remember(option) { buildChatColors(option) }
-    val borderColor = if (isSelected) {
-        palette.displayAccent
-    } else if (option.isLight) {
-        Color.Black.copy(alpha = 0.10f)
-    } else {
-        Color.White.copy(alpha = 0.11f)
+    val borderColor = when {
+        isSelected -> palette.displayAccent
+        palette.isNothing -> Color(0xFF2A2A2E)
+        option.isLight -> Color.Black.copy(alpha = 0.10f)
+        else -> Color.White.copy(alpha = 0.11f)
     }
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(if (palette.isNothing) 14.dp else 20.dp)
 
     Column(
         modifier = Modifier
@@ -274,7 +273,7 @@ private fun ThemeGalleryCard(
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = "Selected theme",
-                            tint = if (option.isLight) Color.White else Color(0xFF101318),
+                            tint = if (option.isLight || palette.isNothing) Color.White else Color(0xFF101318),
                             modifier = Modifier.size(14.dp)
                         )
                     }

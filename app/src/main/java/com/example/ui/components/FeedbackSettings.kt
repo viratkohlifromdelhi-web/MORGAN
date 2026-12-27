@@ -91,6 +91,7 @@ import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.morganBounceClick
+import com.example.ui.theme.morganDisplayFont
 import com.example.ui.theme.withTabularDigits
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -131,7 +132,7 @@ fun FeedbackSettingsModalSheet(
                     Text(
                         text = "Sound & touch",
                         style = MaterialTheme.typography.titleLarge.copy(
-                            fontFamily = DisplayFontFamily,
+                            fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.Bold
                         ),
                         color = colors.textPrimary
@@ -330,7 +331,7 @@ fun FeedbackSettingsSection(
                 Text(
                     text = "Preview",
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary

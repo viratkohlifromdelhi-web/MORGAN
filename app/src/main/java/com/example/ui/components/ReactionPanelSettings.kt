@@ -57,9 +57,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FeedbackManager
 import com.example.data.ReactionPreferences
 import com.example.ludo.LudoSoundboardSting
-import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.morganBounceClick
+import com.example.ui.theme.morganDisplayFont
 
 /**
  * Interactive preview strip showcasing all 22 normalized Google Actions soundboard reaction clips.
@@ -94,7 +94,7 @@ fun SoundboardPreviewStrip(
                 Text(
                     text = "Soundboard reactions (${LudoSoundboardSting.entries.size})",
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary
@@ -195,7 +195,7 @@ fun ReactionPanelCustomizerSection(
                 Text(
                     text = "Emoji reaction panels",
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary
@@ -389,7 +389,7 @@ private fun ReactionEmojiSlotPickerSheet(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = DisplayFontFamily,
+                            fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.Bold
                         ),
                         color = colors.textPrimary,

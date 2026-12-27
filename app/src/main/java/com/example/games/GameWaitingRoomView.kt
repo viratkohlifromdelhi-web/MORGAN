@@ -105,9 +105,9 @@ import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
-import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.morganDisplayFont
 import com.example.ui.theme.safeCutoutTopPadding
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -342,7 +342,7 @@ fun GameWaitingRoomView(
                         Text(
                             text = gameTitle,
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = DisplayFontFamily,
+                                fontFamily = morganDisplayFont(),
                                 fontWeight = FontWeight.ExtraBold
                             ),
                             color = colors.textPrimary,
@@ -762,7 +762,7 @@ fun GameWaitingRoomView(
                     Text(
                         text = "Room Chat",
                         style = MaterialTheme.typography.labelLarge.copy(
-                            fontFamily = DisplayFontFamily,
+                            fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.Bold
                         ),
                         color = colors.textPrimary
@@ -1238,7 +1238,7 @@ private fun InteractiveWaitingRosterCard(
                 Text(
                     text = "Players (${seats.size}/${maxPlayers.coerceIn(2, 6)})",
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary
@@ -1529,7 +1529,7 @@ private fun ChessWaitingSideRoster(
                 Text(
                     text = "Sides",
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary

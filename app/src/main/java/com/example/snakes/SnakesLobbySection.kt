@@ -66,9 +66,9 @@ import com.example.ui.components.GradientActionButton
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
-import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.morganDisplayFont
 
 /**
  * Modular Snakes & Ladders Lobby & Waiting Room view embedded inside the unified Games Hub.
@@ -339,7 +339,7 @@ fun SnakesLobbySection(
                     Text(
                         text = "Game Mode",
                         style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = DisplayFontFamily,
+                            fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.Bold
                         ),
                         color = colors.textPrimary
@@ -465,7 +465,7 @@ fun SnakesLobbySection(
                     Text(
                         text = "Board Theme & Layout",
                         style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = DisplayFontFamily,
+                            fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.Bold
                         ),
                         color = colors.textPrimary
@@ -655,7 +655,7 @@ fun SnakesLobbySection(
                     Text(
                         text = "Join Friend's Room",
                         style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = DisplayFontFamily,
+                            fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.Bold
                         ),
                         color = colors.textPrimary
@@ -719,7 +719,7 @@ fun SnakesLobbySection(
                 Text(
                     text = "Invite to Snakes #${activeRoom.meta.roomCode}",
                     style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary

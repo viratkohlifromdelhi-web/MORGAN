@@ -818,9 +818,12 @@ fun ConversationPane(
 
     LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo.map { it.key.toString() }
+            if (!com.example.video.VideoNotePlayerPool.hasActiveSlots()) emptySet()
+            else listState.layoutInfo.visibleItemsInfo.mapTo(HashSet(listState.layoutInfo.visibleItemsInfo.size)) { it.key.toString() }
         }.distinctUntilChanged().collect { visibleKeys ->
-            com.example.video.VideoNotePlayerPool.trimOutside(visibleKeys.toSet())
+            if (visibleKeys.isNotEmpty() || com.example.video.VideoNotePlayerPool.hasActiveSlots()) {
+                com.example.video.VideoNotePlayerPool.trimOutside(visibleKeys)
+            }
         }
     }
 
@@ -1325,15 +1328,15 @@ fun ConversationPane(
         ) {
             // 1. Elevated Single-Row Opaque Top Header (#0D1E29 Midnight Carnival + 0.8.dp hairline)
             val topBarSurfaceColor = chatColors.opaqueBarBg
-            val topBarHairlineColor = if (chatTheme.isLight) {
-                Color.Black.copy(alpha = 0.08f)
-            } else {
-                Color.White.copy(alpha = 0.07f)
+            val topBarHairlineColor = when {
+                chatColors.isNothing -> Color(0xFF2A2A2E)
+                chatTheme.isLight -> Color.Black.copy(alpha = 0.08f)
+                else -> Color.White.copy(alpha = 0.07f)
             }
-            val actionPillBg = if (chatTheme.isLight) {
-                Color.Black.copy(alpha = 0.06f)
-            } else {
-                Color.White.copy(alpha = 0.07f)
+            val actionPillBg = when {
+                chatColors.isNothing -> Color(0xFF141416)
+                chatTheme.isLight -> Color.Black.copy(alpha = 0.06f)
+                else -> Color.White.copy(alpha = 0.07f)
             }
             val chatThemeAccentTint = when (chatTheme) {
                 MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF34D399)
@@ -1343,6 +1346,7 @@ fun ConversationPane(
                 MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
                 MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
                 MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
+                MorganChatTheme.NOTHING -> Color(0xFFD71921)
             }
             val headerOnlineMint = when (chatTheme) {
                 MorganChatTheme.OAT_LIGHT -> Color(0xFF1F8A5B)
@@ -1350,6 +1354,7 @@ fun ConversationPane(
                 MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
                 MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
                 MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
+                MorganChatTheme.NOTHING -> Color(0xFFD71921)
                 else -> Color(0xFF34D399)
             }
             val onlineDotColor = when (chatTheme) {
@@ -1357,6 +1362,7 @@ fun ConversationPane(
                 MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
                 MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
                 MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
+                MorganChatTheme.NOTHING -> Color(0xFFD71921)
                 else -> Color(0xFF34D399)
             }
             val headerSecondaryTextColor = if (chatTheme.isLight) {
@@ -3707,58 +3713,45 @@ private fun SwipeableMessageBubbleRow(
     val chatColors = MorganThemeDefaults.chatColors
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val dragOffsetX = remember { Animatable(0f) }
-    var hapticTriggered by remember { mutableStateOf(false) }
+    var dragOffsetPx by remember(item.stableId) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var dragReleaseJob by remember(item.stableId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var hapticTriggered by remember(item.stableId) { mutableStateOf(false) }
 
-    // One-shot silky bubble entrance for own pending sends only (Token B: +6dp, 0.985 scale, 0.35 alpha -> rest in 145ms)
+    // One-shot silky bubble entrance strictly for own pending sends (zero Animatable/LaunchedEffect churn on historical scroll)
     val reducedMotion = com.example.ui.theme.LocalReducedMotion.current
-    val isSendingOwn = isOwnMessage && message.isSendingLocal
-    val startTranslationPx = if (reducedMotion) 0f else with(density) { 6.dp.toPx() }
-    val enterTranslationY = remember(item.stableId) {
-        Animatable(if (isSendingOwn && !reducedMotion) startTranslationPx else 0f)
-    }
-    val enterScale = remember(item.stableId) {
-        Animatable(if (isSendingOwn && !reducedMotion) 0.985f else 1f)
-    }
-    val enterAlpha = remember(item.stableId) {
-        Animatable(if (isSendingOwn && !reducedMotion) 0.35f else 1f)
-    }
-    LaunchedEffect(item.stableId) {
-        if (enterScale.value < 0.999f || enterAlpha.value < 0.999f) {
-            launch {
-                enterTranslationY.animateTo(
-                    targetValue = 0f,
-                    animationSpec = MorganMotion.BubbleInsertTween
-                )
-            }
-            launch {
-                enterScale.animateTo(
-                    targetValue = 1f,
-                    animationSpec = MorganMotion.BubbleInsertTween
-                )
-            }
-            launch {
-                enterAlpha.animateTo(
-                    targetValue = 1f,
-                    animationSpec = MorganMotion.BubbleInsertTween
-                )
+    val isSendingOwn = isOwnMessage && message.isSendingLocal && !reducedMotion
+    val enterProgress = if (isSendingOwn) {
+        val anim = remember(item.stableId) { Animatable(0f) }
+        LaunchedEffect(item.stableId) {
+            if (anim.value < 1f) {
+                anim.animateTo(1f, animationSpec = MorganMotion.BubbleInsertTween)
             }
         }
+        anim.value
+    } else {
+        1f
     }
+    val startTranslationPx = if (isSendingOwn) with(density) { 6.dp.toPx() } else 0f
 
     // Double-tap heart burst trigger (runs strictly in GPU graphicsLayer inside FloatingHeartBurst)
     var heartBurstCount by remember(message.id) { mutableIntStateOf(0) }
+    val latestOnDoubleTapHeart by rememberUpdatedState(onDoubleTapHeart)
+    val latestOnLongPressActions by rememberUpdatedState(onLongPressActions)
     val triggerHeartBurst = {
-        onDoubleTapHeart()
+        latestOnDoubleTapHeart()
         heartBurstCount += 1
     }
 
-    // Subtle highlight pulse when jumping to a quoted message
-    val highlightScale by animateFloatAsState(
-        targetValue = if (isHighlighted) 1.035f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
-        label = "quote_jump_pulse"
-    )
+    // Subtle highlight pulse only when actually jumping to a quoted message (zero animation objects on resting rows)
+    val highlightScale = if (isHighlighted) {
+        animateFloatAsState(
+            targetValue = 1.035f,
+            animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+            label = "quote_jump_pulse"
+        ).value
+    } else {
+        1f
+    }
 
     val triggerThresholdPx = remember(density) { with(density) { 40.dp.toPx() } }
     val maxSwipePx = remember(density) { with(density) { 58.dp.toPx() } }
@@ -3840,60 +3833,79 @@ private fun SwipeableMessageBubbleRow(
     val isRichMediaBubble = message.messageType != MessageType.TEXT || isDeleted
     val minWidth = when {
         isCompactMediaGrid -> 184.dp
-        message.messageType in setOf(MessageType.POLL, MessageType.AUDIO, MessageType.FILE, MessageType.VIDEO) -> 244.dp
-        message.messageType in setOf(MessageType.IMAGE, MessageType.GIF) -> 196.dp
+        message.messageType == MessageType.POLL ||
+            message.messageType == MessageType.AUDIO ||
+            message.messageType == MessageType.FILE ||
+            message.messageType == MessageType.VIDEO -> 244.dp
+        message.messageType == MessageType.IMAGE ||
+            message.messageType == MessageType.GIF -> 196.dp
         else -> 58.dp
+    }
+
+    val needsRowLayer = (isSendingOwn && enterProgress < 0.999f) || isHighlighted
+    val rowLayerModifier = if (needsRowLayer) {
+        Modifier.graphicsLayer {
+            val inv = 1f - enterProgress
+            translationY = startTranslationPx * inv
+            val enterS = 1f - 0.015f * inv
+            val combinedScale = enterS * highlightScale
+            scaleX = combinedScale
+            scaleY = combinedScale
+            alpha = 1f - 0.65f * inv
+            transformOrigin = if (isOwnMessage) {
+                TransformOrigin(0.92f, 1f)
+            } else {
+                TransformOrigin(0.08f, 1f)
+            }
+        }
+    } else {
+        Modifier
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                translationY = enterTranslationY.value
-                val combinedScale = enterScale.value * highlightScale
-                scaleX = combinedScale
-                scaleY = combinedScale
-                alpha = enterAlpha.value
-                transformOrigin = if (isOwnMessage) {
-                    TransformOrigin(0.92f, 1f)
-                } else {
-                    TransformOrigin(0.08f, 1f)
-                }
-            }
+            .then(rowLayerModifier)
             .pointerInput(message.id, isDeleted, message.isSendingLocal, message.isFailedLocal, currentUserId, isOwnMessage) {
                 if (isDeleted || (isOwnMessage && (message.isSendingLocal || message.isFailedLocal))) return@pointerInput
                 detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragReleaseJob?.cancel()
+                    },
                     onDragEnd = {
-                        val reached = dragOffsetX.value >= triggerThresholdPx
+                        val startOffset = dragOffsetPx
+                        val reached = startOffset >= triggerThresholdPx
                         hapticTriggered = false
-                        scope.launch {
-                            dragOffsetX.animateTo(
+                        dragReleaseJob?.cancel()
+                        dragReleaseJob = scope.launch {
+                            androidx.compose.animation.core.animate(
+                                initialValue = startOffset,
                                 targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = 0.72f,
-                                    stiffness = 520f
-                                )
-                            )
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f)
+                            ) { value, _ ->
+                                dragOffsetPx = value
+                            }
                         }
                         if (reached) latestOnSwipeReply()
                     },
                     onDragCancel = {
+                        val startOffset = dragOffsetPx
                         hapticTriggered = false
-                        scope.launch {
-                            dragOffsetX.animateTo(
+                        dragReleaseJob?.cancel()
+                        dragReleaseJob = scope.launch {
+                            androidx.compose.animation.core.animate(
+                                initialValue = startOffset,
                                 targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = 0.72f,
-                                    stiffness = 520f
-                                )
-                            )
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f)
+                            ) { value, _ ->
+                                dragOffsetPx = value
+                            }
                         }
                     },
                     onHorizontalDrag = { _, dragAmount ->
-                        // Smooth rubber-band right-drag with progressive resistance past threshold
-                        val resistance = if (dragOffsetX.value > triggerThresholdPx) 0.35f else 0.55f
-                        val next = (dragOffsetX.value + dragAmount * resistance).coerceIn(0f, maxSwipePx)
-                        scope.launch { dragOffsetX.snapTo(next) }
+                        val resistance = if (dragOffsetPx > triggerThresholdPx) 0.35f else 0.55f
+                        val next = (dragOffsetPx + dragAmount * resistance).coerceIn(0f, maxSwipePx)
+                        dragOffsetPx = next
                         if (next >= triggerThresholdPx && !hapticTriggered) {
                             hapticTriggered = true
                             FeedbackManager.dispatchUi(
@@ -3907,37 +3919,39 @@ private fun SwipeableMessageBubbleRow(
                 )
             }
     ) {
-        // Circular Swipe-to-Reply Indicator — strictly graphicsLayer deferred (0 recompositions on drag)
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shadowElevation = 0.dp,
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 6.dp)
-                .size(34.dp)
-                .graphicsLayer {
-                    val p = (dragOffsetX.value / triggerThresholdPx).coerceIn(0f, 1f)
-                    val s = 0.62f + 0.38f * p
-                    scaleX = s
-                    scaleY = s
-                    alpha = if (p > 0.06f) p else 0f
+        // Circular Swipe-to-Reply Indicator — mounted strictly while actively swiping (0 idle nodes per row)
+        if (dragOffsetPx > 1f) {
+            val swipeProgress = (dragOffsetPx / triggerThresholdPx).coerceIn(0f, 1f)
+            val indicatorScale = 0.62f + 0.38f * swipeProgress
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shadowElevation = 0.dp,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp)
+                    .size(34.dp)
+                    .graphicsLayer {
+                        scaleX = indicatorScale
+                        scaleY = indicatorScale
+                        alpha = if (swipeProgress > 0.06f) swipeProgress else 0f
+                    }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Reply,
+                        contentDescription = "Swipe to reply",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Reply,
-                    contentDescription = "Swipe to reply",
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(18.dp)
-                )
             }
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) },
+                .offset { IntOffset(dragOffsetPx.roundToInt(), 0) },
             horizontalArrangement = if (isOwnMessage) Arrangement.End else Arrangement.Start,
             verticalAlignment = Alignment.Bottom
         ) {
@@ -4090,10 +4104,10 @@ private fun SwipeableMessageBubbleRow(
                             horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
                             modifier = Modifier
                                 .alpha(if (isOwnMessage && message.isSendingLocal) 0.84f else 1f)
-                                .pointerInput(message, isDeleted, currentUserId) {
+                                .pointerInput(message.id, isDeleted, currentUserId) {
                                     detectTapGestures(
                                         onDoubleTap = { triggerHeartBurst() },
-                                        onLongPress = { onLongPressActions() }
+                                        onLongPress = { latestOnLongPressActions() }
                                     )
                                 }
                                 .padding(horizontal = 4.dp, vertical = 2.dp)
@@ -4191,10 +4205,10 @@ private fun SwipeableMessageBubbleRow(
                                 .clip(if (isFramelessGif) RoundedCornerShape(18.dp) else bubbleShape)
                                 .then(bubbleBgModifier)
                                 .then(highlightBorderModifier)
-                                .pointerInput(message, isDeleted, currentUserId) {
+                                .pointerInput(message.id, isDeleted, currentUserId) {
                                     detectTapGestures(
                                         onDoubleTap = { if (!isDeleted) triggerHeartBurst() },
-                                        onLongPress = { onLongPressActions() }
+                                        onLongPress = { latestOnLongPressActions() }
                                     )
                                 }
                                 .testTag("message_bubble_${message.id}"),
@@ -4599,9 +4613,17 @@ private fun SwipeableMessageBubbleRow(
                                 }
                                 lastCount = uids.size
                             }
-                            val pillShape = RoundedCornerShape(50)
+                            val chipLayerModifier = if (chipScale.isRunning || chipScale.value != 1f) {
+                                Modifier.graphicsLayer {
+                                    val s = chipScale.value
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                            } else {
+                                Modifier
+                            }
                             Surface(
-                                shape = pillShape,
+                                shape = CircleShape,
                                 color = capsuleSurfaceColor,
                                 border = BorderStroke(
                                     width = 1.25.dp,
@@ -4609,17 +4631,13 @@ private fun SwipeableMessageBubbleRow(
                                 ),
                                 shadowElevation = 0.dp,
                                 modifier = Modifier
-                                    .graphicsLayer {
-                                        val s = chipScale.value
-                                        scaleX = s
-                                        scaleY = s
-                                    }
+                                    .then(chipLayerModifier)
                                     .morganBounceClick(
                                         pressedScale = 0.90f,
                                         haptic = true,
                                         onClick = { onReactionChipClick(emoji) }
                                     )
-                                    .clip(pillShape)
+                                    .clip(CircleShape)
                             ) {
                                 Row(
                                     modifier = Modifier

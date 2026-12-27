@@ -56,6 +56,8 @@ object VideoNotePlayerPool {
     private val _expandedMessageId = MutableStateFlow<String?>(null)
     val expandedMessageId: StateFlow<String?> = _expandedMessageId.asStateFlow()
 
+    fun hasActiveSlots(): Boolean = lruSlots.isNotEmpty()
+
     fun isDataSaverEnabled(context: Context): Boolean = runCatching {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         cm != null && cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED

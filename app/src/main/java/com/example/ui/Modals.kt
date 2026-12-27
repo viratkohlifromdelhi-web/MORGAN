@@ -803,7 +803,8 @@ fun ProfileModalSheet(
                     Triple(ThemeMode.NARUTO, ThemeMode.NARUTO.fullTitle, Icons.Outlined.DarkMode),
                     Triple(ThemeMode.DUNE, ThemeMode.DUNE.fullTitle, Icons.Outlined.DarkMode),
                     Triple(ThemeMode.LOTR, ThemeMode.LOTR.fullTitle, Icons.Outlined.DarkMode),
-                    Triple(ThemeMode.INCEPTION, ThemeMode.INCEPTION.fullTitle, Icons.Outlined.DarkMode)
+                    Triple(ThemeMode.INCEPTION, ThemeMode.INCEPTION.fullTitle, Icons.Outlined.DarkMode),
+                    Triple(ThemeMode.NOTHING, ThemeMode.NOTHING.fullTitle, Icons.Outlined.DarkMode)
                 )
                 options.forEach { (mode, label, _) ->
                     val modePalette = morganColorsForMode(mode)
@@ -847,7 +848,7 @@ fun ProfileModalSheet(
                 MorganChatTheme.entries.forEach { chatMode ->
                     val (chatCanvas, chatOutgoing) = chatThemePreviewColors(chatMode)
                     FilterChip(
-                        selected = themeSettings.chatTheme == chatMode,
+                        selected = themeSettings.effectiveChatTheme == chatMode,
                         onClick = { onSelectChatTheme(chatMode) },
                         label = { Text(chatMode.displayLabel, maxLines = 1) },
                         leadingIcon = {

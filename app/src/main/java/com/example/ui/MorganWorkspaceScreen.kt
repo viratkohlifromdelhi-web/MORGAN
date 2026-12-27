@@ -1113,7 +1113,7 @@ fun MorganWorkspaceScreen(
                                     .fillMaxHeight()
                             ) {
                                 MorganChatWindowTheme(
-                                    chatTheme = themeSettings.chatTheme,
+                                    chatTheme = themeSettings.effectiveChatTheme,
                                     updateSystemBars = false
                                 ) {
                                     val dmOtherUidExp = if (!selectedRoom.isGroup && !selectedRoom.isDemoChat) {
@@ -1136,7 +1136,7 @@ fun MorganWorkspaceScreen(
                                         composerTextFlow = viewModel.composerText,
                                         replyTargetFlow = viewModel.replyTarget,
                                         editingTargetFlow = viewModel.editingTarget,
-                                        chatTheme = themeSettings.chatTheme,
+                                        chatTheme = themeSettings.effectiveChatTheme,
                                         onSelectChatTheme = handleSelectChatTheme,
                                         showBackButton = false,
                                         onBack = { viewModel.selectChat(null) },
@@ -1559,7 +1559,7 @@ fun MorganWorkspaceScreen(
                             }
                         val pinnedChatId = roomToShow.id
                         MorganChatWindowTheme(
-                            chatTheme = themeSettings.chatTheme,
+                            chatTheme = themeSettings.effectiveChatTheme,
                             updateSystemBars = selectedRoom != null
                         ) {
                                 key(pinnedChatId) {
@@ -1582,7 +1582,7 @@ fun MorganWorkspaceScreen(
                                     composerTextFlow = viewModel.composerText,
                                     replyTargetFlow = viewModel.replyTarget,
                                     editingTargetFlow = viewModel.editingTarget,
-                                    chatTheme = themeSettings.chatTheme,
+                                    chatTheme = themeSettings.effectiveChatTheme,
                                     onSelectChatTheme = handleSelectChatTheme,
                                     showBackButton = true,
                                     onBack = { handleSelectChatDebounced(null) },
@@ -2621,7 +2621,7 @@ fun MorganWorkspaceScreen(
                 currentUserId = viewModel.currentUserId,
                 presence = observedPresence,
                 chat = chatForContact,
-                chatTheme = themeSettings.chatTheme,
+                chatTheme = themeSettings.effectiveChatTheme,
                 isChatMuted = chatForContact?.isMutedBy(viewModel.currentUserId) == true,
                 isBlockedByMe = isBlockedByMe,
                 isBlockedByThem = isBlockedByThem,
@@ -3015,7 +3015,7 @@ fun MorganWorkspaceScreen(
             onUploadCustomGifUri = { uri -> viewModel.sendCustomGifUri(context, uri) },
             onSelectCategory = viewModel::selectGifCategory,
             onRetry = viewModel::retryGifFetch,
-            chatTheme = themeSettings.chatTheme
+            chatTheme = themeSettings.effectiveChatTheme
         )
     }
 

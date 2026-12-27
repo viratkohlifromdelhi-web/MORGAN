@@ -37,6 +37,19 @@ val MorganShapes = Shapes(
 )
 
 /**
+ * Sharper industrial wireframe shapes used across Morgan when Nothing OS theme is active.
+ */
+val NothingShapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp)
+)
+
+val NothingSignalRed = Color(0xFFD71921)
+
+/**
  * Curated semantic design tokens for Morgan's palettes:
  * - Global App Themes: Espresso Dark (Default) & Oat Paper Light
  * - Chat-Window-Only Theme: Midnight Carnival (Default inside active chat windows)
@@ -62,6 +75,7 @@ data class MorganColors(
     val hairline: Color,
     val success: Color = secondary,
     val isDoomsday: Boolean = false,
+    val isNothing: Boolean = false,
     val focus: Color = accentGold,
     val themeMode: ThemeMode = ThemeMode.ESPRESSO_DARK
 ) {
@@ -150,6 +164,30 @@ val InceptionColors = EspressoDarkMorganColors.copy(
     success = Color(0xFF6CD9B4), focus = Color(0xFFA8D1FF)
 )
 
+val NothingColors = MorganColors(
+    isDark = true,
+    isMidnightCarnival = false,
+    isNothing = true,
+    canvas = Color(0xFF000000),
+    surface = Color(0xFF0C0C0C),
+    surfaceElevated = Color(0xFF141414),
+    surfaceSubtle = Color(0xFF060606),
+    primary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF1E1E20),
+    onPrimary = Color(0xFF000000),
+    secondary = NothingSignalRed,
+    secondaryContainer = Color(0xFF2B080A),
+    accentGold = NothingSignalRed,
+    danger = Color(0xFFFF3B30),
+    dangerContainer = Color(0xFF330A08),
+    textPrimary = Color(0xFFF5F5F5),
+    textSecondary = Color(0xFF9A9A9E),
+    hairline = Color(0xFF2A2A2E),
+    success = Color(0xFFE5E5EA),
+    focus = NothingSignalRed,
+    themeMode = ThemeMode.NOTHING
+)
+
 fun morganColorsForMode(mode: ThemeMode): MorganColors = when (mode) {
     ThemeMode.ESPRESSO_DARK -> EspressoDarkMorganColors
     ThemeMode.DOOMSDAY -> DoomsdayColors
@@ -157,6 +195,7 @@ fun morganColorsForMode(mode: ThemeMode): MorganColors = when (mode) {
     ThemeMode.DUNE -> DuneColors
     ThemeMode.LOTR -> LotrColors
     ThemeMode.INCEPTION -> InceptionColors
+    ThemeMode.NOTHING -> NothingColors
     ThemeMode.OAT_LIGHT -> OatLightMorganColors
 }
 
@@ -215,6 +254,13 @@ fun profileAccentForTheme(mode: ThemeMode): ProfileThemeSignature = when (mode) 
         accentColor = Color(0xFF5B9BD5),
         secondaryColor = Color(0xFFD4AF6A),
         headerDrawableRes = R.drawable.morgan_inception
+    )
+    ThemeMode.NOTHING -> ProfileThemeSignature(
+        mode = mode,
+        label = "Nothing OS",
+        accentColor = NothingSignalRed,
+        secondaryColor = Color(0xFFFFFFFF),
+        headerDrawableRes = null
     )
     ThemeMode.OAT_LIGHT -> ProfileThemeSignature(
         mode = mode,
@@ -423,6 +469,7 @@ val AmberVinylMorganColors = MorganColors(
 data class MorganChatColors(
     val isNoirDark: Boolean,
     val isMidnightCarnival: Boolean = false,
+    val isNothing: Boolean = false,
     val bubbleFontFamily: FontFamily = BodyFontFamily,
     val hairlineBorder: Color,
     val outgoingBubble: Color,
@@ -535,6 +582,22 @@ val OatLightOverlayColors = MorganOverlayColors(
     textSecondary = Color(0xFF6B665E),
     railPending = Color(0xFFD4CCC0),
     destructive = Color(0xFFD93848)
+)
+
+val NothingOverlayColors = MorganOverlayColors(
+    scrim = Color(0xCC000000),
+    base = Color(0xFA050505),
+    sheetBase = Color(0xFF0A0A0A),
+    elevated = Color(0xFF141414),
+    stageRecessed = Color(0xFF000000),
+    hairline = Color(0xFF2A2A2E),
+    insetDivider = Color(0xFF1E1E22),
+    pillSurface = Color(0xFF161618),
+    accent = NothingSignalRed,
+    textPrimary = Color(0xFFF5F5F5),
+    textSecondary = Color(0xFF9A9A9E),
+    railPending = Color(0xFF2A2A2E),
+    destructive = Color(0xFFFF3B30)
 )
 
 private fun buildEspressoDarkColorScheme(): ColorScheme = darkColorScheme(
@@ -927,6 +990,49 @@ fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when (chatTh
         dockActivePill = Color(0xFF643613),
         dockActiveContent = Color(0xFFF0B866)
     )
+
+    MorganChatTheme.NOTHING -> MorganChatColors(
+        isNoirDark = true,
+        isMidnightCarnival = false,
+        isNothing = true,
+        bubbleFontFamily = BodyFontFamily,
+        hairlineBorder = Color(0xFF2C2C30),
+        outgoingBubble = Color(0xFFF2F2F2),
+        outgoingBubbleGradient = listOf(Color(0xFFFFFFFF), Color(0xFFE8E8EA)),
+        onOutgoingBubble = Color(0xFF000000),
+        outgoingTimestamp = Color(0xFF4A4A4E),
+        outgoingReadTick = NothingSignalRed,
+        outgoingReplyBg = Color(0x14000000),
+        outgoingReplyBar = NothingSignalRed,
+        incomingBubble = Color(0xFF0C0C0E),
+        onIncomingBubble = Color(0xFFF5F5F5),
+        incomingTimestamp = Color(0xFF9A9A9E),
+        incomingReplyBg = Color(0xFF161618),
+        incomingReplyBar = NothingSignalRed,
+        quotedBubbleBg = Color(0xFF141416),
+        quotedAccentBar = NothingSignalRed,
+        composerBarBg = Color(0xFF000000),
+        composerPillBg = Color(0xFF101012),
+        selectedChatRow = Color(0xFF161618),
+        chatFeedCanvas = Color(0xFF000000),
+        datePillBg = Color(0xE60C0C0E),
+        datePillText = Color(0xFFD4D4D8),
+        translucentBarBg = Color(0xFF050505),
+        opaqueBarBg = Color(0xFF000000),
+        barHairline = Color(0xFF26262A),
+        shimmerBase = Color(0xFF0A0A0C),
+        shimmerHighlight = Color(0xFF1A1A1E),
+        scallopedBadgeBg = NothingSignalRed,
+        scallopedBadgeText = Color(0xFFFFFFFF),
+        displayAccent = NothingSignalRed,
+        ctaGradientColors = listOf(Color(0xFFFFFFFF), Color(0xFFD8D8DC)),
+        pastelFolders = CandyPastelFolders,
+        dockBackground = Color(0xFF0A0A0C),
+        dockBorder = Color(0xFF2C2C30),
+        dockContent = Color(0xFF9A9A9E),
+        dockActivePill = Color(0xFF1A1A1E),
+        dockActiveContent = Color(0xFFFFFFFF)
+    )
 }
 
 /**
@@ -998,6 +1104,7 @@ object MorganThemeDefaults {
         @Composable get() {
             val chat = LocalMorganChatColors.current
             return when {
+                chat.isNothing -> NothingOverlayColors
                 chat.isMidnightCarnival -> MidnightCarnivalOverlayColors
                 chat.isNoirDark -> EspressoDarkOverlayColors
                 else -> OatLightOverlayColors
@@ -1029,20 +1136,29 @@ fun MorganTheme(
     content: @Composable () -> Unit
 ) {
     val isOatLight = themeSettings.themeMode == ThemeMode.OAT_LIGHT
+    val isNothing = themeSettings.themeMode == ThemeMode.NOTHING
     val baseMorganColors = morganColorsForMode(themeSettings.themeMode)
     val isCinematic = baseMorganColors.isCinematicTheme
     val baseColorScheme = when {
+        isNothing -> buildChatColorScheme(NothingColors)
         isCinematic -> cinematicColorScheme(baseMorganColors)
         isOatLight -> buildOatLightColorScheme()
         else -> buildEspressoDarkColorScheme()
     }
-    val accent = if (isCinematic) baseMorganColors.primary else accentSwatchColor(themeSettings.accentPalette, !isOatLight)
-    val onAccent = resolveContrastForeground(
-        background = accent,
-        darkInk = if (isCinematic) baseMorganColors.onPrimary else Color(0xFF141210),
-        lightCream = Color(0xFFFAF8F4)
-    )
-    val oledActive = themeSettings.oledPureBlack && !isOatLight
+    val accent = when {
+        isNothing -> NothingColors.primary
+        isCinematic -> baseMorganColors.primary
+        else -> accentSwatchColor(themeSettings.accentPalette, !isOatLight)
+    }
+    val onAccent = when {
+        isNothing -> NothingColors.onPrimary
+        else -> resolveContrastForeground(
+            background = accent,
+            darkInk = if (isCinematic) baseMorganColors.onPrimary else Color(0xFF141210),
+            lightCream = Color(0xFFFAF8F4)
+        )
+    }
+    val oledActive = !isNothing && themeSettings.oledPureBlack && !isOatLight
     val morganColors = baseMorganColors.copy(
         canvas = if (oledActive) Color.Black else baseMorganColors.canvas,
         surface = if (oledActive) Color.Black else baseMorganColors.surface,
@@ -1060,10 +1176,10 @@ fun MorganTheme(
         surfaceContainerHigh = morganColors.surfaceElevated
     )
     // Outer app chat-color tokens strictly match the global App Theme (never Midnight Carnival)
-    val outerChatColors = if (isCinematic) {
-        buildCinematicChatColors(buildChatColors(MorganChatTheme.ESPRESSO_DARK), morganColors)
-    } else {
-        buildChatColors(if (isOatLight) MorganChatTheme.OAT_LIGHT else MorganChatTheme.ESPRESSO_DARK)
+    val outerChatColors = when {
+        isNothing -> buildChatColors(MorganChatTheme.NOTHING)
+        isCinematic -> buildCinematicChatColors(buildChatColors(MorganChatTheme.ESPRESSO_DARK), morganColors)
+        else -> buildChatColors(if (isOatLight) MorganChatTheme.OAT_LIGHT else MorganChatTheme.ESPRESSO_DARK)
     }
 
     val view = LocalView.current
@@ -1089,8 +1205,8 @@ fun MorganTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = MorganTypography,
-            shapes = MorganShapes,
+            typography = if (isNothing) NothingTypography else MorganTypography,
+            shapes = if (isNothing) NothingShapes else MorganShapes,
             content = content
         )
     }
@@ -1113,6 +1229,7 @@ fun MorganChatWindowTheme(
     val activeOuter = LocalMorganColors.current
     val outerIsDark = activeOuter.isDark
     val useCinematic = activeOuter.isCinematicTheme && chatTheme == MorganChatTheme.MIDNIGHT_CARNIVAL
+    val useNothingTypography = activeOuter.isNothing || chatTheme == MorganChatTheme.NOTHING
     val scopedColors = if (useCinematic) activeOuter.copy(isMidnightCarnival = true) else when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> MidnightCarnivalMorganColors
         MorganChatTheme.ESPRESSO_DARK -> EspressoDarkMorganColors
@@ -1121,6 +1238,7 @@ fun MorganChatWindowTheme(
         MorganChatTheme.MATCHA_PAPER -> MatchaPaperMorganColors
         MorganChatTheme.OCEAN_ABYSS -> OceanAbyssMorganColors
         MorganChatTheme.AMBER_VINYL -> AmberVinylMorganColors
+        MorganChatTheme.NOTHING -> NothingColors
     }
     val scopedColorScheme = if (useCinematic) cinematicColorScheme(activeOuter) else when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> buildMidnightCarnivalColorScheme()
@@ -1130,6 +1248,7 @@ fun MorganChatWindowTheme(
         MorganChatTheme.MATCHA_PAPER -> buildChatColorScheme(MatchaPaperMorganColors)
         MorganChatTheme.OCEAN_ABYSS -> buildChatColorScheme(OceanAbyssMorganColors)
         MorganChatTheme.AMBER_VINYL -> buildChatColorScheme(AmberVinylMorganColors)
+        MorganChatTheme.NOTHING -> buildChatColorScheme(NothingColors)
     }
     val scopedChatColors = androidx.compose.runtime.remember(chatTheme, useCinematic, activeOuter.themeMode) {
         val base = buildChatColors(chatTheme)
@@ -1158,8 +1277,8 @@ fun MorganChatWindowTheme(
     ) {
         MaterialTheme(
             colorScheme = scopedColorScheme,
-            typography = MorganTypography,
-            shapes = MorganShapes,
+            typography = if (useNothingTypography) NothingTypography else MorganTypography,
+            shapes = if (useNothingTypography) NothingShapes else MorganShapes,
             content = content
         )
     }

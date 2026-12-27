@@ -272,15 +272,27 @@ fun FloatingPillNavDock(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = colors.surfaceElevated,
-            shadowElevation = if (colors.isDark) 4.dp else 6.dp,
-            tonalElevation = 0.dp,
-            border = BorderStroke(
+        val dockShape = if (colors.isNothing) RoundedCornerShape(18.dp) else RoundedCornerShape(28.dp)
+        val dockBorder = if (colors.isNothing) {
+            BorderStroke(1.dp, colors.hairline)
+        } else {
+            BorderStroke(
                 1.dp,
-                androidx.compose.ui.graphics.Brush.linearGradient(listOf(colors.primary.copy(.33f), colors.hairline, colors.secondary.copy(.26f)))
-            ),
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(colors.primary.copy(.33f), colors.hairline, colors.secondary.copy(.26f))
+                )
+            )
+        }
+        Surface(
+            shape = dockShape,
+            color = if (colors.isNothing) Color(0xFF0A0A0C) else colors.surfaceElevated,
+            shadowElevation = when {
+                colors.isNothing -> 0.dp
+                colors.isDark -> 4.dp
+                else -> 6.dp
+            },
+            tonalElevation = 0.dp,
+            border = dockBorder,
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .height(if (largeText) 78.dp else 64.dp)
@@ -293,9 +305,9 @@ fun FloatingPillNavDock(
                     .drawSlidingPillBase(
                         state = deckState,
                         selectedIndex = activeIndex,
-                        indicatorColor = colors.primary.copy(alpha = if (colors.isDark) .19f else .12f),
-                        cornerRadius = 999.dp,
-                        indicatorBorderColor = colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.14f)
+                        indicatorColor = if (colors.isNothing) Color(0xFF1A1A1E) else colors.primary.copy(alpha = if (colors.isDark) .19f else .12f),
+                        cornerRadius = if (colors.isNothing) 12.dp else 999.dp,
+                        indicatorBorderColor = if (colors.isNothing) Color(0xFF34343A) else colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.14f)
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -498,7 +510,7 @@ private fun RailNavItem(
             modifier = Modifier
                 .width(56.dp)
                 .height(38.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(if (colors.isNothing) 10.dp else 14.dp))
                 .background(pillBg),
             contentAlignment = Alignment.Center
         ) {
@@ -514,12 +526,23 @@ private fun RailNavItem(
                         scaleY = iconScale
                     }
             )
+            if (colors.isNothing && selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(com.example.ui.theme.NothingSignalRed)
+                )
+            }
         }
         Text(
-            text = label,
+            text = if (colors.isNothing) label.uppercase() else label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = DisplayFontFamily,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                fontFamily = com.example.ui.theme.morganDisplayFont(),
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                letterSpacing = if (colors.isNothing) 0.5.sp else 0.sp
             ),
             color = if (selected) colors.textPrimary else colors.textSecondary,
             maxLines = 2,
@@ -572,20 +595,32 @@ private fun DockTabChip(
                 }
         )
         // Constant FontWeight.SemiBold across states so slot geometry never shifts on tap
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = DisplayFontFamily,
-                fontSize = 10.5.sp,
-                lineHeight = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.sp
-            ),
-            color = fg,
-            maxLines = 2,
-            softWrap = true,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (colors.isNothing && selected) {
+                Box(
+                    modifier = Modifier
+                        .size(4.5.dp)
+                        .clip(CircleShape)
+                        .background(com.example.ui.theme.NothingSignalRed)
+                )
+            }
+            Text(
+                text = if (colors.isNothing) label.uppercase() else label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = com.example.ui.theme.morganDisplayFont(),
+                    fontSize = if (colors.isNothing) 9.5.sp else 10.5.sp,
+                    lineHeight = 12.sp,
+                    letterSpacing = if (colors.isNothing) 0.5.sp else 0.sp
+                ),
+                color = fg,
+                maxLines = 2,
+                softWrap = true,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

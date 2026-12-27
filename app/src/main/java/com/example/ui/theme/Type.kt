@@ -40,6 +40,27 @@ val BubbleSerifFontFamily = FontFamily(
 )
 
 /**
+ * Nothing OS Dot-Matrix display/title/tab/label font: DotGothic16 (bundled locally in res/font/).
+ */
+val DotGothicFontFamily = FontFamily(
+    Font(R.font.dotgothic16, FontWeight.Normal),
+    Font(R.font.dotgothic16, FontWeight.Medium),
+    Font(R.font.dotgothic16, FontWeight.SemiBold),
+    Font(R.font.dotgothic16, FontWeight.Bold),
+    Font(R.font.dotgothic16, FontWeight.ExtraBold)
+)
+
+/**
+ * Industrial monospace font for Nothing OS codes, counters, and telemetry: Space Mono (res/font/).
+ */
+val SpaceMonoFontFamily = FontFamily(
+    Font(R.font.space_mono, FontWeight.Normal),
+    Font(R.font.space_mono, FontWeight.Medium),
+    Font(R.font.space_mono, FontWeight.SemiBold),
+    Font(R.font.space_mono, FontWeight.Bold)
+)
+
+/**
  * Shared tabular-numeral modifier style for timestamps, turn timers, and stat counters.
  */
 fun TextStyle.withTabularDigits(): TextStyle = copy(fontFeatureSettings = "tnum")
@@ -142,5 +163,110 @@ val MorganTypography = Typography(
         fontSize = 11.sp,
         lineHeight = 14.5.sp,
         letterSpacing = 0.2.sp
+    )
+)
+
+/**
+ * Nothing OS Typography: Dot-matrix DotGothic16 across titles, tabs, headers, buttons, and labels,
+ * paired with crisp DM Sans body copy so dense chat messages stay effortlessly legible.
+ */
+val NothingTypography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = DotGothicFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 36.sp,
+        lineHeight = 42.sp,
+        letterSpacing = 0.4.sp
+    ),
+    displaySmall = TextStyle(
+        fontFamily = DotGothicFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = 0.4.sp
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = DotGothicFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 27.sp,
+        lineHeight = 33.sp,
+        letterSpacing = 0.5.sp
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = DotGothicFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 23.sp,
+        lineHeight = 29.sp,
+        letterSpacing = 0.45.sp
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = DotGothicFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        letterSpacing = 0.4.sp
+    ),
+    titleLarge = TextStyle(
+        fontFamily = DotGothicFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 18.5.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 0.35.sp
+    ),
+    titleMedium = TextStyle(
+        fontFamily = DotGothicFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.3.sp
+    ),
+    titleSmall = TextStyle(
+        fontFamily = DotGothicFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.5.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.3.sp
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = BodyFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.5.sp,
+        lineHeight = 21.sp,
+        letterSpacing = 0.05.sp
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = BodyFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 19.sp,
+        letterSpacing = 0.1.sp
+    ),
+    bodySmall = TextStyle(
+        fontFamily = BodyFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.5.sp,
+        lineHeight = 17.sp,
+        letterSpacing = 0.15.sp
+    ),
+    labelLarge = TextStyle(
+        fontFamily = DotGothicFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.5.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.6.sp
+    ),
+    labelMedium = TextStyle(
+        fontFamily = DotGothicFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.65.sp
+    ),
+    labelSmall = TextStyle(
+        fontFamily = DotGothicFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 11.sp,
+        lineHeight = 14.5.sp,
+        letterSpacing = 0.7.sp
     )
 )
