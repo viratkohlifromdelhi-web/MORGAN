@@ -181,6 +181,7 @@ object VideoNotePlayerPool {
     }
 
     fun trimOutside(visibleIds: Set<String>) {
+        if (lruSlots.isEmpty()) return
         val toRemove = lruSlots.keys.filter { it !in visibleIds && it != _expandedMessageId.value }
         toRemove.forEach { evict(it) }
     }

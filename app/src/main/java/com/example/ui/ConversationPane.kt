@@ -818,9 +818,9 @@ fun ConversationPane(
 
     LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo.map { it.key.toString() }.toSet()
-        }.collect { visibleIds ->
-            com.example.video.VideoNotePlayerPool.trimOutside(visibleIds)
+            listState.layoutInfo.visibleItemsInfo.map { it.key.toString() }
+        }.distinctUntilChanged().collect { visibleKeys ->
+            com.example.video.VideoNotePlayerPool.trimOutside(visibleKeys.toSet())
         }
     }
 
@@ -1139,7 +1139,9 @@ fun ConversationPane(
         } else {
             androidx.compose.runtime.snapshotFlow {
                 listState.layoutInfo.visibleItemsInfo.any { it.key == latestRow.stableId }
-            }.collect { visible -> onVisibleLatest(chat.id, latestMessageStableId.takeIf { visible }) }
+            }.distinctUntilChanged().collect { visible ->
+                onVisibleLatest(chat.id, latestMessageStableId.takeIf { visible })
+            }
         }
     }
 
@@ -2136,9 +2138,8 @@ fun ConversationPane(
                 } else {
                     com.example.ui.components.ChatThemeWallpaper(
                         chatTheme = chatTheme,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {}
+                        isPaused = { listState.isScrollInProgress },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
 
@@ -3759,8 +3760,11 @@ private fun SwipeableMessageBubbleRow(
         label = "quote_jump_pulse"
     )
 
-    val triggerThresholdPx = with(density) { 40.dp.toPx() }
-    val maxSwipePx = with(density) { 58.dp.toPx() }
+    val triggerThresholdPx = remember(density) { with(density) { 40.dp.toPx() } }
+    val maxSwipePx = remember(density) { with(density) { 58.dp.toPx() } }
+    val rearmThresholdPx = remember(density, triggerThresholdPx) {
+        (triggerThresholdPx - with(density) { 12.dp.toPx() }).coerceAtLeast(0f)
+    }
 
     // Instagram-inspired clustered pill corners: 22.dp outer, tight 5.dp touching inner corners
     val bubbleShape = if (isOwnMessage) {
@@ -3890,7 +3894,6 @@ private fun SwipeableMessageBubbleRow(
                         val resistance = if (dragOffsetX.value > triggerThresholdPx) 0.35f else 0.55f
                         val next = (dragOffsetX.value + dragAmount * resistance).coerceIn(0f, maxSwipePx)
                         scope.launch { dragOffsetX.snapTo(next) }
-                        val rearmThresholdPx = (triggerThresholdPx - 12.dp.toPx()).coerceAtLeast(0f)
                         if (next >= triggerThresholdPx && !hapticTriggered) {
                             hapticTriggered = true
                             FeedbackManager.dispatchUi(
@@ -3908,7 +3911,7 @@ private fun SwipeableMessageBubbleRow(
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.primaryContainer,
-            shadowElevation = 2.dp,
+            shadowElevation = 0.dp,
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .padding(start = 6.dp)
@@ -4581,26 +4584,30 @@ private fun SwipeableMessageBubbleRow(
                     ) {
                         message.reactions.entries.forEach { (emoji, uids) ->
                             val reactedByMe = currentUserId in uids
-                            val chipScale = remember(message.id, emoji) { Animatable(0.55f) }
+                            val chipScale = remember(message.id, emoji) { Animatable(1f) }
+                            var lastCount by remember(message.id, emoji) { mutableIntStateOf(uids.size) }
                             LaunchedEffect(message.id, emoji, uids.size) {
-                                chipScale.animateTo(
-                                    targetValue = 1.18f,
-                                    animationSpec = MorganMotion.ReactionPopSpring
-                                )
-                                chipScale.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = MorganMotion.TactilePressSpring
-                                )
+                                if (uids.size > lastCount) {
+                                    chipScale.animateTo(
+                                        targetValue = 1.18f,
+                                        animationSpec = MorganMotion.ReactionPopSpring
+                                    )
+                                    chipScale.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = MorganMotion.TactilePressSpring
+                                    )
+                                }
+                                lastCount = uids.size
                             }
                             val pillShape = RoundedCornerShape(50)
                             Surface(
                                 shape = pillShape,
                                 color = capsuleSurfaceColor,
                                 border = BorderStroke(
-                                    width = 1.5.dp,
+                                    width = 1.25.dp,
                                     color = capsuleCutoutColor
                                 ),
-                                shadowElevation = 3.dp,
+                                shadowElevation = 0.dp,
                                 modifier = Modifier
                                     .graphicsLayer {
                                         val s = chipScale.value
