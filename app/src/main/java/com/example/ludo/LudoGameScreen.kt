@@ -1341,12 +1341,15 @@ fun LudoGameScreen(
                             5 -> "#F97316"
                             else -> "#34D399"
                         }
+                        val rawStickerOrUrl = if (m.isStickerOrGif) m.resolvedStickerOrMediaUrl else ""
+                        val isRemoteUrl = rawStickerOrUrl.startsWith("http://") || rawStickerOrUrl.startsWith("https://")
                         ModernRoomChatMessage(
                             id = m.id,
                             senderUid = m.senderUid,
                             senderName = m.senderName.ifBlank { sender?.handle ?: "Player" },
                             text = if (m.isStickerOrGif) "" else m.text,
-                            stickerId = if (m.isStickerOrGif) m.resolvedStickerOrMediaUrl.removePrefix("sticker://") else "",
+                            stickerId = if (m.isStickerOrGif && !isRemoteUrl) rawStickerOrUrl.removePrefix("sticker://") else "",
+                            mediaUrl = if (isRemoteUrl) rawStickerOrUrl else "",
                             timestampMs = m.ts,
                             isSystem = false,
                             accentColorHex = accentHex,
@@ -1367,7 +1370,13 @@ fun LudoGameScreen(
                     onClearTyping = { chatPresenceManager?.clearTyping() },
                     onSetInChat = { chatPresenceManager?.setInChat(it) },
                     replyTargetLabel = activeReplyTarget?.senderName,
-                    replyTargetSnippet = activeReplyTarget?.text?.ifBlank { if (activeReplyTarget?.isStickerOrGif == true) "Sticker" else "" },
+                    replyTargetSnippet = activeReplyTarget?.text?.ifBlank {
+                        when {
+                            activeReplyTarget?.resolvedStickerOrMediaUrl?.startsWith("http", ignoreCase = true) == true -> "GIF"
+                            activeReplyTarget?.isStickerOrGif == true -> "Sticker"
+                            else -> ""
+                        }
+                    },
                     onCancelReply = { activeReplyTarget = null },
                     onMessageTapForReply = { tapped ->
                         activeReplyTarget = liveLudoMessages.firstOrNull { it.id == tapped.id }
@@ -1381,6 +1390,16 @@ fun LudoGameScreen(
                         )
                         activeReplyTarget = null
                     },
+                    onSendGif = { media ->
+                        val rt = activeReplyTarget
+                        onSendChatMessageWithReply(
+                            media,
+                            rt?.senderName.orEmpty(),
+                            rt?.text.orEmpty()
+                        )
+                        activeReplyTarget = null
+                    },
+                    gifUploadChatId = "ludo_chat",
                     onDismiss = {
                         activeReplyTarget = null
                         onToggleChatExpanded()
@@ -1664,12 +1683,15 @@ fun LudoGameScreen(
                             5 -> "#F97316"
                             else -> "#34D399"
                         }
+                        val rawStickerOrUrl = if (m.isStickerOrGif) m.resolvedStickerOrMediaUrl else ""
+                        val isRemoteUrl = rawStickerOrUrl.startsWith("http://") || rawStickerOrUrl.startsWith("https://")
                         ModernRoomChatMessage(
                             id = m.id,
                             senderUid = m.senderUid,
                             senderName = m.senderName.ifBlank { sender?.handle ?: "Player" },
                             text = if (m.isStickerOrGif) "" else m.text,
-                            stickerId = if (m.isStickerOrGif) m.resolvedStickerOrMediaUrl.removePrefix("sticker://") else "",
+                            stickerId = if (m.isStickerOrGif && !isRemoteUrl) rawStickerOrUrl.removePrefix("sticker://") else "",
+                            mediaUrl = if (isRemoteUrl) rawStickerOrUrl else "",
                             timestampMs = m.ts,
                             isSystem = false,
                             accentColorHex = accentHex,
@@ -1690,7 +1712,13 @@ fun LudoGameScreen(
                     onClearTyping = { chatPresenceManager?.clearTyping() },
                     onSetInChat = { chatPresenceManager?.setInChat(it) },
                     replyTargetLabel = activeReplyTarget?.senderName,
-                    replyTargetSnippet = activeReplyTarget?.text?.ifBlank { if (activeReplyTarget?.isStickerOrGif == true) "Sticker" else "" },
+                    replyTargetSnippet = activeReplyTarget?.text?.ifBlank {
+                        when {
+                            activeReplyTarget?.resolvedStickerOrMediaUrl?.startsWith("http", ignoreCase = true) == true -> "GIF"
+                            activeReplyTarget?.isStickerOrGif == true -> "Sticker"
+                            else -> ""
+                        }
+                    },
                     onCancelReply = { activeReplyTarget = null },
                     onMessageTapForReply = { tapped ->
                         activeReplyTarget = liveLudoMessages.firstOrNull { it.id == tapped.id }
@@ -1704,6 +1732,16 @@ fun LudoGameScreen(
                         )
                         activeReplyTarget = null
                     },
+                    onSendGif = { media ->
+                        val rt = activeReplyTarget
+                        onSendChatMessageWithReply(
+                            media,
+                            rt?.senderName.orEmpty(),
+                            rt?.text.orEmpty()
+                        )
+                        activeReplyTarget = null
+                    },
+                    gifUploadChatId = "ludo_chat",
                     onDismiss = {
                         activeReplyTarget = null
                         onToggleChatExpanded()

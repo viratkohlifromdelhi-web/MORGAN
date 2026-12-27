@@ -138,21 +138,29 @@ object FeedbackManager {
         CHESS_PROMOTE("sfx_chess_promote", "sfx_chess_promote.wav", SoftEffectId.PUFF.baseGain, preferProcedural = true, softEffect = SoftEffectId.PUFF),
         DOTS_LINE_DRAW("sfx_dots_line", "sfx_dots_line.wav", SoftEffectId.GRAIN.baseGain, preferProcedural = true, softEffect = SoftEffectId.GRAIN),
         DOTS_BOX_CLAIM("sfx_dots_box", "sfx_dots_box.wav", SoftEffectId.PUFF.baseGain, preferProcedural = true, softEffect = SoftEffectId.PUFF),
-        STING_DRUMROLL("sfx_sting_drumroll", "sfx_sting_drumroll.wav", 0.94f),
-        STING_SAD_TROMBONE("sfx_sting_sad_trombone", "sfx_sting_sad_trombone.wav", 0.94f),
-        STING_SLOW_CLAP("sfx_sting_slow_clap", "sfx_sting_slow_clap.wav", 0.94f),
-        STING_DRAMATIC("sfx_sting_dramatic", "sfx_sting_dramatic.wav", 0.96f),
-        // Google Actions Sound Library reactions (res/raw/*.ogg)
-        STING_LAUGH("sfx_sting_laugh", "sfx_sting_laugh.ogg", 0.98f),
-        STING_CHEER("sfx_sting_cheer", "sfx_sting_cheer.ogg", 0.98f),
-        STING_CLOWN_HORN("sfx_sting_clown_horn", "sfx_sting_clown_horn.ogg", 0.96f),
-        STING_BOING("sfx_sting_boing", "sfx_sting_boing.ogg", 0.96f),
-        STING_BONK("sfx_sting_bonk", "sfx_sting_bonk.ogg", 0.96f),
-        STING_SLIDE_WHISTLE("sfx_sting_slide_whistle", "sfx_sting_slide_whistle.ogg", 0.96f),
-        STING_CHARGE("sfx_sting_charge", "sfx_sting_charge.ogg", 0.96f),
-        STING_SIREN("sfx_sting_siren", "sfx_sting_siren.ogg", 0.95f),
-        STING_COWBELL("sfx_sting_cowbell", "sfx_sting_cowbell.ogg", 0.96f),
-        STING_POP("sfx_sting_pop", "sfx_sting_pop.ogg", 0.96f),
+        STING_DRUMROLL("sfx_sting_drumroll", "sfx_sting_drumroll.ogg", 1.0f),
+        STING_SAD_TROMBONE("sfx_sting_sad_trombone", "sfx_sting_sad_trombone.wav", 1.0f),
+        STING_SLOW_CLAP("sfx_sting_slow_clap", "sfx_sting_slow_clap.ogg", 1.0f),
+        STING_DRAMATIC("sfx_sting_dramatic", "sfx_sting_dramatic.ogg", 1.0f),
+        // Google Actions Sound Library reactions (res/raw/*.ogg, normalized to -0.8 dBTP)
+        STING_LAUGH("sfx_sting_laugh", "sfx_sting_laugh.ogg", 1.0f),
+        STING_CHEER("sfx_sting_cheer", "sfx_sting_cheer.ogg", 1.0f),
+        STING_CLOWN_HORN("sfx_sting_clown_horn", "sfx_sting_clown_horn.ogg", 1.0f),
+        STING_BOING("sfx_sting_boing", "sfx_sting_boing.ogg", 1.0f),
+        STING_BONK("sfx_sting_bonk", "sfx_sting_bonk.ogg", 1.0f),
+        STING_SLIDE_WHISTLE("sfx_sting_slide_whistle", "sfx_sting_slide_whistle.ogg", 1.0f),
+        STING_CHARGE("sfx_sting_charge", "sfx_sting_charge.ogg", 1.0f),
+        STING_SIREN("sfx_sting_siren", "sfx_sting_siren.ogg", 1.0f),
+        STING_COWBELL("sfx_sting_cowbell", "sfx_sting_cowbell.ogg", 1.0f),
+        STING_POP("sfx_sting_pop", "sfx_sting_pop.ogg", 1.0f),
+        STING_CLANG("sfx_sting_clang", "sfx_sting_clang.ogg", 1.0f),
+        STING_MAGIC("sfx_sting_magic", "sfx_sting_magic.ogg", 1.0f),
+        STING_CRASH("sfx_sting_crash", "sfx_sting_crash.ogg", 1.0f),
+        STING_THUNDER("sfx_sting_thunder", "sfx_sting_thunder.ogg", 1.0f),
+        STING_SIREN_WHISTLE("sfx_sting_siren_whistle", "sfx_sting_siren_whistle.ogg", 1.0f),
+        STING_DINNER_BELL("sfx_sting_dinner_bell", "sfx_sting_dinner_bell.ogg", 1.0f),
+        STING_CAR_HORN("sfx_sting_car_horn", "sfx_sting_car_horn.ogg", 1.0f),
+        STING_CRICKETS("sfx_sting_crickets", "sfx_sting_crickets.ogg", 1.0f),
         WHEEL_PEG_TICK("sfx_wheel_peg_tick", "sfx_wheel_peg_tick.wav", SoftEffectId.GRAIN.baseGain, preferProcedural = true, softEffect = SoftEffectId.GRAIN),
         WHEEL_LAND_CHIME("sfx_wheel_land_chime", "sfx_wheel_land_chime.wav", SoftEffectId.PUFF.baseGain, preferProcedural = true, softEffect = SoftEffectId.PUFF);
 
@@ -248,6 +256,7 @@ object FeedbackManager {
     fun initHapticsOnly(context: Context) {
         val app = context.applicationContext
         appContext = app
+        ReactionPreferences.init(app)
         if (!hapticsInitialized.compareAndSet(false, true)) return
 
         val sp = runCatching {
@@ -1019,6 +1028,14 @@ object FeedbackManager {
             "siren" -> Sfx.STING_SIREN
             "cowbell" -> Sfx.STING_COWBELL
             "pop" -> Sfx.STING_POP
+            "clang" -> Sfx.STING_CLANG
+            "magic" -> Sfx.STING_MAGIC
+            "crash" -> Sfx.STING_CRASH
+            "thunder" -> Sfx.STING_THUNDER
+            "siren_whistle" -> Sfx.STING_SIREN_WHISTLE
+            "dinner_bell" -> Sfx.STING_DINNER_BELL
+            "car_horn" -> Sfx.STING_CAR_HORN
+            "crickets" -> Sfx.STING_CRICKETS
             else -> {
                 onAudioStarted?.let { runOnMain(it) }
                 return
@@ -1067,7 +1084,7 @@ object FeedbackManager {
         val effectiveVolume = (
             sfx.volume *
                 prefSnapshot.soundboardVolumeCap.coerceIn(0f, 1f) *
-                if (envSnapshot.inLiveVoiceCall) 0.20f else 1.0f
+                if (envSnapshot.inLiveVoiceCall) 0.62f else 1.0f
             ).coerceIn(0f, 1f)
 
         var playedViaPool = false

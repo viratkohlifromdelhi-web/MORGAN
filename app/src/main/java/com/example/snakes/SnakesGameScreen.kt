@@ -1932,6 +1932,7 @@ fun SnakesGameScreen(
                                 }
                             }
                         } else {
+                            val gameEmojis by com.example.data.ReactionPreferences.gameEmojis.collectAsStateWithLifecycle()
                             Row(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -1939,7 +1940,7 @@ fun SnakesGameScreen(
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                QUICK_SNAKES_EMOJIS.forEach { emoji ->
+                                gameEmojis.forEach { emoji ->
                                     Box(
                                         modifier = Modifier
                                             .size(36.dp)
@@ -2107,12 +2108,14 @@ fun SnakesGameScreen(
                         SnakesSeat.TANGERINE -> "#F97316"
                         else -> "#34D399"
                     }
+                    val isRemoteUrl = m.isSticker && (m.text.startsWith("http://") || m.text.startsWith("https://"))
                     ModernRoomChatMessage(
                         id = m.id,
                         senderUid = m.senderUid,
                         senderName = m.senderName.ifBlank { sender?.bestName ?: "Player" },
                         text = if (m.isSticker) "" else m.text,
-                        stickerId = if (m.isSticker) m.text.removePrefix("sticker://") else "",
+                        stickerId = if (m.isSticker && !isRemoteUrl) m.text.removePrefix("sticker://") else "",
+                        mediaUrl = if (isRemoteUrl) m.text else "",
                         timestampMs = m.timestamp,
                         isSystem = false,
                         accentColorHex = accentHex,
@@ -2145,6 +2148,11 @@ fun SnakesGameScreen(
                     replyQuoteTarget = null
                     onSendChatMessage(payload, false)
                 },
+                onSendGif = { media ->
+                    replyQuoteTarget = null
+                    onSendChatMessage(media, true)
+                },
+                gifUploadChatId = "snakes_chat",
                 onDismiss = {
                     replyQuoteTarget = null
                     onToggleChatDrawer(false)
@@ -3250,6 +3258,7 @@ private fun SnakesChatDrawerOverlay(
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically()
                 ) {
+                    val gameEmojis by com.example.data.ReactionPreferences.gameEmojis.collectAsStateWithLifecycle()
                     LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3258,7 +3267,7 @@ private fun SnakesChatDrawerOverlay(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(QUICK_SNAKES_EMOJIS) { emoji ->
+                        items(gameEmojis) { emoji ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()

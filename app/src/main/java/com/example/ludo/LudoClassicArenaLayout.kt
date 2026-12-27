@@ -1,6 +1,7 @@
 package com.example.ludo
 
 import android.os.SystemClock
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -326,11 +327,12 @@ internal fun LudoClassicArenaPanel(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    val gameEmojis by com.example.data.ReactionPreferences.gameEmojis.collectAsStateWithLifecycle()
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LUDO_EMOJI_REACTIONS.forEach { emoji ->
+                        gameEmojis.forEach { emoji ->
                             LudoEmojiReactionButton(
                                 emoji = emoji,
                                 isDarkSurface = true,

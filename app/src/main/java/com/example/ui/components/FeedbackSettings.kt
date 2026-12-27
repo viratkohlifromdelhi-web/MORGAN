@@ -273,6 +273,14 @@ fun FeedbackSettingsSection(
                 Text(if (showFineTuning) "Hide" else "Show", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = colors.primary)
             }
 
+            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+
+            SoundboardPreviewStrip(enabled = prefs.soundEnabled && prefs.soundboardEnabled)
+
+            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+
+            ReactionPanelCustomizerSection()
+
             if (showFineTuning) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
 

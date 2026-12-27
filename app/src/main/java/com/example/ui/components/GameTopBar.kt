@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.material.icons.rounded.Lock
@@ -42,6 +44,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Videocam
@@ -61,7 +64,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -283,18 +289,29 @@ fun GameTopBar(
                         )
                     }
                     if (isAnyoneTypingInChat) {
-                        Box(
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(0.9.dp, chatRingColor.copy(alpha = (0.55f + 0.45f * typingPulseAlpha).coerceIn(0f, 1f))),
+                            shadowElevation = 2.dp,
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(bottom = 1.dp, end = 1.dp)
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(colors.surface)
-                                .padding(1.5.dp)
-                                .clip(CircleShape)
-                                .background(chatRingColor.copy(alpha = typingPulseAlpha))
+                                .align(Alignment.BottomCenter)
+                                .offset(y = 6.dp)
                                 .testTag("game_top_bar_chat_typing_dot")
-                        )
+                        ) {
+                            Text(
+                                text = "Typing...",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.sp
+                                ),
+                                color = chatRingColor.copy(alpha = (0.72f + 0.28f * typingPulseAlpha).coerceIn(0f, 1f)),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 0.5.dp)
+                            )
+                        }
                     } else if (inChatCount > 0 && unreadChatCount <= 0) {
                         Box(
                             modifier = Modifier
@@ -311,6 +328,23 @@ fun GameTopBar(
         }
 
         // 4. Right: 40.dp circular Overflow menu (`⋮`) inside 48.dp touch target
+        val topBarContext = LocalContext.current
+        var recElapsedSec by remember { mutableLongStateOf(0L) }
+        LaunchedEffect(voiceState.isRecordingCall, voiceState.recordingStartedAtMs) {
+            if (!voiceState.isRecordingCall || voiceState.recordingStartedAtMs <= 0L) {
+                recElapsedSec = 0L
+                return@LaunchedEffect
+            }
+            while (voiceState.isRecordingCall) {
+                recElapsedSec = ((System.currentTimeMillis() - voiceState.recordingStartedAtMs) / 1000L).coerceAtLeast(0L)
+                kotlinx.coroutines.delay(500L)
+            }
+        }
+        val recLabel = remember(recElapsedSec) {
+            val mins = recElapsedSec / 60L
+            val secs = recElapsedSec % 60L
+            "%02d:%02d".format(mins, secs)
+        }
         Box {
             IconButton(
                 onClick = {
@@ -328,10 +362,21 @@ fun GameTopBar(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Game menu",
+                        contentDescription = if (voiceState.isRecordingCall) "Game menu (Recording $recLabel)" else "Game menu",
                         tint = colors.textPrimary,
                         modifier = Modifier.size(19.dp)
                     )
+                    if (voiceState.isRecordingCall) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 6.dp)
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(errorTint)
+                                .testTag("game_top_bar_recording_dot")
+                        )
+                    }
                 }
             }
 
@@ -572,6 +617,35 @@ fun GameTopBar(
                                 }
                             },
                             modifier = Modifier.testTag("game_overflow_voice_mute")
+                        )
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (voiceState.isRecordingCall) "Stop Recording ($recLabel)" else "Record Call Audio",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp,
+                                    color = if (voiceState.isRecordingCall) errorTint else colors.textPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (voiceState.isRecordingCall) Icons.Rounded.StopCircle else Icons.Rounded.FiberManualRecord,
+                                    contentDescription = null,
+                                    tint = errorTint,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                FeedbackManager.playUiTap()
+                                if (voiceState.isRecordingCall) {
+                                    VoiceCallManager.stopCallRecording(exportToMediaStore = true)
+                                } else {
+                                    VoiceCallManager.startCallRecording(topBarContext)
+                                }
+                            },
+                            modifier = Modifier.testTag("game_overflow_record_call")
                         )
 
                         DropdownMenuItem(

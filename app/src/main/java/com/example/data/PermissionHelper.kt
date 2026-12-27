@@ -41,6 +41,7 @@ object PermissionHelper {
     private const val KEY_NOTIF_PROMPTED_ONCE = "notif_runtime_prompted_once"
     private const val KEY_MIC_PROMPTED_ONCE = "mic_runtime_prompted_once"
     private const val KEY_CAMERA_PROMPTED_ONCE = "camera_runtime_prompted_once"
+    private const val KEY_BATTERY_PROMPTED_ONCE = "battery_auto_prompted_once"
     private val DISMISS_COOLDOWN_MS = TimeUnit.DAYS.toMillis(3)
 
     private fun prefs(context: Context) =
@@ -140,6 +141,15 @@ object PermissionHelper {
     fun markCameraRuntimePrompted(context: Context) {
         runCatching {
             prefs(context).edit().putBoolean(KEY_CAMERA_PROMPTED_ONCE, true).apply()
+        }
+    }
+
+    fun hasPromptedBatteryAutoOnce(context: Context): Boolean =
+        runCatching { prefs(context).getBoolean(KEY_BATTERY_PROMPTED_ONCE, false) }.getOrDefault(false)
+
+    fun markBatteryAutoPrompted(context: Context) {
+        runCatching {
+            prefs(context).edit().putBoolean(KEY_BATTERY_PROMPTED_ONCE, true).apply()
         }
     }
 

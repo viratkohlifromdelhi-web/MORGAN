@@ -1302,12 +1302,14 @@ fun StrikePitchGameScreen(
             val modernMessages = remember(messages, room) {
                 messages.map { m ->
                     val sender = room?.players?.get(m.senderUid)
+                    val isRemoteMedia = m.stickerId.startsWith("http://") || m.stickerId.startsWith("https://")
                     ModernRoomChatMessage(
                         id = m.id,
                         senderUid = m.senderUid,
                         senderName = m.senderName.ifBlank { sender?.bestName ?: "Player" },
                         text = m.text,
-                        stickerId = m.stickerId,
+                        stickerId = if (isRemoteMedia) "" else m.stickerId,
+                        mediaUrl = if (isRemoteMedia) m.stickerId else "",
                         timestampMs = m.timestamp,
                         isSystem = m.isSystem,
                         accentColorHex = if (m.senderUid == room?.meta?.hostUid) "#34D399" else "#FBBF24",
@@ -1325,6 +1327,8 @@ fun StrikePitchGameScreen(
                 onClearTyping = { chatPresenceManager?.clearTyping() },
                 onSetInChat = { chatPresenceManager?.setInChat(it) },
                 onSendMessage = { text -> onSendChatMessage(text, "") },
+                onSendGif = { media -> onSendChatMessage("", media.removePrefix("sticker://")) },
+                gifUploadChatId = "strike_pitch_chat",
                 onDismiss = { showChatDrawer = false },
                 sheetTestTag = "strike_pitch_chat_sheet"
             )

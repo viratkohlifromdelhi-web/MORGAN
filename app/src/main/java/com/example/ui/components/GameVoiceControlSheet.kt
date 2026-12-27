@@ -25,10 +25,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import android.content.Intent
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.material.icons.rounded.Hearing
@@ -37,7 +41,9 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
@@ -55,8 +61,11 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -208,6 +217,7 @@ fun GameVoiceControlSheet(
 ) {
     val colors = MorganTheme.colors
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val lastSavedRecording by VoiceCallManager.lastSavedRecording.collectAsStateWithLifecycle()
     val locallyMutedUids by VoiceCallManager.locallyMutedUids.collectAsStateWithLifecycle()
     val speakTargetUids by VoiceCallManager.speakTargetUids.collectAsStateWithLifecycle()
     val hostMutedUids by VoiceCallManager.hostMutedUids.collectAsStateWithLifecycle()
@@ -580,6 +590,162 @@ fun GameVoiceControlSheet(
                                 color = if (hideRemote) amber else colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                // In-Game Audio Call Recording Controls (Mixed local mic + remote players -> AAC)
+                var recElapsedSec by remember { mutableLongStateOf(0L) }
+                LaunchedEffect(voiceState.isRecordingCall, voiceState.recordingStartedAtMs) {
+                    if (!voiceState.isRecordingCall || voiceState.recordingStartedAtMs <= 0L) {
+                        recElapsedSec = 0L
+                        return@LaunchedEffect
+                    }
+                    while (voiceState.isRecordingCall) {
+                        recElapsedSec = ((System.currentTimeMillis() - voiceState.recordingStartedAtMs) / 1000L).coerceAtLeast(0L)
+                        kotlinx.coroutines.delay(500L)
+                    }
+                }
+                val recTimerText = remember(recElapsedSec) {
+                    "%02d:%02d".format(recElapsedSec / 60L, recElapsedSec % 60L)
+                }
+                val isRec = voiceState.isRecordingCall
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        if (isRec) {
+                            VoiceCallManager.stopCallRecording(exportToMediaStore = true)
+                        } else {
+                            VoiceCallManager.startCallRecording(videoCtx)
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isRec) crimson.copy(alpha = 0.16f) else cardBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isRec) crimson.copy(alpha = 0.55f) else colors.textPrimary.copy(alpha = 0.10f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("voice_sheet_record_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isRec) Icons.Rounded.StopCircle else Icons.Rounded.FiberManualRecord,
+                            contentDescription = if (isRec) "Stop call recording" else "Record call audio",
+                            tint = crimson,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isRec) "Stop Recording · $recTimerText" else "Record Call Audio",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp
+                            ),
+                            color = if (isRec) crimson else colors.textPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                voiceState.recordingError?.let { errMsg ->
+                    Text(
+                        text = errMsg,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = crimson,
+                        maxLines = 2,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+            }
+
+            // Saved call recording banner with direct Share action (FileProvider)
+            lastSavedRecording?.let { saved ->
+                val shareCtx = androidx.compose.ui.platform.LocalContext.current
+                val totalSec = (saved.durationMs / 1000L).coerceAtLeast(1L)
+                val durLabel = "%02d:%02d".format(totalSec / 60L, totalSec % 60L)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = accent.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("voice_sheet_saved_recording_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Recording saved ($durLabel)",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                ),
+                                color = accent,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (saved.exportedToDevice) {
+                                    "Saved to Recordings/Morgan · ${saved.fileName}"
+                                } else {
+                                    saved.fileName
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                runCatching {
+                                    val file = File(saved.filePath)
+                                    if (file.exists()) {
+                                        val uri = FileProvider.getUriForFile(
+                                            shareCtx,
+                                            "${shareCtx.packageName}.fileprovider",
+                                            file
+                                        )
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "audio/aac"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        shareCtx.startActivity(Intent.createChooser(intent, "Share call recording"))
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("voice_sheet_share_recording")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Share call recording",
+                                tint = accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { VoiceCallManager.clearLastSavedRecording() },
+                            modifier = Modifier.testTag("voice_sheet_dismiss_recording")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Dismiss saved recording",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }

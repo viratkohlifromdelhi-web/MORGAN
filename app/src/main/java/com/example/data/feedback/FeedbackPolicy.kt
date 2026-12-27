@@ -239,8 +239,8 @@ class FeedbackPolicyEngine(
         if (env.inLiveVoiceCall) {
             val callDuck = when (category) {
                 FeedbackCategory.UI_TAP, FeedbackCategory.MESSAGE -> 0f
-                FeedbackCategory.GAME -> 0.20f
-                FeedbackCategory.SOUNDBOARD -> 0.20f
+                FeedbackCategory.GAME -> 0.28f
+                FeedbackCategory.SOUNDBOARD -> 0.62f
             }
             duck = min(duck, callDuck)
         }

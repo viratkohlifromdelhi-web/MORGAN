@@ -1298,7 +1298,7 @@ fun ConversationPane(
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
-                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Main)
+                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
                         event.changes.forEach { change ->
                             if (!change.isConsumed) {
                                 change.consume()
@@ -1820,89 +1820,14 @@ fun ConversationPane(
                         }
 
                         if (isChatThemeDialogOpen) {
-                            AlertDialog(
-                                onDismissRequest = { isChatThemeDialogOpen = false },
-                                title = {
-                                    Text(
-                                        text = "Chat Theme",
-                                        style = MaterialTheme.typography.titleMedium
-                                    )
+                            com.example.ui.components.ChatThemePickerSheet(
+                                currentTheme = chatTheme,
+                                onSelectTheme = { option ->
+                                    isChatThemeDialogOpen = false
+                                    onSelectChatTheme(option)
+                                    onShowSnackbar("Chat theme: ${option.displayLabel}")
                                 },
-                                text = {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        MorganChatTheme.entries.forEach { option ->
-                                            val isSelected = chatTheme == option
-                                            val (previewCanvas, previewOutgoing) = chatThemePreviewColors(option)
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .clickable {
-                                                        FeedbackManager.playUiTap()
-                                                        isChatThemeDialogOpen = false
-                                                        onSelectChatTheme(option)
-                                                        onShowSnackbar("Chat theme: ${option.displayLabel}")
-                                                    }
-                                                    .padding(horizontal = 4.dp, vertical = 8.dp)
-                                                    .testTag("chat_theme_option_${option.name.lowercase()}")
-                                            ) {
-                                                RadioButton(
-                                                    selected = isSelected,
-                                                    onClick = {
-                                                        FeedbackManager.playUiTap()
-                                                        isChatThemeDialogOpen = false
-                                                        onSelectChatTheme(option)
-                                                        onShowSnackbar("Chat theme: ${option.displayLabel}")
-                                                    }
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(26.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(previewCanvas)
-                                                        .border(
-                                                            1.dp,
-                                                            MaterialTheme.colorScheme.outlineVariant,
-                                                            RoundedCornerShape(8.dp)
-                                                        ),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(12.dp)
-                                                            .clip(CircleShape)
-                                                            .background(previewOutgoing)
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.width(10.dp))
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = if (option == MorganChatTheme.MIDNIGHT_CARNIVAL) {
-                                                            "${option.displayLabel} (Default)"
-                                                        } else {
-                                                            option.displayLabel
-                                                        },
-                                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                                                        )
-                                                    )
-                                                    Text(
-                                                        text = option.subtitle,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                },
-                                confirmButton = {
-                                    TextButton(onClick = { isChatThemeDialogOpen = false }) {
-                                        Text("Done")
-                                    }
-                                }
+                                onDismiss = { isChatThemeDialogOpen = false }
                             )
                         }
                     }
@@ -2199,57 +2124,18 @@ fun ConversationPane(
             }
 
             // 2. Clipped Message Feed sitting cleanly between Opaque TopBar and Opaque Composer
-            val ambientChatGradient = when (chatTheme) {
-                MorganChatTheme.SAKURA_DUSK -> listOf(Color(0xFF140F17), Color(0xFF1E1424))
-                MorganChatTheme.MATCHA_PAPER -> listOf(Color(0xFFF2F4EE), Color(0xFFE8EDE2))
-                MorganChatTheme.OCEAN_ABYSS -> listOf(Color(0xFF09151C), Color(0xFF0F2430))
-                MorganChatTheme.AMBER_VINYL -> listOf(Color(0xFF16120E), Color(0xFF221A12))
-                else -> null
-            }
-            val ambientGlowColor = when (chatTheme) {
-                MorganChatTheme.SAKURA_DUSK -> Color(0xFFE384A4)
-                MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
-                MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
-                MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
-                else -> null
-            }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .then(
-                        if (ambientChatGradient != null) {
-                            Modifier.background(Brush.verticalGradient(ambientChatGradient))
-                        } else {
-                            Modifier.background(chatColors.chatFeedCanvas)
-                        }
-                    )
+                    .background(chatColors.chatFeedCanvas)
                     .clipToBounds()
             ) {
-                if (ambientGlowColor != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .drawBehind {
-                                drawRect(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            ambientGlowColor.copy(
-                                                alpha = if (chatColors.isNoirDark) 0.16f else 0.10f
-                                            ),
-                                            Color.Transparent
-                                        ),
-                                        center = Offset(size.width, 0f),
-                                        radius = size.minDimension * 1.05f
-                                    )
-                                )
-                            }
-                    )
-                }
                 if (MorganTheme.colors.isCinematicTheme) {
                     com.example.ui.theme.GraphiteBackdrop(MorganTheme.colors)
-                } else if (chatColors.isMidnightCarnival) {
-                    MidnightCarnivalWallpaper(
+                } else {
+                    com.example.ui.components.ChatThemeWallpaper(
+                        chatTheme = chatTheme,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {}
@@ -3807,6 +3693,7 @@ private fun SwipeableMessageBubbleRow(
     val onCopyCode = callbacks.onCopyCode
     val onJumpToQuotedMessage = callbacks.onJumpToQuotedMessage
     val onSwipeReply: () -> Unit = remember(item.message, callbacks) { { callbacks.onSwipeReply(item.message) } }
+    val latestOnSwipeReply by rememberUpdatedState(onSwipeReply)
     val onDoubleTapHeart: () -> Unit = remember(item.message, callbacks) { { callbacks.onDoubleTapHeart(item.message) } }
     val onReactionChipClick: (String) -> Unit = remember(item.message, callbacks) {
         { emoji -> callbacks.onReactionChipClick(item.message, emoji) }
@@ -3969,7 +3856,7 @@ private fun SwipeableMessageBubbleRow(
                     TransformOrigin(0.08f, 1f)
                 }
             }
-            .pointerInput(message, isDeleted, currentUserId, isOwnMessage) {
+            .pointerInput(message.id, isDeleted, message.isSendingLocal, message.isFailedLocal, currentUserId, isOwnMessage) {
                 if (isDeleted || (isOwnMessage && (message.isSendingLocal || message.isFailedLocal))) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragEnd = {
@@ -3984,7 +3871,7 @@ private fun SwipeableMessageBubbleRow(
                                 )
                             )
                         }
-                        if (reached) onSwipeReply()
+                        if (reached) latestOnSwipeReply()
                     },
                     onDragCancel = {
                         hapticTriggered = false

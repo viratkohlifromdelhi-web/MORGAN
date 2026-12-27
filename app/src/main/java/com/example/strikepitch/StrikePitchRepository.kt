@@ -493,8 +493,10 @@ class StrikePitchRepository {
         text: String,
         stickerId: String = ""
     ): Result<Unit> {
-        val cleanText = text.trim().take(240)
-        val cleanSticker = stickerId.trim()
+        val rawText = text.trim()
+        val isUrlText = rawText.startsWith("http://") || rawText.startsWith("https://")
+        val cleanText = rawText.take(if (isUrlText) 600 else 240)
+        val cleanSticker = stickerId.trim().take(600)
         if (cleanText.isBlank() && cleanSticker.isBlank()) return Result.success(Unit)
         return try {
             val db = rtdb()

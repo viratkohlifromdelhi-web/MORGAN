@@ -53,6 +53,7 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material3.HorizontalDivider
@@ -78,6 +79,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -108,6 +112,7 @@ import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.ScrollToBottomActionCluster
 import com.example.ui.components.UnreadMessagePreview
 import com.example.ui.components.distanceFromBottomPxReversed
+import com.example.ui.components.rememberMorganGifImageLoader
 import com.example.ui.components.scrollToTrueBottomReversed
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
@@ -127,6 +132,7 @@ data class ModernRoomChatMessage(
     val senderName: String,
     val text: String,
     val stickerId: String = "",
+    val mediaUrl: String = "",
     val timestampMs: Long = 0L,
     val isSystem: Boolean = false,
     val accentColorHex: String = "",
@@ -181,6 +187,8 @@ fun ModernRoomChatSheet(
     onCancelReply: (() -> Unit)? = null,
     onMessageTapForReply: ((ModernRoomChatMessage) -> Unit)? = null,
     onSendMessage: (text: String) -> Unit,
+    onSendGif: ((urlOrSticker: String) -> Unit)? = null,
+    gifUploadChatId: String = "game_room_chat",
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     sheetTestTag: String = "modern_room_chat_sheet"
@@ -194,9 +202,14 @@ fun ModernRoomChatSheet(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
-    val orderedReversed = remember(messages) { messages.asReversed() }
+    val orderedReversed = remember(messages) {
+        messages.asReversed().distinctBy { m ->
+            m.id.ifBlank { "${m.senderUid}_${m.timestampMs}_${m.text}_${m.stickerId}_${m.mediaUrl}" }
+        }
+    }
     var draft by remember { mutableStateOf("") }
     var showQuickTray by remember { mutableStateOf(false) }
+    var showGifPicker by remember { mutableStateOf(false) }
 
     val isImeVisible = WindowInsets.isImeVisible
     val ime = WindowInsets.ime
@@ -239,11 +252,7 @@ fun ModernRoomChatSheet(
         }
     }
 
-    val feedAlpha by animateFloatAsState(
-        targetValue = if (hasPerformedInitialScroll || messages.isEmpty()) 1f else 0f,
-        animationSpec = tween(durationMillis = 90),
-        label = "modern_room_chat_alpha"
-    )
+    val feedAlpha = 1f
 
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress to isNearBottom }
@@ -305,7 +314,13 @@ fun ModernRoomChatSheet(
             unseenWhileScrolledCount += if (prevIdx < 0) 1 else (messages.size - prevIdx - 1).coerceAtLeast(1)
             latestUnreadPreview = UnreadMessagePreview(
                 senderName = latest.senderName,
-                snippet = latest.text.ifBlank { if (latest.stickerId.isNotBlank()) "Sticker" else "New message" }
+                snippet = latest.text.ifBlank {
+                    when {
+                        latest.mediaUrl.isNotBlank() || latest.stickerId.startsWith("http", ignoreCase = true) -> "GIF"
+                        latest.stickerId.isNotBlank() -> "Sticker"
+                        else -> "New message"
+                    }
+                }
             )
         }
     }
@@ -326,6 +341,7 @@ fun ModernRoomChatSheet(
 
     fun dismissClean() {
         showQuickTray = false
+        showGifPicker = false
         onClearTyping()
         onSetInChat(false)
         dismissKeyboardNow()
@@ -515,6 +531,11 @@ fun ModernRoomChatSheet(
                                             )
                                         }
                                         val pillLabel = when {
+                                            presenceSnapshot.isAnyoneTyping -> {
+                                                val tCount = presenceSnapshot.typingMembers.size
+                                                if (tCount == 1) "${presenceSnapshot.typingMembers.first().displayName.substringBefore(" ").take(10)} typing..."
+                                                else "$tCount typing..."
+                                            }
                                             presenceSnapshot.inChatCount > 0 -> "$liveInChatTotal in chat"
                                             !subtitleOverride.isNullOrBlank() -> subtitleOverride
                                             playerCount > 0 -> "$playerCount players"
@@ -937,6 +958,33 @@ fun ModernRoomChatSheet(
                         }
                     }
 
+                    IconButton(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            showQuickTray = false
+                            dismissKeyboardNow()
+                            showGifPicker = true
+                        },
+                        modifier = Modifier.testTag("${sheetTestTag}_gif_toggle")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (showGifPicker) colors.primary.copy(alpha = 0.22f) else pillBg
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GifBox,
+                                contentDescription = "Send GIF or Sticker",
+                                tint = if (showGifPicker) colors.primary else colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.surfaceElevated,
@@ -1022,6 +1070,27 @@ fun ModernRoomChatSheet(
                 }
             }
         }
+    }
+
+    if (showGifPicker) {
+        RoomGifPickerHost(
+            uploadChatId = gifUploadChatId,
+            onDismiss = { showGifPicker = false },
+            onSelectMedia = { selected ->
+                showGifPicker = false
+                FeedbackManager.playMessageSent()
+                if (onSendGif != null) {
+                    onSendGif(selected)
+                } else {
+                    onSendMessage(selected)
+                }
+                onClearTyping()
+                unseenWhileScrolledCount = 0
+                latestUnreadPreview = null
+                wasNearBottom = true
+                scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
+            }
+        )
     }
 }
 
@@ -1111,20 +1180,113 @@ private fun ModernRoomBubbleRow(
                 )
             }
 
-            if (message.stickerId.isNotBlank()) {
-                val sticker = remember(message.stickerId) {
-                    KineticStickerPack.all.firstOrNull { it.id == message.stickerId }
+            val gifImageLoader = rememberMorganGifImageLoader()
+            val resolvedMediaUrl = remember(message.mediaUrl, message.stickerId, message.text) {
+                val trimmedText = message.text.trim()
+                val textIsRemoteGif = (trimmedText.startsWith("http://") || trimmedText.startsWith("https://")) &&
+                    !trimmedText.contains(' ') &&
+                    (trimmedText.contains(".gif", ignoreCase = true) ||
+                        trimmedText.contains("giphy.com", ignoreCase = true) ||
+                        trimmedText.contains("tenor.com", ignoreCase = true) ||
+                        trimmedText.contains("room_gif_", ignoreCase = true))
+                when {
+                    message.mediaUrl.startsWith("http://") || message.mediaUrl.startsWith("https://") -> message.mediaUrl
+                    message.stickerId.startsWith("http://") || message.stickerId.startsWith("https://") -> message.stickerId
+                    textIsRemoteGif -> trimmedText
+                    else -> ""
                 }
-                if (sticker != null) {
-                    KineticStickerCard(
-                        sticker = sticker,
-                        compact = true,
-                        modifier = Modifier.size(78.dp)
-                    )
+            }
+            val matchedSticker = remember(message.stickerId, resolvedMediaUrl) {
+                if (resolvedMediaUrl.isNotEmpty() || message.stickerId.isBlank()) null
+                else KineticStickerPack.all.firstOrNull { it.id == message.stickerId }
+            }
+            val displayText = remember(message.text, matchedSticker, resolvedMediaUrl, message.stickerId, message.replyToText) {
+                when {
+                    resolvedMediaUrl.isNotEmpty() && message.text.trim() == resolvedMediaUrl -> ""
+                    message.text.isNotBlank() -> message.text
+                    matchedSticker == null && resolvedMediaUrl.isEmpty() && message.stickerId.isNotBlank() && message.replyToText.isBlank() -> "Sticker"
+                    else -> ""
                 }
             }
 
-            if (message.text.isNotBlank() || message.replyToText.isNotBlank()) {
+            if (matchedSticker != null) {
+                KineticStickerCard(
+                    sticker = matchedSticker,
+                    compact = true,
+                    modifier = Modifier.size(78.dp)
+                )
+            } else if (resolvedMediaUrl.isNotEmpty()) {
+                val isGifMedia = remember(resolvedMediaUrl) {
+                    resolvedMediaUrl.contains(".gif", ignoreCase = true) ||
+                        resolvedMediaUrl.contains("giphy", ignoreCase = true) ||
+                        resolvedMediaUrl.contains("tenor", ignoreCase = true) ||
+                        resolvedMediaUrl.contains("gif", ignoreCase = true)
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (colors.isDark) Color(0xFF1F1D1B) else colors.surfaceElevated,
+                    border = BorderStroke(0.8.dp, senderAccent.copy(alpha = 0.25f)),
+                    modifier = if (onTapReply != null) {
+                        Modifier.clickable { onTapReply(message) }
+                    } else {
+                        Modifier
+                    }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .widthIn(min = 132.dp, max = 216.dp)
+                            .heightIn(min = 104.dp, max = 180.dp)
+                    ) {
+                        AsyncImage(
+                            model = resolvedMediaUrl,
+                            imageLoader = gifImageLoader,
+                            contentDescription = if (isGifMedia) "Animated GIF" else "Room media",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = 196.dp, height = 148.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                        )
+                        if (isGifMedia) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.Black.copy(alpha = 0.62f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(6.dp)
+                            ) {
+                                Text(
+                                    text = "GIF",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.4.sp,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                )
+                            }
+                        }
+                        if (displayText.isBlank() && timeLabel.isNotEmpty() && !isGroupedBelow) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.Black.copy(alpha = 0.56f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(6.dp)
+                            ) {
+                                Text(
+                                    text = timeLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp).withTabularDigits(),
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (displayText.isNotBlank() || message.replyToText.isNotBlank()) {
                 Surface(
                     shape = bubbleShape,
                     color = if (isMine) outgoingBg else incomingBg,
@@ -1139,62 +1301,71 @@ private fun ModernRoomBubbleRow(
                         Modifier
                     }
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!isMine) {
-                            Box(
-                                modifier = Modifier
-                                    .width(2.dp)
-                                    .heightIn(min = 24.dp)
-                                    .background(senderAccent.copy(alpha = 0.72f))
+                    val stripeColor = senderAccent.copy(alpha = 0.78f)
+                    Column(
+                        modifier = Modifier
+                            .then(
+                                if (!isMine) {
+                                    Modifier.drawBehind {
+                                        val stripeW = 2.5.dp.toPx()
+                                        drawRect(
+                                            color = stripeColor,
+                                            topLeft = Offset.Zero,
+                                            size = Size(width = stripeW, height = size.height)
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                }
                             )
-                        }
-                        Column(
-                            modifier = Modifier.padding(
-                                start = if (isMine) 12.dp else 10.dp,
+                            .padding(
+                                start = if (isMine) 12.dp else 12.dp,
                                 end = 12.dp,
                                 top = 8.dp,
                                 bottom = 7.dp
                             ),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            if (message.replyToText.isNotBlank()) {
-                                Column(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            if (colors.isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
-                                        )
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    if (message.replyToSenderName.isNotBlank()) {
-                                        Text(
-                                            text = message.replyToSenderName,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = senderAccent,
-                                            maxLines = 1
-                                        )
-                                    }
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (message.replyToText.isNotBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (colors.isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                if (message.replyToSenderName.isNotBlank()) {
                                     Text(
-                                        text = message.replyToText,
-                                        fontSize = 11.sp,
-                                        color = colors.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = message.replyToSenderName,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = senderAccent,
+                                        maxLines = 1
                                     )
                                 }
+                                Text(
+                                    text = message.replyToText,
+                                    fontSize = 11.sp,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
+                        }
+                        if (displayText.isNotBlank()) {
                             Row(
                                 verticalAlignment = Alignment.Bottom,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = message.text,
+                                    text = displayText,
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontSize = 13.5.sp,
                                         lineHeight = 18.sp
                                     ),
                                     color = colors.textPrimary,
+                                    softWrap = true,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                                 if (timeLabel.isNotEmpty() && !isGroupedBelow) {
@@ -1204,10 +1375,21 @@ private fun ModernRoomBubbleRow(
                                             fontSize = 10.5.sp
                                         ).withTabularDigits(),
                                         color = colors.textSecondary.copy(alpha = 0.72f),
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
+                        } else if (timeLabel.isNotEmpty() && !isGroupedBelow) {
+                            Text(
+                                text = timeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp
+                                ).withTabularDigits(),
+                                color = colors.textSecondary.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                modifier = Modifier.align(Alignment.End)
+                            )
                         }
                     }
                 }

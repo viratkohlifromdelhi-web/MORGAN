@@ -2210,12 +2210,14 @@ fun ChessGameScreen(
             val modernMessages = remember(room.chat, room.players, room.meta.hostUid) {
                 room.chat.map { m ->
                     val sender = room.players[m.senderUid]
+                    val isRemoteMedia = m.stickerId.startsWith("http://") || m.stickerId.startsWith("https://")
                     ModernRoomChatMessage(
                         id = m.id,
                         senderUid = m.senderUid,
                         senderName = m.senderName.ifBlank { sender?.bestName ?: "Player" },
                         text = m.text,
-                        stickerId = m.stickerId,
+                        stickerId = if (isRemoteMedia) "" else m.stickerId,
+                        mediaUrl = if (isRemoteMedia) m.stickerId else "",
                         timestampMs = m.timestamp,
                         isSystem = m.isSystem,
                         accentColorHex = if (m.senderUid == room.meta.hostUid) "#34D399" else "#EAB308",
@@ -2236,7 +2238,13 @@ fun ChessGameScreen(
                 onClearTyping = { chatPresenceManager?.clearTyping() },
                 onSetInChat = { chatPresenceManager?.setInChat(it) },
                 replyTargetLabel = pendingReplyTarget?.senderName,
-                replyTargetSnippet = pendingReplyTarget?.text?.ifBlank { if (pendingReplyTarget?.stickerId?.isNotBlank() == true) "Sticker" else "" },
+                replyTargetSnippet = pendingReplyTarget?.text?.ifBlank {
+                    when {
+                        pendingReplyTarget?.stickerId?.startsWith("http", ignoreCase = true) == true -> "GIF"
+                        pendingReplyTarget?.stickerId?.isNotBlank() == true -> "Sticker"
+                        else -> ""
+                    }
+                },
                 onCancelReply = { pendingReplyTarget = null },
                 onMessageTapForReply = { tapped ->
                     pendingReplyTarget = room.chat.firstOrNull { it.id == tapped.id }
@@ -2245,6 +2253,11 @@ fun ChessGameScreen(
                     onSendChatMessage(text, "", pendingReplyTarget)
                     pendingReplyTarget = null
                 },
+                onSendGif = { media ->
+                    onSendChatMessage("", media.removePrefix("sticker://"), pendingReplyTarget)
+                    pendingReplyTarget = null
+                },
+                gifUploadChatId = "chess_chat",
                 onDismiss = {
                     showChatSheet = false
                     pendingReplyTarget = null

@@ -82,7 +82,6 @@ import com.example.ui.AuthScreen
 import com.example.ui.ChatWorkspaceViewModel
 import com.example.ui.CompleteProfileScreen
 import com.example.ui.MorganWorkspaceScreen
-import com.example.ui.PermissionGateScreen
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import androidx.lifecycle.Lifecycle
@@ -128,7 +127,6 @@ import com.example.data.PermissionHelper
 import com.example.data.PushDiagnosticsStore
 import com.example.data.ActiveChatTracker
 import com.example.data.PushDispatcher
-import com.example.ui.components.StartupPermissionsSheet
 import com.example.ui.theme.NoirGradientAmber
 import com.example.ui.theme.NoirGradientPurple
 import kotlinx.coroutines.Dispatchers
@@ -521,7 +519,7 @@ fun MorganAppRoot(
         scope.launch { themePreferences.setHeaderArtworkMode(mode) }
     }
 
-    var showStartupPermissionsSheet by rememberSaveable { mutableStateOf(false) }
+    var autoRequestedPermissionsThisSession by rememberSaveable { mutableStateOf(false) }
 
     MorganTheme(themeSettings = themeSettings) {
         ProvideMorganFeedback {
@@ -723,28 +721,53 @@ fun MorganAppRoot(
                                         }
 
                                         val profileGateStatus by workspaceViewModel.profileGateStatus.collectAsStateWithLifecycle()
-                                        val lifecycleOwner = LocalLifecycleOwner.current
-                                        var isMicGranted by remember(context) {
-                                            mutableStateOf(PermissionHelper.isMicGranted(context))
-                                        }
-                                        androidx.compose.runtime.DisposableEffect(lifecycleOwner, context) {
-                                            val observer = LifecycleEventObserver { _, event ->
-                                                if (event == Lifecycle.Event.ON_RESUME) {
-                                                    isMicGranted = PermissionHelper.isMicGranted(context)
-                                                }
+                                        val sequentialPermissionsLauncher = rememberLauncherForActivityResult(
+                                            contract = ActivityResultContracts.RequestMultiplePermissions()
+                                        ) { results ->
+                                            val appCtx = context.applicationContext
+                                            if (results.containsKey(Manifest.permission.POST_NOTIFICATIONS)) {
+                                                PermissionHelper.markNotificationRuntimePrompted(appCtx)
                                             }
-                                            lifecycleOwner.lifecycle.addObserver(observer)
-                                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                                            if (results.containsKey(Manifest.permission.RECORD_AUDIO)) {
+                                                PermissionHelper.markMicRuntimePrompted(appCtx)
+                                            }
+                                            if (results.containsKey(Manifest.permission.CAMERA)) {
+                                                PermissionHelper.markCameraRuntimePrompted(appCtx)
+                                            }
+                                            if (!PermissionHelper.isBatteryUnrestricted(appCtx) &&
+                                                !PermissionHelper.hasPromptedBatteryAutoOnce(appCtx)
+                                            ) {
+                                                PermissionHelper.markBatteryAutoPrompted(appCtx)
+                                                PermissionHelper.requestBatteryUnrestricted(context)
+                                            }
                                         }
 
-                                        LaunchedEffect(uid, profileGateStatus, isMicGranted) {
-                                            if (profileGateStatus == com.example.ui.ProfileGateStatus.COMPLETE && isMicGranted) {
-                                                delay(550L)
-                                                if (PermissionHelper.shouldAutoShowStartupPermissions(context.applicationContext)) {
-                                                    showStartupPermissionsSheet = true
+                                        LaunchedEffect(uid, profileGateStatus) {
+                                            if (profileGateStatus != com.example.ui.ProfileGateStatus.COMPLETE ||
+                                                autoRequestedPermissionsThisSession
+                                            ) {
+                                                return@LaunchedEffect
+                                            }
+                                            autoRequestedPermissionsThisSession = true
+                                            delay(350L)
+                                            val appCtx = context.applicationContext
+                                            val missingRuntime = PermissionHelper.missingRequiredRuntimePermissions(appCtx)
+                                            if (missingRuntime.isNotEmpty()) {
+                                                if (Manifest.permission.POST_NOTIFICATIONS in missingRuntime) {
+                                                    PermissionHelper.markNotificationRuntimePrompted(appCtx)
                                                 }
-                                            } else {
-                                                showStartupPermissionsSheet = false
+                                                if (Manifest.permission.RECORD_AUDIO in missingRuntime) {
+                                                    PermissionHelper.markMicRuntimePrompted(appCtx)
+                                                }
+                                                if (Manifest.permission.CAMERA in missingRuntime) {
+                                                    PermissionHelper.markCameraRuntimePrompted(appCtx)
+                                                }
+                                                sequentialPermissionsLauncher.launch(missingRuntime)
+                                            } else if (!PermissionHelper.isBatteryUnrestricted(appCtx) &&
+                                                !PermissionHelper.hasPromptedBatteryAutoOnce(appCtx)
+                                            ) {
+                                                PermissionHelper.markBatteryAutoPrompted(appCtx)
+                                                PermissionHelper.requestBatteryUnrestricted(context)
                                             }
                                         }
 
@@ -771,27 +794,19 @@ fun MorganAppRoot(
                                             }
 
                                             com.example.ui.ProfileGateStatus.COMPLETE -> {
-                                                if (!isMicGranted) {
-                                                    PermissionGateScreen(
-                                                        onMicrophoneGranted = {
-                                                            isMicGranted = true
-                                                        }
-                                                    )
-                                                } else {
-                                                    MorganWorkspaceScreen(
-                                                        viewModel = workspaceViewModel,
-                                                        themeSettings = themeSettings,
-                                                        onSelectThemeMode = setThemeMode,
-                                                        onCycleTheme = cycleThemeMode,
-                                                        onSelectChatTheme = setChatTheme,
-                                                        onCycleChatTheme = cycleChatTheme,
-                                                        onSelectAccentPalette = setAccentPalette,
-                                                        onToggleOledPureBlack = setOledPureBlack,
-                                                        onSelectHeaderArtwork = setHeaderArtworkMode,
-                                                        pendingDeepLink = pendingDeepLink,
-                                                        onDeepLinkConsumed = onDeepLinkConsumed
-                                                    )
-                                                }
+                                                MorganWorkspaceScreen(
+                                                    viewModel = workspaceViewModel,
+                                                    themeSettings = themeSettings,
+                                                    onSelectThemeMode = setThemeMode,
+                                                    onCycleTheme = cycleThemeMode,
+                                                    onSelectChatTheme = setChatTheme,
+                                                    onCycleChatTheme = cycleChatTheme,
+                                                    onSelectAccentPalette = setAccentPalette,
+                                                    onToggleOledPureBlack = setOledPureBlack,
+                                                    onSelectHeaderArtwork = setHeaderArtworkMode,
+                                                    pendingDeepLink = pendingDeepLink,
+                                                    onDeepLinkConsumed = onDeepLinkConsumed
+                                                )
                                             }
                                         }
                                     }
@@ -799,17 +814,6 @@ fun MorganAppRoot(
                             }
                         }
                     }
-                }
-
-                // Editorial Startup Permissions Sheet (triggered automatically when Notifications, Mic, or Camera are missing)
-                if (showStartupPermissionsSheet) {
-                    StartupPermissionsSheet(
-                        onDismiss = { showStartupPermissionsSheet = false },
-                        onMaybeLater = {
-                            PermissionHelper.markStartupPermissionsDismissed(context.applicationContext)
-                            showStartupPermissionsSheet = false
-                        }
-                    )
                 }
 
                 // Activity-level 1-on-1 DM Call Signaling (never mutates activeChatId on incoming ring)

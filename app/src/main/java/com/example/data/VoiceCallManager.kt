@@ -1,9 +1,12 @@
 package com.example.data
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
@@ -18,8 +21,13 @@ import io.agora.rtc2.Constants
 import io.agora.rtc2.IRtcEngineEventHandler
 import io.agora.rtc2.RtcEngine
 import io.agora.rtc2.RtcEngineConfig
+import io.agora.rtc2.internal.AudioRecordingConfiguration
 import io.agora.rtc2.video.VideoCanvas
 import io.agora.rtc2.video.VideoEncoderConfiguration
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -142,6 +150,16 @@ data class VoiceParticipant(
 )
 
 @Immutable
+data class SavedCallRecording(
+    val filePath: String,
+    val fileName: String,
+    val durationMs: Long,
+    val savedAtMs: Long,
+    val contextLabel: String = "",
+    val exportedToDevice: Boolean = false
+)
+
+@Immutable
 data class VoiceCallUiState(
     val activeChannelId: String? = null,
     val activeContextLabel: String = "",
@@ -161,6 +179,10 @@ data class VoiceCallUiState(
     val hideAllRemoteVideo: Boolean = false,
     val remoteVideoEnabledUids: Set<Int> = emptySet(),
     val networkQualityLevel: Int = Constants.QUALITY_UNKNOWN,
+    val isRecordingCall: Boolean = false,
+    val recordingStartedAtMs: Long = 0L,
+    val recordingFilePath: String? = null,
+    val recordingError: String? = null,
     val errorMessage: String? = null
 ) {
     val isInVoice: Boolean
@@ -320,6 +342,9 @@ object VoiceCallManager {
 
     private val _state = MutableStateFlow(VoiceCallUiState())
     val state: StateFlow<VoiceCallUiState> = _state.asStateFlow()
+
+    private val _lastSavedRecording = MutableStateFlow<SavedCallRecording?>(null)
+    val lastSavedRecording: StateFlow<SavedCallRecording?> = _lastSavedRecording.asStateFlow()
 
     /**
      * Isolated 180ms-throttled speaking-ring stream so leaf avatar badges animate smoothly at 60fps
@@ -1889,12 +1914,171 @@ object VoiceCallManager {
         }
     }
 
+    fun startCallRecording(context: Context): Result<String> {
+        val current = _state.value
+        if (!current.isInVoice) {
+            return Result.failure(IllegalStateException("Join voice chat before recording."))
+        }
+        if (current.isRecordingCall && !current.recordingFilePath.isNullOrBlank()) {
+            return Result.success(current.recordingFilePath)
+        }
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        val recordingsDir = File(appCtx.filesDir, "call_recordings").apply { mkdirs() }
+        val safeContext = current.activeContextLabel
+            .ifBlank { current.activeChannelId.orEmpty() }
+            .replace(Regex("[^a-zA-Z0-9]+"), "_")
+            .trim('_')
+            .take(24)
+            .ifBlank { "game" }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val outFile = File(recordingsDir, "morgan_${safeContext}_${stamp}.aac")
+
+        val rc = synchronized(engineLock) {
+            val engine = rtcEngine ?: return@synchronized -1
+            val config = AudioRecordingConfiguration().apply {
+                filePath = outFile.absolutePath
+                codec = true
+                sampleRate = 32000
+                fileRecordOption = Constants.AUDIO_FILE_RECORDING_MIXED
+                quality = Constants.AUDIO_RECORDING_QUALITY_HIGH
+                recordingChannel = 1
+            }
+            runCatching { engine.startAudioRecording(config) }
+                .onFailure { Log.e(TAG, "startAudioRecording threw", it) }
+                .getOrDefault(-2)
+        }
+
+        return if (rc == 0) {
+            _state.update {
+                it.copy(
+                    isRecordingCall = true,
+                    recordingStartedAtMs = System.currentTimeMillis(),
+                    recordingFilePath = outFile.absolutePath,
+                    recordingError = null
+                )
+            }
+            Result.success(outFile.absolutePath)
+        } else {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            val msg = if (rc == -1) "Voice engine not ready yet." else "Couldn't start recording (code $rc)."
+            _state.update { it.copy(recordingError = msg) }
+            Result.failure(IllegalStateException(msg))
+        }
+    }
+
+    fun stopCallRecording(exportToMediaStore: Boolean = true): SavedCallRecording? {
+        val saved = synchronized(engineLock) {
+            stopCallRecordingLocked(exportToMediaStore = exportToMediaStore)
+        }
+        return saved
+    }
+
+    private fun stopCallRecordingLocked(exportToMediaStore: Boolean): SavedCallRecording? {
+        val current = _state.value
+        val activePath = current.recordingFilePath
+        val startedAt = current.recordingStartedAtMs
+        val contextLabel = current.activeContextLabel
+        if (!current.isRecordingCall && activePath.isNullOrBlank()) return null
+
+        runCatching { rtcEngine?.stopAudioRecording() }
+            .onFailure { Log.w(TAG, "stopAudioRecording warning", it) }
+
+        _state.update {
+            it.copy(
+                isRecordingCall = false,
+                recordingStartedAtMs = 0L,
+                recordingFilePath = null,
+                recordingError = null
+            )
+        }
+
+        val file = activePath?.let { File(it) } ?: return null
+        val durationMs = if (startedAt > 0L) (System.currentTimeMillis() - startedAt).coerceAtLeast(0L) else 0L
+        val record = SavedCallRecording(
+            filePath = file.absolutePath,
+            fileName = file.name,
+            durationMs = durationMs,
+            savedAtMs = System.currentTimeMillis(),
+            contextLabel = contextLabel,
+            exportedToDevice = false
+        )
+        _lastSavedRecording.value = record
+
+        val ctx = appContext
+        if (exportToMediaStore && ctx != null) {
+            djBgScope.launch(Dispatchers.IO) {
+                // Brief wait so Agora flushes the AAC trailer before copying.
+                delay(250L)
+                if (!file.exists() || file.length() <= 0L) return@launch
+                val exported = exportRecordingToMediaStore(ctx, file)
+                if (exported) {
+                    _lastSavedRecording.update { existing ->
+                        if (existing?.filePath == record.filePath) {
+                            existing.copy(exportedToDevice = true)
+                        } else {
+                            existing
+                        }
+                    }
+                }
+            }
+        }
+        return record
+    }
+
+    private fun exportRecordingToMediaStore(context: Context, sourceFile: File): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        return runCatching {
+            val resolver = context.contentResolver
+            val folder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Recordings/Morgan" else "Music/Morgan"
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, sourceFile.name)
+                put(MediaStore.Audio.Media.MIME_TYPE, "audio/aac")
+                put(MediaStore.Audio.Media.RELATIVE_PATH, folder)
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceFile.inputStream().use { input -> input.copyTo(out) }
+            } ?: run {
+                resolver.delete(uri, null, null)
+                return@runCatching false
+            }
+            values.clear()
+            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            true
+        }.onFailure { err ->
+            Log.w(TAG, "MediaStore recording export failed", err)
+        }.getOrDefault(false)
+    }
+
+    fun clearLastSavedRecording() {
+        _lastSavedRecording.value = null
+    }
+
+    fun clearRecordingError() {
+        _state.update { it.copy(recordingError = null) }
+    }
+
+    fun listSavedCallRecordings(context: Context): List<File> {
+        val dir = File(context.applicationContext.filesDir, "call_recordings")
+        if (!dir.exists()) return emptyList()
+        return dir.listFiles()
+            ?.filter { it.isFile && it.length() > 0L && (it.name.endsWith(".aac") || it.name.endsWith(".m4a") || it.name.endsWith(".wav")) }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+    }
+
     fun leaveChannel() {
         djPlaybackGeneration.incrementAndGet()
         mixStartedGeneration = 0L
         activeDjMixSource = ""
         detachDjStateObserver()
         synchronized(engineLock) {
+            if (_state.value.isRecordingCall || !_state.value.recordingFilePath.isNullOrBlank()) {
+                stopCallRecordingLocked(exportToMediaStore = true)
+            }
             teardownAudioEngineLocked()
         }
         clearDjStateFromRtdb()

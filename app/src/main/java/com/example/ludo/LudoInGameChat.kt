@@ -263,12 +263,13 @@ fun LudoInGameChatBottomBar(
                         }
                     }
                 } else {
+                    val gameEmojis by com.example.data.ReactionPreferences.gameEmojis.collectAsStateWithLifecycle()
                     Row(
                         modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LUDO_EMOJI_REACTIONS.forEach { emoji ->
+                        gameEmojis.forEachIndexed { idx, emoji ->
                             LudoEmojiReactionButton(
                                 emoji = emoji,
                                 isDarkSurface = colors.isDark,
@@ -279,7 +280,7 @@ fun LudoInGameChatBottomBar(
                                         onSendBoardReaction(emoji)
                                     }
                                 },
-                                modifier = Modifier.testTag("ludo_quick_reaction_$emoji")
+                                modifier = Modifier.testTag("ludo_quick_reaction_${idx}_$emoji")
                             )
                         }
                     }
@@ -867,6 +868,7 @@ fun LudoInGameChatModalSheet(
                 enter = expandVertically(tween(180)) + fadeIn(tween(150)),
                 exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
             ) {
+                val gameEmojis by com.example.data.ReactionPreferences.gameEmojis.collectAsStateWithLifecycle()
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -877,7 +879,7 @@ fun LudoInGameChatModalSheet(
                         .height(36.dp)
                         .testTag("ludo_chat_quick_bar")
                 ) {
-                    items(LUDO_EMOJI_REACTIONS, key = { "emoji_$it" }) { emoji ->
+                    items(gameEmojis) { emoji ->
                         Surface(
                             onClick = {
                                 FeedbackManager.playEmojiPop()
@@ -1545,12 +1547,13 @@ fun LudoDockedChatPanel(
 
             // Pure 6-emoji reaction bar (zero text pills, 800ms cooldown)
             var lastDockedReactionMs by remember { mutableStateOf(0L) }
+            val gameEmojis by com.example.data.ReactionPreferences.gameEmojis.collectAsStateWithLifecycle()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                LUDO_EMOJI_REACTIONS.forEach { emoji ->
+                gameEmojis.forEach { emoji ->
                     LudoEmojiReactionButton(
                         emoji = emoji,
                         isDarkSurface = colors.isDark,

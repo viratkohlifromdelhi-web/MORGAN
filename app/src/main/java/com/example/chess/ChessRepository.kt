@@ -1131,8 +1131,11 @@ class ChessRepository {
         replyToSenderName: String = "",
         replyToText: String = ""
     ) {
-        val clean = text.trim().take(240)
-        if (clean.isBlank() && stickerId.isBlank()) return
+        val rawText = text.trim()
+        val cleanSticker = stickerId.trim().take(600)
+        val isUrlText = rawText.startsWith("http://") || rawText.startsWith("https://")
+        val clean = rawText.take(if (isUrlText) 600 else 240)
+        if (clean.isBlank() && cleanSticker.isBlank()) return
         runCatching {
             val nowMs = ChessClockEngine.nowServerMs()
             val msgId = "${nowMs}_${UUID.randomUUID().toString().take(6)}"
@@ -1140,7 +1143,7 @@ class ChessRepository {
                 "senderUid" to myUid,
                 "senderName" to senderName.ifBlank { "Player" },
                 "text" to clean,
-                "stickerId" to stickerId,
+                "stickerId" to cleanSticker,
                 "isSystem" to false,
                 "timestamp" to nowMs
             )

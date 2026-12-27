@@ -69,9 +69,9 @@ class GameChatPresenceManager(
 ) {
     companion object {
         private const val TAG = "GameChatPresence"
-        const val TYPING_DEBOUNCE_MS = 2_800L
-        const val STALE_TIMEOUT_MS = 12_000L
-        private const val HEARTBEAT_INTERVAL_MS = 5_500L
+        const val TYPING_DEBOUNCE_MS = 3_000L
+        const val STALE_TIMEOUT_MS = 18_000L
+        private const val HEARTBEAT_INTERVAL_MS = 5_000L
         private const val SWEEP_INTERVAL_MS = 3_000L
     }
 

@@ -902,6 +902,7 @@ fun DotsGameScreen(
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
+                val gameEmojis by com.example.data.ReactionPreferences.gameEmojis.collectAsStateWithLifecycle()
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
@@ -909,7 +910,7 @@ fun DotsGameScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    DOTS_QUICK_EMOJIS.forEach { emoji ->
+                    gameEmojis.forEach { emoji ->
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
@@ -1212,12 +1213,14 @@ fun DotsGameScreen(
             val modernMessages = remember(room.chat, room.players) {
                 room.chat.map { m ->
                     val sender = room.players[m.senderUid]
+                    val isRemoteMedia = m.stickerId.startsWith("http://") || m.stickerId.startsWith("https://")
                     ModernRoomChatMessage(
                         id = m.id,
                         senderUid = m.senderUid,
                         senderName = m.senderName.ifBlank { sender?.bestName ?: "Player" },
                         text = m.text,
-                        stickerId = m.stickerId,
+                        stickerId = if (isRemoteMedia) "" else m.stickerId,
+                        mediaUrl = if (isRemoteMedia) m.stickerId else "",
                         timestampMs = m.timestamp,
                         isSystem = m.isSystem,
                         accentColorHex = sender?.colorHex.orEmpty(),
@@ -1235,6 +1238,8 @@ fun DotsGameScreen(
                 onClearTyping = { chatPresenceManager?.clearTyping() },
                 onSetInChat = { chatPresenceManager?.setInChat(it) },
                 onSendMessage = { text -> onSendChatMessage(text, "") },
+                onSendGif = { media -> onSendChatMessage("", media.removePrefix("sticker://")) },
+                gifUploadChatId = "dots_chat",
                 onDismiss = { showChatDrawer = false },
                 sheetTestTag = "dots_chat_overlay"
             )
@@ -2068,6 +2073,7 @@ private fun DotsInGameChatOverlay(
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically()
                 ) {
+                    val gameEmojis by com.example.data.ReactionPreferences.gameEmojis.collectAsStateWithLifecycle()
                     LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2076,7 +2082,7 @@ private fun DotsInGameChatOverlay(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(DOTS_QUICK_EMOJIS) { emoji ->
+                        items(gameEmojis) { emoji ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()

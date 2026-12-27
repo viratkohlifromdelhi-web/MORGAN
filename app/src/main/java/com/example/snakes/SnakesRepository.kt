@@ -1131,12 +1131,13 @@ class SnakesRepository(
         val nowMs = System.currentTimeMillis()
         val roomChatRef = db.getReference(NODE_SNAKES_ROOMS).child(roomCode).child("chat")
         val chatRef = roomChatRef.push()
+        val maxLen = if (isSticker || clean.startsWith("http://") || clean.startsWith("https://")) 600 else 240
         chatRef.setValue(
             mapOf(
                 "senderUid" to senderUid,
                 "senderName" to senderName.ifBlank { "Player" },
                 "seat" to seat,
-                "text" to clean.take(240),
+                "text" to clean.take(maxLen),
                 "isSticker" to isSticker,
                 "timestamp" to nowMs
             )
