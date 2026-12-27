@@ -96,8 +96,23 @@ import com.example.ui.components.KineticStickerPack
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.safeCutoutTopPadding
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.ime
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import com.example.ui.components.DockedTypingIndicatorPill
+import com.example.ui.components.DockedTypingMember
+import com.example.ui.components.ScrollToBottomActionCluster
+import com.example.ui.components.UnreadMessagePreview
+import com.example.ui.components.distanceFromBottomPxReversed
+import com.example.ui.components.isItemHalfVisible
+import com.example.ui.components.scrollToTrueBottomReversed
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private val CHESS_QUICK_CHIPS = listOf(
@@ -121,7 +136,8 @@ fun ChessInGameChatSheet(
     initialReplyTarget: ChessChatMessage? = null,
     onSendMessage: (text: String, stickerId: String, replyTo: ChessChatMessage?) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    typingMembers: List<DockedTypingMember> = emptyList()
 ) {
     val colors = MorganTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -156,9 +172,120 @@ fun ChessInGameChatSheet(
         }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(0) }
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val strictBottomPx = remember(density) { with(density) { 24.dp.roundToPx() } }
+    val showFabThresholdPx = remember(density) { with(density) { 100.dp.roundToPx() } }
+    val nearBottomPx = remember(density) { with(density) { 140.dp.roundToPx() } }
+    val ime = WindowInsets.ime
+    val showTypingBubble = typingMembers.isNotEmpty()
+
+    val distanceFromBottomPx by remember(listState) {
+        derivedStateOf { listState.distanceFromBottomPxReversed() }
+    }
+    val isStrictlyAtBottom by remember(listState, strictBottomPx) {
+        derivedStateOf { distanceFromBottomPx <= strictBottomPx }
+    }
+    val isNearBottom by remember(listState, nearBottomPx) {
+        derivedStateOf { distanceFromBottomPx <= nearBottomPx }
+    }
+    val isInlineTypingVisible by remember(listState, showTypingBubble) {
+        derivedStateOf { showTypingBubble && listState.isItemHalfVisible("typing_indicator_bubble") }
+    }
+
+    var unseenWhileScrolledCount by remember { mutableIntStateOf(0) }
+    var latestUnreadPreview by remember { mutableStateOf<UnreadMessagePreview?>(null) }
+    var wasNearBottom by remember { mutableStateOf(true) }
+    var hasPerformedInitialScroll by remember { mutableStateOf(false) }
+    val latestMessageKey = messages.lastOrNull()?.id
+    var previousLatestKey by remember { mutableStateOf<String?>(null) }
+
+    val showJumpButton by remember(listState, showFabThresholdPx) {
+        derivedStateOf {
+            listState.layoutInfo.totalItemsCount > 0 &&
+                (distanceFromBottomPx > showFabThresholdPx || unseenWhileScrolledCount > 0)
+        }
+    }
+    val feedAlpha by animateFloatAsState(
+        targetValue = if (hasPerformedInitialScroll || messages.isEmpty()) 1f else 0f,
+        animationSpec = tween(durationMillis = 90),
+        label = "chess_chat_anchor_alpha"
+    )
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to isNearBottom }
+            .collect { (scrolling, nearNow) ->
+                if (!scrolling && hasPerformedInitialScroll) {
+                    wasNearBottom = nearNow
+                }
+            }
+    }
+
+    // Guaranteed open-to-latest anchoring with double-frame settle
+    LaunchedEffect(messages.isNotEmpty()) {
+        if (messages.isEmpty() || hasPerformedInitialScroll) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+        listState.scrollToItem(0, 0)
+        withFrameNanos { }
+        if (listState.layoutInfo.totalItemsCount > 0 &&
+            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
+        ) {
+            listState.scrollToItem(0, 0)
+        }
+        unseenWhileScrolledCount = 0
+        latestUnreadPreview = null
+        wasNearBottom = true
+        previousLatestKey = messages.lastOrNull()?.id
+        hasPerformedInitialScroll = true
+    }
+
+    // Keep pinned on IME / Quick Bar resize
+    LaunchedEffect(showQuickBar, showStickers) {
+        snapshotFlow { listState.layoutInfo.viewportEndOffset to ime.getBottom(density) }
+            .distinctUntilChanged()
+            .collect {
+                if (hasPerformedInitialScroll && wasNearBottom && !listState.isScrollInProgress && messages.isNotEmpty()) {
+                    unseenWhileScrolledCount = 0
+                    latestUnreadPreview = null
+                    listState.scrollToTrueBottomReversed(animated = false)
+                }
+            }
+    }
+
+    // Smart auto-scroll keyed strictly on latest message ID
+    LaunchedEffect(latestMessageKey, hasPerformedInitialScroll) {
+        if (!hasPerformedInitialScroll || messages.isEmpty()) return@LaunchedEffect
+        val latest = messages.lastOrNull() ?: return@LaunchedEffect
+        val prevKey = previousLatestKey
+        if (latest.id == prevKey) return@LaunchedEffect
+        previousLatestKey = latest.id
+
+        if (latest.senderUid == currentUserId && currentUserId.isNotBlank()) {
+            unseenWhileScrolledCount = 0
+            latestUnreadPreview = null
+            wasNearBottom = true
+            listState.scrollToTrueBottomReversed(animated = true)
+        } else if (!listState.isScrollInProgress && (isNearBottom || wasNearBottom)) {
+            unseenWhileScrolledCount = 0
+            latestUnreadPreview = null
+            wasNearBottom = true
+            listState.scrollToTrueBottomReversed(animated = true)
+        } else {
+            val prevIdx = if (prevKey != null) messages.indexOfLast { it.id == prevKey } else -1
+            unseenWhileScrolledCount += if (prevIdx < 0) 1 else (messages.size - prevIdx - 1).coerceAtLeast(1)
+            val snippet = when {
+                latest.stickerId.isNotBlank() -> "Sticker"
+                latest.text.isNotBlank() -> latest.text
+                else -> "New message"
+            }
+            latestUnreadPreview = UnreadMessagePreview(senderName = latest.senderName, snippet = snippet)
+        }
+    }
+
+    LaunchedEffect(isStrictlyAtBottom) {
+        if (isStrictlyAtBottom) {
+            unseenWhileScrolledCount = 0
+            latestUnreadPreview = null
         }
     }
 
@@ -172,6 +299,10 @@ fun ChessInGameChatSheet(
         }
         replyingTo = null
         showStickers = false
+        unseenWhileScrolledCount = 0
+        latestUnreadPreview = null
+        wasNearBottom = true
+        scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
     }
 
     fun dismissKeyboardNow() {
@@ -353,28 +484,91 @@ fun ChessInGameChatSheet(
                         }
                     }
                 } else {
-                    LazyColumn(
-                        state = listState,
-                        reverseLayout = true,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                     ) {
-                        items(reversedMessages, key = { it.id }) { msg ->
-                            ChessChatBubbleRow(
-                                msg = msg,
-                                isMine = msg.senderUid == currentUserId,
-                                onReply = {
-                                    FeedbackManager.playUiTap()
-                                    replyingTo = msg
-                                    runCatching { focusRequester.requestFocus() }
+                        LazyColumn(
+                            state = listState,
+                            reverseLayout = true,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = feedAlpha }
+                        ) {
+                            if (showTypingBubble) {
+                                item(key = "typing_indicator_bubble", contentType = "typing_indicator") {
+                                    Text(
+                                        text = com.example.ui.components.formatDockedTypingLabel(typingMembers),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 11.5.sp
+                                        ),
+                                        color = colors.primary,
+                                        modifier = Modifier
+                                            .padding(top = 4.dp, start = 4.dp)
+                                            .testTag("typing_indicator_bubble")
+                                    )
                                 }
-                            )
+                            }
+                            items(
+                                items = reversedMessages,
+                                key = { it.id },
+                                contentType = { if (it.isSystem) "chess_sys" else "chess_msg" }
+                            ) { msg ->
+                                ChessChatBubbleRow(
+                                    msg = msg,
+                                    isMine = msg.senderUid == currentUserId,
+                                    onReply = {
+                                        FeedbackManager.playUiTap()
+                                        replyingTo = msg
+                                        runCatching { focusRequester.requestFocus() }
+                                    }
+                                )
+                            }
                         }
+
+                        ScrollToBottomActionCluster(
+                            visible = showJumpButton && messages.isNotEmpty(),
+                            unreadCount = unseenWhileScrolledCount,
+                            unreadPreview = latestUnreadPreview,
+                            containerColor = colors.surfaceElevated,
+                            borderColor = hairlineColor,
+                            iconTint = colors.textPrimary,
+                            contentDescription = "Jump to latest",
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                unseenWhileScrolledCount = 0
+                                latestUnreadPreview = null
+                                wasNearBottom = true
+                                scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
+                            },
+                            fabTestTag = "chess_chat_jump_bottom_fab",
+                            badgeTestTag = "chess_chat_unread_badge",
+                            previewPillTestTag = "chess_chat_new_message_preview",
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 12.dp, bottom = 8.dp)
+                        )
                     }
                 }
+
+                DockedTypingIndicatorPill(
+                    visible = showTypingBubble && !isInlineTypingVisible,
+                    members = typingMembers,
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        unseenWhileScrolledCount = 0
+                        latestUnreadPreview = null
+                        wasNearBottom = true
+                        scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.Start)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                )
 
                 // Auto-collapsing single 36.dp Quick Bar
                 AnimatedVisibility(

@@ -92,6 +92,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.FeedbackManager
 import com.example.data.VoiceCallManager
+import com.example.games.GameChatPresenceManager
+import com.example.games.GameChatPresenceSnapshot
+import com.example.games.ModernRoomChatMessage
+import com.example.games.ModernRoomChatSheet
 import com.example.ui.components.GamePlayerActionSheet
 import com.example.ui.components.GameTopBar
 import com.example.ui.components.GameVoiceControlSheet
@@ -188,6 +192,36 @@ fun StrikePitchGameScreen(
     }
     val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
     val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
+
+    val presenceScope = rememberCoroutineScope()
+    val chatPresenceManager = remember(roomCode, currentUserId, isSoloMode) {
+        if (!isSoloMode && roomCode.isNotBlank() && currentUserId.isNotBlank()) {
+            GameChatPresenceManager(
+                roomRoot = StrikePitchRepository.ROOT_ROOMS,
+                roomKey = StrikePitchRepository.roomKey(roomCode),
+                selfUid = currentUserId,
+                selfDisplayName = currentUserName.ifBlank { "Player" },
+                selfColorHex = "",
+                scope = presenceScope
+            )
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(chatPresenceManager, currentUserName) {
+        chatPresenceManager?.updateSelfProfile(
+            displayName = currentUserName.ifBlank { "Player" },
+            colorHex = ""
+        )
+    }
+    DisposableEffect(chatPresenceManager) {
+        chatPresenceManager?.start()
+        onDispose { chatPresenceManager?.leave() }
+    }
+    val chatPresenceFlow = remember(chatPresenceManager) {
+        chatPresenceManager?.snapshot ?: flowOf(GameChatPresenceSnapshot())
+    }
+    val chatPresence by chatPresenceFlow.collectAsStateWithLifecycle(initialValue = GameChatPresenceSnapshot())
 
     LaunchedEffect(isInVoice) {
         FeedbackManager.setVoiceDucking(isInVoice)
@@ -553,6 +587,8 @@ fun StrikePitchGameScreen(
                 soundEnabled = soundEnabled,
                 hapticsEnabled = hapticsEnabled,
                 unreadChatCount = unreadChatCount,
+                isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                inChatCount = chatPresence.inChatCount,
                 onBack = {
                     if (isSoloMode && !isMatchFinished) isPaused = !isPaused else latestOnExit()
                 },
@@ -692,13 +728,29 @@ fun StrikePitchGameScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.End)
                     ) {
-                        Text(
-                            text = topName,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        val oppUid = opponentPlayer?.uid.orEmpty()
+                        val oppTyping = chatPresence.isMemberTyping(oppUid)
+                        val oppInChat = chatPresence.isMemberInChat(oppUid)
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = topName,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!isSoloMode && (oppTyping || oppInChat)) {
+                                Text(
+                                    text = if (oppTyping) "Typing..." else "In chat",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.5.sp,
+                                        fontWeight = if (oppTyping) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = Color(0xFF34D399),
+                                    maxLines = 1
+                                )
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .size(12.dp)
@@ -1201,6 +1253,22 @@ fun StrikePitchGameScreen(
             }
         }
 
+        if (!isSoloMode) {
+            com.example.video.GameVideoBubblesOverlay(
+                gameKey = "strike",
+                participants = remember(voicePlayers) {
+                    voicePlayers.map { vp ->
+                        com.example.video.GameVideoParticipantMeta(
+                            uid = vp.uid,
+                            displayName = vp.name,
+                            ringColor = vp.accentColor
+                        )
+                    }
+                },
+                onToggleRemoteMute = { targetUid -> VoiceCallManager.toggleLocalMute(targetUid) }
+            )
+        }
+
         if (showRoomDjSheet && !isSoloMode) {
             RoomDjSheet(
                 djUsername = currentUserName.ifBlank { "Player" },
@@ -1231,11 +1299,34 @@ fun StrikePitchGameScreen(
         }
 
         if (showChatDrawer && !isSoloMode) {
-            StrikePitchInGameChatOverlay(
-                messages = messages,
+            val modernMessages = remember(messages, room) {
+                messages.map { m ->
+                    val sender = room?.players?.get(m.senderUid)
+                    ModernRoomChatMessage(
+                        id = m.id,
+                        senderUid = m.senderUid,
+                        senderName = m.senderName.ifBlank { sender?.bestName ?: "Player" },
+                        text = m.text,
+                        stickerId = m.stickerId,
+                        timestampMs = m.timestamp,
+                        isSystem = m.isSystem,
+                        accentColorHex = if (m.senderUid == room?.meta?.hostUid) "#34D399" else "#FBBF24",
+                        photoUrl = sender?.avatarUrl.orEmpty()
+                    )
+                }
+            }
+            ModernRoomChatSheet(
+                messages = modernMessages,
                 currentUserId = currentUserId,
-                onSendMessage = onSendChatMessage,
-                onDismiss = { showChatDrawer = false }
+                quickTaunts = listOf("Nice goal! ⚽", "What a save! 🧤", "Close one!", "GG!", "Rematch?"),
+                presenceSnapshot = chatPresence,
+                playerCount = room?.players?.size ?: 2,
+                onDraftChanged = { chatPresenceManager?.onDraftChanged(it) },
+                onClearTyping = { chatPresenceManager?.clearTyping() },
+                onSetInChat = { chatPresenceManager?.setInChat(it) },
+                onSendMessage = { text -> onSendChatMessage(text, "") },
+                onDismiss = { showChatDrawer = false },
+                sheetTestTag = "strike_pitch_chat_sheet"
             )
         }
     }

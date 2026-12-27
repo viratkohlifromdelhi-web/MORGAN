@@ -19,7 +19,7 @@ object LudoEngine {
     const val SIX_HOME_LANE_END_STEP = 81
     const val SIX_HOME_STEP = 82
     const val TOKENS_PER_SEAT = 4
-    const val TURN_DURATION_MS = 60_000L
+    const val TURN_DURATION_MS = 25_000L
     const val TURN_DURATION_SECONDS = (TURN_DURATION_MS / 1000L).toInt()
     const val OFFLINE_GRACE_MS = 5_000L
 
@@ -530,36 +530,16 @@ object LudoEngine {
         }
 
         val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
-        val nextSixes = if (dice == 6) game.consecutiveSixes + 1 else 0
+        val nextSixes = if (dice == 6) (game.consecutiveSixes + 1).coerceAtMost(2) else 0
         val updatedSixesMap = if (dice == 6) {
             game.sixes + (seat to ((game.sixes[seat] ?: 0) + 1))
         } else {
             game.sixes
         }
 
-        // 3 consecutive sixes penalty: forfeit turn immediately unless Admin has No 3-Sixes Penalty enabled
-        if (nextSixes >= 3 && !ignoreTripleSixPenalty) {
-            val nextTurn = nextActiveSeat(seat, activeSeats, game.finishOrder)
-            val updated = game.copy(
-                seq = nextSeq,
-                actionSeq = nextSeq,
-                turnSeat = nextTurn,
-                phase = LudoGamePhase.ROLL,
-                diceValue = 0,
-                consecutiveSixes = 0,
-                turnStartedAt = nowMs,
-                turnExpiresAt = nowMs + TURN_DURATION_MS,
-                sixes = updatedSixesMap,
-                lastAction = LudoLastAction(
-                    seq = nextSeq,
-                    type = LudoActionType.TRIPLE_SIX,
-                    seat = seat,
-                    dice = dice
-                )
-            )
-            return RollOutcome(updated, emptyList(), wasTripleSix = true)
-        }
-
+        // Triple sixes (6 -> 6 -> 6) are strictly banned at RNG level (LudoDiceRng).
+        // The THREE_SIXES_FORFEIT turn-skip penalty is removed: any 1..5 roll after 6 -> 6
+        // resets consecutiveSixes = 0 and stays on the same player whenever movable tokens exist.
         val valid = getValidTokenIndices(game, seat, dice, isSixPlayer)
         val updated = game.copy(
             seq = nextSeq,

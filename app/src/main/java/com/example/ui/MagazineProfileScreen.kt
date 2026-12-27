@@ -10,6 +10,8 @@ import com.example.ui.components.TabHeaderArtwork
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.morganEngraving
 import com.example.ui.theme.morganHorizon
+import android.Manifest
+import android.app.Activity
 import android.app.DatePickerDialog
 import android.content.Context
 import android.content.Intent
@@ -18,8 +20,12 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.MyLocation
+import com.example.data.LocationHelper
+import com.example.data.LocationResult
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -40,6 +46,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1531,6 +1538,16 @@ fun MagazineProfileScreen(
                         },
                         switchTag = "profile_show_in_world_switch"
                     )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    ProfileLocationShareSection(
+                        uid = userProfile?.uid?.ifBlank { userProfile.id }.orEmpty(),
+                        initialConsent = userProfile?.shareLocationConsent == true,
+                        savedCity = resolvedCity,
+                        hasSavedCoords = LocationHelper.isValidCoordinate(userProfile?.latitude, userProfile?.longitude)
+                    )
                 }
             }
 
@@ -2106,6 +2123,191 @@ fun MagazineProfileScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileLocationShareSection(
+    uid: String,
+    initialConsent: Boolean,
+    savedCity: String,
+    hasSavedCoords: Boolean
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val colors = MorganTheme.colors
+
+    var consentEnabled by remember(uid) { mutableStateOf(initialConsent) }
+    LaunchedEffect(initialConsent) {
+        consentEnabled = initialConsent
+    }
+
+    var isLocating by remember { mutableStateOf(false) }
+    var statusText by remember(uid) {
+        mutableStateOf(
+            when {
+                !initialConsent -> "Off — coordinates are not requested or saved"
+                hasSavedCoords && savedCity.isNotBlank() -> "Saved • $savedCity"
+                hasSavedCoords -> "Saved"
+                else -> "Tap Update Location Now to save a verified fix"
+            }
+        )
+    }
+
+    var settingsLauncherRef by remember { mutableStateOf<((IntentSenderRequest) -> Unit)?>(null) }
+
+    fun captureAndSaveLocation() {
+        if (isLocating || uid.isBlank()) return
+        isLocating = true
+        statusText = "Finding location..."
+        scope.launch {
+            val res = LocationHelper.fetchBestFix(context)
+            when (res) {
+                is LocationResult.Success -> {
+                    val saveRes = LocationHelper.saveVerifiedLocation(
+                        context = context,
+                        uid = uid,
+                        detected = res.location,
+                        recordHistory = true
+                    )
+                    statusText = if (saveRes.isSuccess) {
+                        LocationHelper.formatSavedStatus(res.location)
+                    } else {
+                        "Location found, but couldn't save right now. Try again."
+                    }
+                }
+                LocationResult.PermissionMissing -> {
+                    statusText = "Location permission needed. Tap Update Location Now to allow."
+                }
+                is LocationResult.SettingsResolutionRequired -> {
+                    statusText = "Turn on Google Location Accuracy"
+                    val launcher = settingsLauncherRef
+                    if (launcher != null) {
+                        runCatching {
+                            launcher(IntentSenderRequest.Builder(res.exception.resolution).build())
+                        }
+                    }
+                }
+                is LocationResult.LocationServicesOff -> {
+                    statusText = res.message
+                }
+                is LocationResult.Unavailable -> {
+                    statusText = res.reason
+                }
+            }
+            isLocating = false
+        }
+    }
+
+    val settingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            captureAndSaveLocation()
+        } else {
+            statusText = "Turn on Google Location Accuracy to save your location."
+        }
+    }
+    LaunchedEffect(settingsLauncher) {
+        settingsLauncherRef = { req -> settingsLauncher.launch(req) }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            LocationHelper.hasAnyLocationPermission(context)
+        if (granted) {
+            captureAndSaveLocation()
+        } else {
+            statusText = "Location permission denied. No coordinates saved."
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsSwitchRow(
+            icon = Icons.Rounded.MyLocation,
+            iconTint = colors.primary,
+            title = "Share Location",
+            subtitle = statusText,
+            checked = consentEnabled,
+            onCheckedChange = { enabled ->
+                FeedbackManager.playUiSelect()
+                consentEnabled = enabled
+                if (uid.isBlank()) return@SettingsSwitchRow
+                scope.launch {
+                    LocationHelper.setShareLocationConsent(
+                        context = context,
+                        uid = uid,
+                        enabled = enabled
+                    )
+                    if (enabled) {
+                        if (LocationHelper.hasAnyLocationPermission(context)) {
+                            captureAndSaveLocation()
+                        } else {
+                            statusText = "Allow location permission to save your fix"
+                            permissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    } else {
+                        statusText = "Off — saved location cleared"
+                    }
+                }
+            },
+            switchTag = "profile_share_location_switch"
+        )
+
+        if (consentEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        if (LocationHelper.hasAnyLocationPermission(context)) {
+                            captureAndSaveLocation()
+                        } else {
+                            permissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    },
+                    enabled = !isLocating && uid.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("profile_update_location_btn")
+                ) {
+                    if (isLocating) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Finding location...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.MyLocation,
+                            contentDescription = "Update location now",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Update Location Now")
                     }
                 }
             }

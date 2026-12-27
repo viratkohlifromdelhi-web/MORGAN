@@ -363,6 +363,68 @@ class SnakesViewModel(
         }
     }
 
+    fun assignPlayerColor(targetUid: String, targetColorIndex: Int) {
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (state.isSoloMode) return
+        if (room.meta.hostUid != currentUserId) {
+            _uiState.update { it.copy(toastMessage = com.example.games.RoomSeatPlanner.ERR_HOST_ONLY) }
+            return
+        }
+        viewModelScope.launch {
+            repository.assignPlayerColor(room.meta.roomCode, currentUserId, targetUid, targetColorIndex)
+                .onFailure { err ->
+                    _uiState.update { it.copy(toastMessage = err.localizedMessage ?: "Couldn't change color") }
+                }
+        }
+    }
+
+    fun movePlayerToSeat(targetUid: String, targetSeatIndex: Int) {
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (state.isSoloMode) return
+        if (room.meta.hostUid != currentUserId) {
+            _uiState.update { it.copy(toastMessage = com.example.games.RoomSeatPlanner.ERR_HOST_ONLY) }
+            return
+        }
+        viewModelScope.launch {
+            repository.movePlayerToSeat(room.meta.roomCode, currentUserId, targetUid, targetSeatIndex)
+                .onFailure { err ->
+                    _uiState.update { it.copy(toastMessage = err.localizedMessage ?: "Couldn't move seat") }
+                }
+        }
+    }
+
+    fun swapPlayersPositionAndColor(uidA: String, uidB: String, swapColors: Boolean = true) {
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (state.isSoloMode) return
+        if (room.meta.hostUid != currentUserId) {
+            _uiState.update { it.copy(toastMessage = com.example.games.RoomSeatPlanner.ERR_HOST_ONLY) }
+            return
+        }
+        viewModelScope.launch {
+            repository.swapPlayersPositionAndColor(room.meta.roomCode, currentUserId, uidA, uidB, swapColors)
+                .onFailure { err ->
+                    _uiState.update { it.copy(toastMessage = err.localizedMessage ?: "Couldn't swap players") }
+                }
+        }
+    }
+
+    fun toggleFirstTurnMode() {
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (state.isSoloMode) return
+        if (room.meta.hostUid != currentUserId) return
+        val nextMode = room.meta.firstTurnModeEnum.toggled()
+        viewModelScope.launch {
+            repository.updateFirstTurnMode(room.meta.roomCode, currentUserId, nextMode)
+                .onFailure { err ->
+                    _uiState.update { it.copy(toastMessage = err.localizedMessage ?: "Couldn't update first turn mode") }
+                }
+        }
+    }
+
     fun rollDice(actorUsername: String) {
         val state = _uiState.value
         val room = state.room ?: return

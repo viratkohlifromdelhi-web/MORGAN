@@ -44,6 +44,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
+import kotlinx.coroutines.launch
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -118,6 +121,8 @@ fun GameTopBar(
     soundEnabled: Boolean,
     hapticsEnabled: Boolean,
     unreadChatCount: Int = 0,
+    isAnyoneTypingInChat: Boolean = false,
+    inChatCount: Int = 0,
     onBack: () -> Unit,
     onJoinVoice: () -> Unit,
     onOpenVoiceSheet: () -> Unit,
@@ -208,8 +213,24 @@ fun GameTopBar(
                 .padding(horizontal = 4.dp)
         )
 
-        // 3. Right: 40.dp circular Chat button + unread badge dot inside 48.dp touch target
+        // 3. Right: 40.dp circular Chat button + live presence ring / typing dot / unread badge inside 48.dp touch target
         if (onOpenChat != null) {
+            val chatRingColor = emeraldTint
+            val typingPulseAlpha = if (isAnyoneTypingInChat) {
+                val pulse = rememberInfiniteTransition(label = "top_bar_chat_typing_pulse")
+                val a by pulse.animateFloat(
+                    initialValue = 0.45f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "top_bar_chat_typing_alpha"
+                )
+                a
+            } else {
+                0f
+            }
             IconButton(
                 onClick = {
                     FeedbackManager.playUiTap()
@@ -221,19 +242,35 @@ fun GameTopBar(
                     modifier = Modifier.requiredSize(40.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .requiredSize(40.dp)
-                            .clip(CircleShape)
-                            .background(surfacePill),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        shape = CircleShape,
+                        color = surfacePill,
+                        border = if (inChatCount > 0 || isAnyoneTypingInChat) {
+                            BorderStroke(
+                                width = if (isAnyoneTypingInChat) 1.5.dp else 1.2.dp,
+                                color = if (isAnyoneTypingInChat) {
+                                    chatRingColor.copy(alpha = (0.45f + 0.55f * typingPulseAlpha).coerceIn(0f, 1f))
+                                } else {
+                                    chatRingColor.copy(alpha = 0.52f)
+                                }
+                            )
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.requiredSize(40.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChatBubble,
-                            contentDescription = "Open Room Chat",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChatBubble,
+                                contentDescription = when {
+                                    isAnyoneTypingInChat -> "Open Room Chat, someone is typing"
+                                    inChatCount > 0 -> "Open Room Chat, $inChatCount in chat"
+                                    else -> "Open Room Chat"
+                                },
+                                tint = if (isAnyoneTypingInChat) chatRingColor else colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                     if (unreadChatCount > 0) {
                         Box(
@@ -243,6 +280,30 @@ fun GameTopBar(
                                 .size(9.dp)
                                 .clip(CircleShape)
                                 .background(unreadBadgeTint)
+                        )
+                    }
+                    if (isAnyoneTypingInChat) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(bottom = 1.dp, end = 1.dp)
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(colors.surface)
+                                .padding(1.5.dp)
+                                .clip(CircleShape)
+                                .background(chatRingColor.copy(alpha = typingPulseAlpha))
+                                .testTag("game_top_bar_chat_typing_dot")
+                        )
+                    } else if (inChatCount > 0 && unreadChatCount <= 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 2.dp, end = 2.dp)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(chatRingColor)
+                                .testTag("game_top_bar_chat_in_chat_dot")
                         )
                     }
                 }
@@ -395,6 +456,87 @@ fun GameTopBar(
                     }
 
                     if (isInVoice) {
+                        val camScope = androidx.compose.runtime.rememberCoroutineScope()
+                        val camCtx = androidx.compose.ui.platform.LocalContext.current
+                        val camLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                            androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+                        ) { granted ->
+                            if (granted) {
+                                camScope.launch {
+                                    VoiceCallManager.setLocalCameraEnabled(
+                                        enabled = true,
+                                        profile = com.example.data.VideoEncoderProfile.GAME_BUBBLE
+                                    )
+                                }
+                            }
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (voiceState.isLocalVideoEnabled) "Turn Camera Off" else "Turn Camera On",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp,
+                                    color = if (voiceState.isLocalVideoEnabled) emeraldTint else colors.textPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (voiceState.isLocalVideoEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                                    contentDescription = null,
+                                    tint = if (voiceState.isLocalVideoEnabled) emeraldTint else colors.textPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                FeedbackManager.playUiTap()
+                                if (voiceState.isLocalVideoEnabled) {
+                                    camScope.launch { VoiceCallManager.setLocalCameraEnabled(false) }
+                                } else {
+                                    val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                                        camCtx,
+                                        android.Manifest.permission.CAMERA
+                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        camScope.launch {
+                                            VoiceCallManager.setLocalCameraEnabled(
+                                                enabled = true,
+                                                profile = com.example.data.VideoEncoderProfile.GAME_BUBBLE
+                                            )
+                                        }
+                                    } else {
+                                        camLauncher.launch(android.Manifest.permission.CAMERA)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("game_overflow_camera_toggle")
+                        )
+                        if (voiceState.remoteVideoEnabledUids.isNotEmpty() || voiceState.hideAllRemoteVideo) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (voiceState.hideAllRemoteVideo) "Show All Video" else "Hide All Video (Save Data)",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.5.sp,
+                                        color = colors.textPrimary
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VideocamOff,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                },
+                                onClick = {
+                                    overflowExpanded = false
+                                    FeedbackManager.playUiTap()
+                                    VoiceCallManager.setHideAllRemoteVideo(!voiceState.hideAllRemoteVideo)
+                                },
+                                modifier = Modifier.testTag("game_overflow_hide_video")
+                            )
+                        }
                         DropdownMenuItem(
                             text = {
                                 Text(

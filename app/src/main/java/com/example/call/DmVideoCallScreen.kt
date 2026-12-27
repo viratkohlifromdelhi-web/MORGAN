@@ -1,0 +1,570 @@
+package com.example.call
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.view.TextureView
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.data.CallForegroundService
+import com.example.data.VoiceCallManager
+import com.example.data.VoiceConnectionState
+import com.example.video.VideoNoteConstants
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/**
+ * Full-screen & minimizable 1-on-1 DM Video/Voice Call experience.
+ *
+ * - Full-screen Agora `TextureView` remote stream with avatar fallback when camera is off/paused.
+ * - Draggable `104×144.dp` self preview (`TextureView`, tap to flip camera).
+ * - Minimize (`▾`) collapses smoothly into a draggable `88×124.dp` in-app mini card.
+ * - Pause releases BOTH camera AND microphone hardware (`setCallPaused(true)`) and stops FGS
+ *   camera flag so Android 12+ privacy indicators turn OFF immediately.
+ */
+@Composable
+fun DmVideoCallScreen(
+    session: DmCallSession,
+    myUid: String,
+    isMinimized: Boolean,
+    onSetMinimized: (Boolean) -> Unit,
+    onEndCall: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+
+    val peerUid = session.peerUid(myUid)
+    val peerAgoraUid = remember(peerUid) { VoiceCallManager.toAgoraUid(peerUid) }
+    val peerName = if (session.isLockedChat) "Locked chat" else session.peerName(myUid)
+    val peerPhoto = if (session.isLockedChat) "" else session.peerPhotoUrl(myUid)
+    val hasRemoteVideo = peerAgoraUid in voiceState.remoteVideoEnabledUids && !voiceState.isCallPaused
+
+    // Keep FGS type strictly synchronized with whether local camera is actually publishing
+    LaunchedEffect(voiceState.isLocalVideoEnabled, voiceState.isCallPaused, peerName) {
+        if (!voiceState.isCallPaused && voiceState.isInVoice) {
+            CallForegroundService.startOrUpdate(
+                context = context,
+                peerName = peerName,
+                isVideo = voiceState.isLocalVideoEnabled
+            )
+        }
+    }
+
+    var elapsedMs by remember(session.callId) { mutableLongStateOf(0L) }
+    LaunchedEffect(session.status, session.answeredAtMs) {
+        while (session.status == DmCallStatus.ACCEPTED) {
+            val base = if (session.answeredAtMs > 0L) session.answeredAtMs else System.currentTimeMillis()
+            elapsedMs = (System.currentTimeMillis() - base).coerceAtLeast(0L)
+            delay(500L)
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            scope.launch {
+                VoiceCallManager.setLocalCameraEnabled(
+                    enabled = true,
+                    profile = com.example.data.VideoEncoderProfile.DM_CALL
+                )
+            }
+        }
+    }
+
+    if (isMinimized) {
+        MinimizedDmCallBubble(
+            peerName = peerName,
+            peerPhoto = peerPhoto,
+            peerAgoraUid = peerAgoraUid,
+            hasRemoteVideo = hasRemoteVideo,
+            elapsedMs = elapsedMs,
+            onExpand = { onSetMinimized(false) },
+            onEnd = onEndCall,
+            modifier = modifier
+        )
+        return
+    }
+
+    BackHandler { onSetMinimized(true) }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0D12))
+            .testTag("dm_video_call_screen")
+    ) {
+        val maxW = constraints.maxWidth.toFloat()
+        val maxH = constraints.maxHeight.toFloat()
+
+        // Remote full-screen video OR glowing avatar fallback
+        if (hasRemoteVideo) {
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        isOpaque = false
+                        VoiceCallManager.bindRemoteVideoView(peerAgoraUid, this)
+                    }
+                },
+                update = { tv -> VoiceCallManager.bindRemoteVideoView(peerAgoraUid, tv) },
+                modifier = Modifier.fillMaxSize()
+            )
+            DisposableEffect(peerAgoraUid) {
+                onDispose { VoiceCallManager.bindRemoteVideoView(peerAgoraUid, null) }
+            }
+        } else {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                val isSpeaking = peerAgoraUid in voiceState.speakingAgoraUids
+                Box(
+                    modifier = Modifier
+                        .size(124.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1A222D))
+                        .border(
+                            width = if (isSpeaking) 4.dp else 2.dp,
+                            color = if (isSpeaking) Color(0xFF22C55E) else Color.White.copy(alpha = 0.25f),
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (peerPhoto.isNotBlank()) {
+                        AsyncImage(
+                            model = peerPhoto,
+                            contentDescription = peerName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            text = peerName.take(1).uppercase(),
+                            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = peerName,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = when {
+                        voiceState.isCallPaused -> "Call paused • mic & camera off"
+                        session.status == DmCallStatus.RINGING -> "Ringing…"
+                        voiceState.connectionState == VoiceConnectionState.JOINING -> "Connecting…"
+                        voiceState.connectionState == VoiceConnectionState.RECONNECTING -> "Reconnecting…"
+                        else -> VideoNoteConstants.formatTimer(elapsedMs)
+                    },
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+            }
+        }
+
+        // Top bar: minimize, peer name + timer, network quality mini bars
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(
+                onClick = { onSetMinimized(true) },
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("dm_call_minimize")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowDown,
+                    contentDescription = "Minimize call",
+                    tint = Color.White
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = peerName,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White
+                )
+                Text(
+                    text = if (session.status == DmCallStatus.ACCEPTED) {
+                        if (voiceState.isCallPaused) "PAUSED" else VideoNoteConstants.formatTimer(elapsedMs)
+                    } else "Ringing…",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = if (voiceState.isCallPaused) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.8f)
+                )
+            }
+            NetworkQualityBars(quality = voiceState.networkQualityLevel)
+        }
+
+        // Draggable 104×144.dp self-preview card
+        if (voiceState.isLocalVideoEnabled && !voiceState.isCallPaused) {
+            var selfX by remember { mutableFloatStateOf(0f) }
+            var selfY by remember { mutableFloatStateOf(0f) }
+            val selfW = with(density) { 104.dp.toPx() }
+            val selfH = with(density) { 144.dp.toPx() }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 74.dp, end = 14.dp)
+                    .offset { IntOffset(selfX.roundToInt(), selfY.roundToInt()) }
+                    .size(width = 104.dp, height = 144.dp)
+                    .shadow(10.dp, RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF151A22))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                    .pointerInput(maxW, maxH) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            selfX = (selfX + dragAmount.x).coerceIn(-(maxW - selfW - 28f).coerceAtLeast(0f), 0f)
+                            selfY = (selfY + dragAmount.y).coerceIn(0f, (maxH - selfH - 220f).coerceAtLeast(0f))
+                        }
+                    }
+                    .clickable { VoiceCallManager.switchCamera() }
+                    .testTag("dm_call_self_preview")
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            isOpaque = false
+                            VoiceCallManager.bindLocalVideoView(this)
+                        }
+                    },
+                    update = { tv -> VoiceCallManager.bindLocalVideoView(tv) },
+                    modifier = Modifier.fillMaxSize()
+                )
+                DisposableEffect(Unit) {
+                    onDispose { VoiceCallManager.bindLocalVideoView(null) }
+                }
+            }
+        }
+
+        // Bottom glass dock: Mute, Cam On/Off, Flip, Speaker, Pause, End
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 18.dp),
+            shape = RoundedCornerShape(30.dp),
+            color = Color(0xFF141922).copy(alpha = 0.90f),
+            shadowElevation = 12.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                DockToggle(
+                    icon = if (voiceState.isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                    active = voiceState.isMuted,
+                    description = if (voiceState.isMuted) "Unmute microphone" else "Mute microphone",
+                    testTag = "dm_call_mute",
+                    onClick = { VoiceCallManager.toggleMute() }
+                )
+                DockToggle(
+                    icon = if (voiceState.isLocalVideoEnabled) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
+                    active = !voiceState.isLocalVideoEnabled,
+                    description = if (voiceState.isLocalVideoEnabled) "Turn camera off" else "Turn camera on",
+                    testTag = "dm_call_camera",
+                    onClick = {
+                        if (voiceState.isLocalVideoEnabled) {
+                            scope.launch { VoiceCallManager.setLocalCameraEnabled(false) }
+                        } else {
+                            val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                                PackageManager.PERMISSION_GRANTED
+                            if (hasCam) {
+                                scope.launch {
+                                    VoiceCallManager.setLocalCameraEnabled(
+                                        enabled = true,
+                                        profile = com.example.data.VideoEncoderProfile.DM_CALL
+                                    )
+                                }
+                            } else {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        }
+                    }
+                )
+                DockToggle(
+                    icon = Icons.Filled.Cameraswitch,
+                    active = false,
+                    description = "Flip camera",
+                    testTag = "dm_call_flip",
+                    onClick = { VoiceCallManager.switchCamera() }
+                )
+                DockToggle(
+                    icon = Icons.AutoMirrored.Filled.VolumeUp,
+                    active = voiceState.isSpeakerOn,
+                    activeColor = Color(0xFF0EA5E9),
+                    description = "Toggle speaker",
+                    testTag = "dm_call_speaker",
+                    onClick = { VoiceCallManager.toggleSpeaker() }
+                )
+                DockToggle(
+                    icon = if (voiceState.isCallPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                    active = voiceState.isCallPaused,
+                    activeColor = Color(0xFFF59E0B),
+                    description = if (voiceState.isCallPaused) "Resume call" else "Pause call",
+                    testTag = "dm_call_pause",
+                    onClick = {
+                        scope.launch { VoiceCallManager.setCallPaused(!voiceState.isCallPaused) }
+                    }
+                )
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFEF4444))
+                        .clickable(onClick = onEndCall)
+                        .testTag("dm_call_end"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CallEnd,
+                        contentDescription = "End call",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MinimizedDmCallBubble(
+    peerName: String,
+    peerPhoto: String,
+    peerAgoraUid: Int,
+    hasRemoteVideo: Boolean,
+    elapsedMs: Long,
+    onExpand: () -> Unit,
+    onEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 68.dp, end = 12.dp)
+                .offset { IntOffset(dragX.roundToInt(), dragY.roundToInt()) }
+                .size(width = 88.dp, height = 124.dp)
+                .shadow(10.dp, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF141922))
+                .border(1.5.dp, Color(0xFF10B981), RoundedCornerShape(16.dp))
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        dragX += dragAmount.x
+                        dragY += dragAmount.y
+                    }
+                }
+                .clickable(onClick = onExpand)
+                .testTag("dm_call_minimized_bubble")
+        ) {
+            if (hasRemoteVideo) {
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            isOpaque = false
+                            VoiceCallManager.bindRemoteVideoView(peerAgoraUid, this)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (peerPhoto.isNotBlank()) {
+                AsyncImage(
+                    model = peerPhoto,
+                    contentDescription = peerName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = VideoNoteConstants.formatTimer(elapsedMs),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum",
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = Color.White
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .minimumInteractiveComponentSize()
+                    .padding(4.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFEF4444))
+                    .clickable(onClick = onEnd),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CallEnd,
+                    contentDescription = "End call",
+                    tint = Color.White,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockToggle(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    active: Boolean,
+    description: String,
+    testTag: String,
+    activeColor: Color = Color.White,
+    onClick: () -> Unit
+) {
+    val bg = when {
+        active && activeColor == Color.White -> Color.White
+        active -> activeColor
+        else -> Color.White.copy(alpha = 0.14f)
+    }
+    val fg = if (active && activeColor == Color.White) Color(0xFF101318) else Color.White
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = fg,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@Composable
+private fun NetworkQualityBars(quality: Int) {
+    // Agora quality: 1-2 excellent/good, 3-4 fair/poor, 5-6 bad/down
+    val activeBars = when (quality) {
+        1, 2 -> 3
+        3 -> 2
+        4, 5 -> 1
+        6 -> 0
+        else -> 3
+    }
+    val barColor = when (activeBars) {
+        3 -> Color(0xFF22C55E)
+        2 -> Color(0xFFFBBF24)
+        else -> Color(0xFFEF4444)
+    }
+    Row(
+        modifier = Modifier.padding(end = 8.dp),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        listOf(7.dp, 11.dp, 15.dp).forEachIndexed { index, height ->
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(height)
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(if (index < activeBars) barColor else Color.White.copy(alpha = 0.25f))
+            )
+        }
+    }
+}

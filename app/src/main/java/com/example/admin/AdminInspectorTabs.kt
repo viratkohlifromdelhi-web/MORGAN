@@ -395,7 +395,7 @@ internal fun AdminUsersDataTab(
                                         Text(
                                             text = "Email: ${user.contactEmail.ifBlank { "—" }} • Phone: ${user.phoneNumber.ifBlank { "—" }}\n" +
                                                 "DOB: ${user.dateOfBirth.ifBlank { "—" }} • Gender: ${user.gender.ifBlank { "—" }} • City: ${user.city.ifBlank { "—" }}\n" +
-                                                (if (user.latitude != null && user.longitude != null) {
+                                                (if (com.example.data.LocationHelper.isValidCoordinate(user.latitude, user.longitude)) {
                                                     "GPS: ${String.format(Locale.US, "%.5f, %.5f", user.latitude, user.longitude)}\n"
                                                 } else "") +
                                                 "Bio: ${user.bio.ifBlank { "—" }}",
@@ -739,8 +739,12 @@ internal fun AdminUserInspectionSheet(
                 val gender = profile.gender.ifBlank { priv?.gender.orEmpty() }
                 val city = profile.city.ifBlank { priv?.city.orEmpty() }
 
-                val lat = priv?.latitude ?: profile.latitude
-                val lng = priv?.longitude ?: profile.longitude
+                val lat = (priv?.latitude ?: profile.latitude)?.takeIf {
+                    com.example.data.LocationHelper.isValidCoordinate(it, priv?.longitude ?: profile.longitude)
+                }
+                val lng = (priv?.longitude ?: profile.longitude)?.takeIf {
+                    com.example.data.LocationHelper.isValidCoordinate(priv?.latitude ?: profile.latitude, it)
+                }
                 val locUpdatedMs = priv?.locationUpdatedAt ?: profile.locationUpdatedAt
                 val locationsHistory = bundle?.locations.orEmpty()
 
@@ -828,7 +832,9 @@ internal fun AdminUserInspectionSheet(
 
                         if (locationsHistory.isNotEmpty()) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            locationsHistory.take(12).forEach { loc ->
+                            locationsHistory.filter {
+                                com.example.data.LocationHelper.isValidCoordinate(it.latitude, it.longitude)
+                            }.take(12).forEach { loc ->
                                 val whenStr = (loc.recordedAt?.toDate() ?: loc.recordedAtMs.takeIf { it > 0L }?.let { Date(it) })
                                     ?.let { exactFmt.format(it) } ?: "—"
                                 val coords = String.format(Locale.US, "%.4f, %.4f", loc.latitude, loc.longitude)

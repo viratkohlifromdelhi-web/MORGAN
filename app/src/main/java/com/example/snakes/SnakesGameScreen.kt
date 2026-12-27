@@ -161,8 +161,12 @@ import com.example.data.VoiceCallManager
 import com.example.data.feedback.FeedbackEvent
 import com.example.data.feedback.FeedbackEventKind
 import com.example.data.feedback.FeedbackOrigin
+import com.example.games.GameChatPresenceManager
+import com.example.games.GameChatPresenceSnapshot
 import com.example.games.GameHaptics
 import com.example.games.GameSoundEngine
+import com.example.games.ModernRoomChatMessage
+import com.example.games.ModernRoomChatSheet
 import com.example.games.tokenFResultReveal
 import com.example.ludo.LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS
 import com.example.ludo.LudoSoundboardSting
@@ -501,6 +505,49 @@ fun SnakesGameScreen(
             snakesVoiceChannelId?.let { VoiceCallManager.leaveIfInChannel(it) }
         }
     }
+
+    val presenceScope = rememberCoroutineScope()
+    val snakesSelfColorHex = remember(myPlayer?.seatEnum) {
+        when (myPlayer?.seatEnum) {
+            SnakesSeat.RUBY -> "#E06D44"
+            SnakesSeat.SAPPHIRE -> "#2E9BF0"
+            SnakesSeat.AMBER -> "#EAB308"
+            SnakesSeat.EMERALD -> "#22C55E"
+            SnakesSeat.AMETHYST -> "#9333EA"
+            SnakesSeat.TANGERINE -> "#F97316"
+            else -> "#34D399"
+        }
+    }
+    val chatPresenceManager = remember(meta.roomCode, currentUserId, uiState.isSoloMode, isLocalPassAndPlay) {
+        if (!uiState.isSoloMode && !isLocalPassAndPlay && meta.roomCode.isNotBlank() && currentUserId.isNotBlank()) {
+            GameChatPresenceManager(
+                roomRoot = SnakesRepository.NODE_SNAKES_ROOMS,
+                roomKey = meta.roomCode.trim().uppercase(),
+                selfUid = currentUserId,
+                selfDisplayName = myPlayer?.bestName ?: "Player",
+                selfColorHex = snakesSelfColorHex,
+                selfPhotoUrl = myPlayer?.photoUrl.orEmpty(),
+                scope = presenceScope
+            )
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(chatPresenceManager, myPlayer?.bestName, snakesSelfColorHex, myPlayer?.photoUrl) {
+        chatPresenceManager?.updateSelfProfile(
+            displayName = myPlayer?.bestName ?: "Player",
+            colorHex = snakesSelfColorHex,
+            photoUrl = myPlayer?.photoUrl.orEmpty()
+        )
+    }
+    DisposableEffect(chatPresenceManager) {
+        chatPresenceManager?.start()
+        onDispose { chatPresenceManager?.leave() }
+    }
+    val chatPresenceFlow = remember(chatPresenceManager) {
+        chatPresenceManager?.snapshot ?: kotlinx.coroutines.flow.flowOf(GameChatPresenceSnapshot())
+    }
+    val chatPresence by chatPresenceFlow.collectAsStateWithLifecycle(initialValue = GameChatPresenceSnapshot())
 
     val hostKeyboardController = LocalSoftwareKeyboardController.current
     val hostFocusManager = LocalFocusManager.current
@@ -1321,6 +1368,8 @@ fun SnakesGameScreen(
                 soundEnabled = soundEnabled,
                 hapticsEnabled = hapticsEnabled,
                 unreadChatCount = uiState.unreadChatCount,
+                isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                inChatCount = chatPresence.inChatCount,
                 onBack = {
                     if (isFinished) handleLeaveConfirmed() else showLeaveDialog = true
                 },
@@ -1351,6 +1400,21 @@ fun SnakesGameScreen(
                     if (isFinished) handleLeaveConfirmed() else showLeaveDialog = true
                 },
                 applyCutoutPadding = false
+            )
+
+            // Floating opt-in Agora video bubbles overlay (renders nothing when nobody has camera ON)
+            com.example.video.GameVideoBubblesOverlay(
+                gameKey = "snakes",
+                participants = remember(voicePlayers) {
+                    voicePlayers.map { vp ->
+                        com.example.video.GameVideoParticipantMeta(
+                            uid = vp.uid,
+                            displayName = vp.name,
+                            ringColor = vp.accentColor
+                        )
+                    }
+                },
+                onToggleRemoteMute = { targetUid -> VoiceCallManager.toggleLocalMute(targetUid) }
             )
 
             // Single-sheet modal hygiene: only one sheet active at a time
@@ -1433,6 +1497,8 @@ fun SnakesGameScreen(
                                     speechPopup = activeSpeechByUid[opp.uid],
                                     startBadgeShakePx = if (lockedShakeUid == opp.uid) lockedShakeAnim.value else 0f,
                                     podHeight = podHeight,
+                                    isTypingInChat = chatPresence.isMemberTyping(opp.uid),
+                                    isInChat = chatPresence.isMemberInChat(opp.uid),
                                     onTapPlayer = if (canTapOpp) {
                                         {
                                             FeedbackManager.playUiTap()
@@ -1941,6 +2007,8 @@ fun SnakesGameScreen(
                         isInVoice = isInVoice,
                         speechPopup = activeSpeechByUid[me.uid],
                         startBadgeShakePx = if (lockedShakeUid == me.uid) lockedShakeAnim.value else 0f,
+                        isTypingInChat = chatPresence.isMemberTyping(me.uid),
+                        isInChat = chatPresence.isMemberInChat(me.uid),
                         onTapSpeechPill = { popup ->
                             FeedbackManager.playUiTap()
                             dismissAllLocalSheets()
@@ -2025,30 +2093,63 @@ fun SnakesGameScreen(
             )
         }
 
-        // Isolated Table Chat Drawer Overlay (scrim prevents board resize on keyboard open!)
+        // Modern Compact Floating Room Chat Sheet with live Typing & In Chat presence
         if (uiState.isChatOpen) {
-            SnakesChatDrawerOverlay(
-                messages = room.chatMessages,
+            val modernMessages = remember(room.chatMessages, room.players) {
+                room.chatMessages.map { m ->
+                    val sender = room.players[m.senderUid]
+                    val accentHex = when (sender?.seatEnum) {
+                        SnakesSeat.RUBY -> "#E06D44"
+                        SnakesSeat.SAPPHIRE -> "#2E9BF0"
+                        SnakesSeat.AMBER -> "#EAB308"
+                        SnakesSeat.EMERALD -> "#22C55E"
+                        SnakesSeat.AMETHYST -> "#9333EA"
+                        SnakesSeat.TANGERINE -> "#F97316"
+                        else -> "#34D399"
+                    }
+                    ModernRoomChatMessage(
+                        id = m.id,
+                        senderUid = m.senderUid,
+                        senderName = m.senderName.ifBlank { sender?.bestName ?: "Player" },
+                        text = if (m.isSticker) "" else m.text,
+                        stickerId = if (m.isSticker) m.text.removePrefix("sticker://") else "",
+                        timestampMs = m.timestamp,
+                        isSystem = false,
+                        accentColorHex = accentHex,
+                        photoUrl = sender?.photoUrl.orEmpty()
+                    )
+                }
+            }
+            ModernRoomChatSheet(
+                messages = modernMessages,
                 currentUserId = currentUserId,
-                replyQuote = replyQuoteTarget,
-                onClearReplyQuote = { replyQuoteTarget = null },
-                onSendText = { txt ->
+                quickTaunts = listOf("Snake bite! 🐍", "Ladder luck! 🪜", "Roll a 6!", "So close!", "GG!"),
+                presenceSnapshot = chatPresence,
+                playerCount = room.players.size,
+                onDraftChanged = { chatPresenceManager?.onDraftChanged(it) },
+                onClearTyping = { chatPresenceManager?.clearTyping() },
+                onSetInChat = { chatPresenceManager?.setInChat(it) },
+                replyTargetSnippet = replyQuoteTarget,
+                onCancelReply = { replyQuoteTarget = null },
+                onMessageTapForReply = { tapped ->
+                    if (tapped.text.isNotBlank()) {
+                        replyQuoteTarget = "${tapped.senderName}: ${tapped.text.take(40)}"
+                    }
+                },
+                onSendMessage = { txt ->
                     val payload = if (!replyQuoteTarget.isNullOrBlank()) {
-                        "↩️ ${replyQuoteTarget}\n$txt"
+                        "↩️ $replyQuoteTarget\n$txt"
                     } else {
                         txt
                     }
                     replyQuoteTarget = null
                     onSendChatMessage(payload, false)
                 },
-                onSendSticker = { stickerPayload ->
-                    replyQuoteTarget = null
-                    onSendChatMessage(stickerPayload, true)
-                },
-                onClose = {
+                onDismiss = {
                     replyQuoteTarget = null
                     onToggleChatDrawer(false)
-                }
+                },
+                sheetTestTag = "snakes_chat_sheet"
             )
         }
 
@@ -2400,6 +2501,8 @@ private fun SnakesPlayerHudPod(
     startBadgeShakePx: Float,
     onTapSpeechPill: (ActiveSpeechPopup) -> Unit,
     podHeight: androidx.compose.ui.unit.Dp = 50.dp,
+    isTypingInChat: Boolean = false,
+    isInChat: Boolean = false,
     onTapPlayer: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -2495,6 +2598,42 @@ private fun SnakesPlayerHudPod(
                             overflow = TextOverflow.Ellipsis
                         )
                         when {
+                            isTypingInChat -> {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFF34D399).copy(alpha = 0.16f),
+                                    border = BorderStroke(0.7.dp, Color(0xFF34D399).copy(alpha = 0.55f))
+                                ) {
+                                    Text(
+                                        text = "Typing...",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 8.5.sp
+                                        ),
+                                        color = Color(0xFF34D399),
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            isInChat -> {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFF34D399).copy(alpha = 0.12f),
+                                    border = BorderStroke(0.7.dp, Color(0xFF34D399).copy(alpha = 0.4f))
+                                ) {
+                                    Text(
+                                        text = "In chat",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 8.5.sp
+                                        ),
+                                        color = Color(0xFF34D399),
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
                             player.isLeft -> {
                                 Surface(
                                     shape = CircleShape,

@@ -231,6 +231,36 @@ class ChessViewModel(
         }
     }
 
+    fun swapSides() {
+        val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) return
+        if (room.meta.hostUid != currentUserId) {
+            _uiState.update { it.copy(errorMessage = com.example.games.RoomSeatPlanner.ERR_HOST_ONLY) }
+            return
+        }
+        viewModelScope.launch {
+            repository.swapChessSides(room.meta.roomCode, currentUserId)
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Couldn't swap sides") }
+                }
+        }
+    }
+
+    fun startMatch() {
+        val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) return
+        if (room.meta.hostUid != currentUserId) {
+            _uiState.update { it.copy(errorMessage = "Only the room host can start the match.") }
+            return
+        }
+        viewModelScope.launch {
+            repository.startMatch(room.meta.roomCode, currentUserId)
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Couldn't start match") }
+                }
+        }
+    }
+
     private fun observeRoom(roomCode: String) {
         roomObserverJob?.cancel()
         _uiState.update {

@@ -68,7 +68,7 @@ class LudoEngineTest {
     }
 
     @Test
-    fun threeConsecutiveSixesForfeitsTurnImmediately() {
+    fun tripleSixForfeitRemovedAndThirdRollInOneToFiveContinuesTurn() {
         val activeSeats = listOf(0, 2)
         val initial = LudoGameState(
             seq = 5,
@@ -77,13 +77,14 @@ class LudoEngineTest {
             consecutiveSixes = 2,
             tokens = mapOf(0 to listOf(0, -1, -1, -1), 2 to listOf(-1, -1, -1, -1))
         )
-        val outcome = LudoEngine.applyRoll(initial, seat = 0, dice = 6, activeSeats = activeSeats, nowMs = 1000L)
+        val outcome = LudoEngine.applyRoll(initial, seat = 0, dice = 4, activeSeats = activeSeats, nowMs = 1000L)
         assertNotNull(outcome)
-        assertTrue(outcome!!.wasTripleSix)
-        assertEquals(2, outcome.nextState.turnSeat)
-        assertEquals(LudoGamePhase.ROLL, outcome.nextState.phase)
+        assertFalse(outcome!!.wasTripleSix)
+        assertEquals(0, outcome.nextState.turnSeat)
+        assertEquals(LudoGamePhase.MOVE, outcome.nextState.phase)
         assertEquals(0, outcome.nextState.consecutiveSixes)
-        assertEquals(LudoActionType.TRIPLE_SIX, outcome.nextState.lastAction.type)
+        assertEquals(LudoActionType.ROLL, outcome.nextState.lastAction.type)
+        assertEquals(listOf(0), outcome.validTokenIndices)
     }
 
     @Test
@@ -466,5 +467,11 @@ class LudoEngineTest {
             assertTrue(fastSeq.zipWithNext().all { (a, b) -> a != b })
             assertNotEquals(target, fastSeq.last())
         }
+    }
+
+    @Test
+    fun turnTimeoutConstantsMatch25SecondDeadMansSwitch() {
+        assertEquals(25_000L, LudoEngine.TURN_DURATION_MS)
+        assertEquals(25, LudoEngine.TURN_DURATION_SECONDS)
     }
 }

@@ -102,12 +102,19 @@ fun GroupsScreen(
     selectedChatId: String?,
     homeFilteredListsFlow: StateFlow<HomeFilteredLists>,
     typingByChatId: Map<String, List<TypingMemberInfo>> = emptyMap(),
+    typingByChatIdFlow: StateFlow<Map<String, List<TypingMemberInfo>>>? = null,
+    isInteractionEnabled: Boolean = true,
     onSelectChat: (String) -> Unit,
     onLongPressChat: (ChatRoom) -> Unit,
     onOpenCreateGroup: () -> Unit,
     selectedTabIndex: Int = 2,
     modifier: Modifier = Modifier
 ) {
+    val resolvedTypingByChatId = if (typingByChatIdFlow != null) {
+        typingByChatIdFlow.collectAsStateWithLifecycle().value
+    } else {
+        typingByChatId
+    }
     val colors = MorganTheme.colors
     val haptics = LocalHapticFeedback.current
     val listState = rememberLazyListState()
@@ -154,9 +161,6 @@ fun GroupsScreen(
         if (topChanged && hadPreviousTop) {
             if (selectedChatId != null) {
                 hasPendingGroupBumpWhileInChat = true
-                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                    listState.scrollToItem(0)
-                }
             } else if (listState.firstVisibleItemIndex <= 2) {
                 if (reduced) listState.scrollToItem(0) else listState.animateScrollToItem(0)
             }
@@ -474,7 +478,8 @@ fun GroupsScreen(
                                 GroupFloatingTonalTile(
                                     row = row,
                                     isSelected = selectedChatId == chat.id,
-                                    typingMembers = typingByChatId[chat.id].orEmpty(),
+                                    enabled = isInteractionEnabled,
+                                    typingMembers = resolvedTypingByChatId[chat.id].orEmpty(),
                                     onClick = {
                                         FeedbackManager.playUiTap()
                                         onSelectChat(chat.id)
@@ -508,6 +513,7 @@ fun GroupsScreen(
 private fun GroupFloatingTonalTile(
     row: UiChatRow,
     isSelected: Boolean,
+    enabled: Boolean = true,
     typingMembers: List<TypingMemberInfo>,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -553,6 +559,7 @@ private fun GroupFloatingTonalTile(
             .clip(GroupTileShape)
             .morganBounceCombinedClick(
                 pressedScale = 0.985f,
+                enabled = enabled,
                 onClick = onClick,
                 onLongClick = onLongClick
             )

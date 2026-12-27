@@ -594,7 +594,7 @@ class LocalLudoController(
         val prevPity = state.game.pity[pityKey] ?: 0
         val prevRecent = state.game.recentRolls[pityKey].orEmpty()
         val baseRng = nextRngState ?: state.game.rngState.copy(
-            recentRolls = state.game.rngState.recentRolls + (pityKey to (state.game.rngState.recentRolls[pityKey].orEmpty() + dice).takeLast(4)),
+            recentRolls = state.game.rngState.recentRolls + (pityKey to (state.game.rngState.recentRolls[pityKey].orEmpty() + dice).takeLast(LudoDiceRng.RECENT_HISTORY_LIMIT)),
             rollsSinceSix = state.game.rngState.rollsSinceSix + (pityKey to if (dice == 6) 0 else ((state.game.rngState.rollsSinceSix[pityKey] ?: prevPity) + 1))
         )
         val (updatedRng, updatedStats) = LudoUniversalFairnessGuard.updateAfterRoll(

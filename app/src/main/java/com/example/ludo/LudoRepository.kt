@@ -3,9 +3,14 @@ package com.example.ludo
 import com.example.data.NonRetryableRoomConflict
 import com.example.data.RoomTxOutcome
 import com.example.data.applyPathUpdates
+import com.example.data.childPath
 import com.example.data.commitIfCurrent
 import com.example.data.commitRoomTransactionWithRetry
 import com.example.data.commitSeat
+import com.example.games.FirstTurnMode
+import com.example.games.RoomSeatChangeEvent
+import com.example.games.RoomSeatPlanner
+import com.example.games.SeatPlanResult
 
 import android.util.Log
 import com.example.data.DiagnosticErrorFormatter
@@ -16,6 +21,7 @@ import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.MutableData
 import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
 import com.google.firebase.firestore.FieldValue
@@ -267,7 +273,7 @@ class LudoRepository(
                     seq = 0L,
                     actionSeq = 0L,
                     matchId = initialMatchId,
-                    turnSeat = seats.first(),
+                    turnSeat = LudoDiceRng.pickRandomStartingSeat(seats),
                     currentTurnUid = hostUid,
                     phase = LudoGamePhase.ROLL,
                     diceValue = 0,
@@ -295,6 +301,8 @@ class LudoRepository(
                         "boardTheme" to boardTheme.wire,
                         "allowCustomDiceForAll" to allowCustomDiceForAll,
                         "turnOrder" to listOf(hostUid),
+                        "hasCustomSeatOrder" to false,
+                        "firstTurnMode" to FirstTurnMode.RANDOM.wire,
                         "createdAt" to ServerValue.TIMESTAMP,
                         "lastActivityAt" to nowCreatedMs
                     ),
@@ -473,7 +481,11 @@ class LudoRepository(
             val orderedPlayers = activePlayers.sortedBy { it.seat }
             val activeSeats = orderedPlayers.map { it.seat }.distinct()
             val turnOrder = orderedPlayers.map { it.uid }
-            val firstActiveSeat = activeSeats.firstOrNull() ?: 0
+            val firstActiveSeat = RoomSeatPlanner.resolveLudoStartingSeat(
+                activeSeats = activeSeats,
+                firstTurnMode = currentMeta.firstTurnModeEnum,
+                randomPicker = { LudoDiceRng.pickRandomStartingSeat(it) }
+            )
             val firstTurnUid = orderedPlayers.firstOrNull { it.seat == firstActiveSeat }?.uid.orEmpty()
             val initialTokens = LudoGameState.initialTokenMap(activeSeats, currentMeta.mode)
             val nowMs = System.currentTimeMillis()
@@ -593,7 +605,11 @@ class LudoRepository(
             }
             val activeSeats = orderedPlayers.map { it.seat }.distinct()
             val turnOrder = orderedPlayers.map { it.uid }
-            val firstSeat = activeSeats.first()
+            val firstSeat = RoomSeatPlanner.resolveLudoStartingSeat(
+                activeSeats = activeSeats,
+                firstTurnMode = resolved.meta.firstTurnModeEnum,
+                randomPicker = { LudoDiceRng.pickRandomStartingSeat(it) }
+            )
             val firstTurnUid = orderedPlayers.firstOrNull { it.seat == firstSeat }?.uid.orEmpty()
             val gameMode = resolved.meta.mode
             val prevGame = resolved.game
@@ -739,7 +755,7 @@ class LudoRepository(
             val updatedPity = game.pity + (pityKey to LudoMathEngine.nextPityCount(prevPity, effectiveDice))
             val updatedRecent = game.recentRolls + (pityKey to LudoMathEngine.nextRecentRolls(prevRecent, effectiveDice))
             val baseRngAfterRoll = directorResult?.nextRngState ?: game.rngState.copy(
-                recentRolls = game.rngState.recentRolls + (pityKey to (game.rngState.recentRolls[pityKey].orEmpty() + effectiveDice).takeLast(4)),
+                recentRolls = game.rngState.recentRolls + (pityKey to (game.rngState.recentRolls[pityKey].orEmpty() + effectiveDice).takeLast(LudoDiceRng.RECENT_HISTORY_LIMIT)),
                 rollsSinceSix = game.rngState.rollsSinceSix + (pityKey to if (effectiveDice == 6) 0 else ((game.rngState.rollsSinceSix[pityKey] ?: prevPity) + 1)),
                 totalMatchRolls = game.rngState.totalMatchRolls + 1,
                 playerRollCount = game.rngState.playerRollCount + (pityKey to ((game.rngState.playerRollCount[pityKey] ?: 0) + 1)),
@@ -814,9 +830,11 @@ class LudoRepository(
                     val liveActionSeq = (liveGame.child("actionSeq").value as? Number)?.toLong() ?: liveSeq
                     val livePhase = liveGame.child("phase").value as? String
                     val liveTurnSeat = (liveGame.child("turnSeat").value as? Number)?.toInt() ?: -1
+                    val liveConsecutiveSixes = (liveGame.child("consecutiveSixes").value as? Number)?.toInt() ?: 0
                     val matches = maxOf(liveSeq, liveActionSeq) == expectedSeq &&
                         livePhase == LudoGamePhase.ROLL.wire &&
-                        liveTurnSeat == seat
+                        liveTurnSeat == seat &&
+                        liveConsecutiveSixes == game.consecutiveSixes
                     if (!matches) {
                         return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Turn already rolled or advanced.", retryable = false)
                     }
@@ -1197,7 +1215,7 @@ class LudoRepository(
                 val updatedPity = workingState.pity + (pityKey to LudoMathEngine.nextPityCount(prevPity, rolledDice))
                 val updatedRecent = workingState.recentRolls + (pityKey to LudoMathEngine.nextRecentRolls(prevRecent, rolledDice))
                 val baseRngAfterRoll = directorResult?.nextRngState ?: workingState.rngState.copy(
-                    recentRolls = workingState.rngState.recentRolls + (pityKey to (workingState.rngState.recentRolls[pityKey].orEmpty() + rolledDice).takeLast(4)),
+                    recentRolls = workingState.rngState.recentRolls + (pityKey to (workingState.rngState.recentRolls[pityKey].orEmpty() + rolledDice).takeLast(LudoDiceRng.RECENT_HISTORY_LIMIT)),
                     rollsSinceSix = workingState.rngState.rollsSinceSix + (pityKey to if (rolledDice == 6) 0 else ((workingState.rngState.rollsSinceSix[pityKey] ?: prevPity) + 1)),
                     totalMatchRolls = workingState.rngState.totalMatchRolls + 1,
                     playerRollCount = workingState.rngState.playerRollCount + (pityKey to ((workingState.rngState.playerRollCount[pityKey] ?: 0) + 1)),
@@ -1538,6 +1556,211 @@ class LudoRepository(
         } catch (t: Throwable) {
             Result.failure(Exception(friendlyRtdbError(t)))
         }
+    }
+
+    /**
+     * Host-only atomic RTDB transaction to assign a player to a Ludo color/corner (`seat`).
+     * Occupied color/corner swaps atomically with the other player; free color moves directly.
+     */
+    suspend fun assignPlayerColor(
+        roomCode: String,
+        actorUid: String,
+        targetUid: String,
+        targetSeat: Int
+    ): Result<RoomSeatChangeEvent?> {
+        val code = roomCode.trim().uppercase()
+        return try {
+            var committedEvent: RoomSeatChangeEvent? = null
+            roomRef(code).commitRoomTransactionWithRetry { data ->
+                val metaData = data.child("meta")
+                val hostUid = (metaData.child("hostUid").value as? String).orEmpty()
+                val status = LudoRoomStatus.fromWire(metaData.child("status").value as? String)
+                val maxPlayers = ((metaData.child("maxPlayers").value as? Number)?.toInt() ?: 4).coerceIn(2, 6)
+                val prevSeq = (metaData.child("lastSeatChange").child("seq").value as? Number)?.toLong() ?: 0L
+                val playersMap = parsePlayersFromMutable(data.child("players"))
+                val plan = RoomSeatPlanner.planLudoColorAssign(
+                    hostUid = hostUid,
+                    status = status,
+                    maxPlayers = maxPlayers,
+                    players = playersMap,
+                    actorUid = actorUid,
+                    targetUid = targetUid,
+                    targetSeat = targetSeat,
+                    prevEventSeq = prevSeq,
+                    nowMs = System.currentTimeMillis()
+                )
+                when (plan) {
+                    is SeatPlanResult.Rejected -> RoomTxOutcome.Abort(plan.reason, retryable = false)
+                    is SeatPlanResult.NoChange -> {
+                        committedEvent = null
+                        RoomTxOutcome.Applied
+                    }
+                    is SeatPlanResult.Applied -> {
+                        val mutation = plan.value
+                        val nowMs = System.currentTimeMillis()
+                        val updates = LinkedHashMap<String, Any?>()
+                        mutation.updatedSeats.forEach { (uidKey, newSeat) ->
+                            val playerKey = findPlayerKey(data.child("players"), uidKey)
+                            updates["players/$playerKey/seat"] = newSeat
+                        }
+                        val effectiveSeats = playersMap.mapValues { (u, p) ->
+                            mutation.updatedSeats[u] ?: p.seat
+                        }
+                        val nextOrder = playersMap.values
+                            .filter { !it.isLeft }
+                            .sortedBy { effectiveSeats[it.uid] ?: it.seat }
+                            .map { it.uid }
+                        updates["meta/turnOrder"] = nextOrder
+                        updates["meta/hasCustomSeatOrder"] = mutation.hasCustomSeatOrder
+                        updates["meta/lastSeatChange"] = mutation.event.toWireMap()
+                        updates["meta/lastActivityAt"] = nowMs
+                        data.applyPathUpdates(updates)
+                        committedEvent = mutation.event
+                        RoomTxOutcome.Applied
+                    }
+                }
+            }
+            Result.success(committedEvent)
+        } catch (t: Throwable) {
+            Result.failure(Exception(friendlyRtdbError(t)))
+        }
+    }
+
+    /**
+     * Host-only atomic RTDB transaction to swap two players' board corners and colors.
+     */
+    suspend fun swapPlayersPositionAndColor(
+        roomCode: String,
+        actorUid: String,
+        uidA: String,
+        uidB: String
+    ): Result<RoomSeatChangeEvent?> {
+        val code = roomCode.trim().uppercase()
+        return try {
+            var committedEvent: RoomSeatChangeEvent? = null
+            roomRef(code).commitRoomTransactionWithRetry { data ->
+                val metaData = data.child("meta")
+                val hostUid = (metaData.child("hostUid").value as? String).orEmpty()
+                val status = LudoRoomStatus.fromWire(metaData.child("status").value as? String)
+                val prevSeq = (metaData.child("lastSeatChange").child("seq").value as? Number)?.toLong() ?: 0L
+                val playersMap = parsePlayersFromMutable(data.child("players"))
+                val plan = RoomSeatPlanner.planLudoPlayerSwap(
+                    hostUid = hostUid,
+                    status = status,
+                    players = playersMap,
+                    actorUid = actorUid,
+                    uidA = uidA,
+                    uidB = uidB,
+                    prevEventSeq = prevSeq,
+                    nowMs = System.currentTimeMillis()
+                )
+                when (plan) {
+                    is SeatPlanResult.Rejected -> RoomTxOutcome.Abort(plan.reason, retryable = false)
+                    is SeatPlanResult.NoChange -> {
+                        committedEvent = null
+                        RoomTxOutcome.Applied
+                    }
+                    is SeatPlanResult.Applied -> {
+                        val mutation = plan.value
+                        val nowMs = System.currentTimeMillis()
+                        val updates = LinkedHashMap<String, Any?>()
+                        mutation.updatedSeats.forEach { (uidKey, newSeat) ->
+                            val playerKey = findPlayerKey(data.child("players"), uidKey)
+                            updates["players/$playerKey/seat"] = newSeat
+                        }
+                        val effectiveSeats = playersMap.mapValues { (u, p) ->
+                            mutation.updatedSeats[u] ?: p.seat
+                        }
+                        val nextOrder = playersMap.values
+                            .filter { !it.isLeft }
+                            .sortedBy { effectiveSeats[it.uid] ?: it.seat }
+                            .map { it.uid }
+                        updates["meta/turnOrder"] = nextOrder
+                        updates["meta/hasCustomSeatOrder"] = mutation.hasCustomSeatOrder
+                        updates["meta/lastSeatChange"] = mutation.event.toWireMap()
+                        updates["meta/lastActivityAt"] = nowMs
+                        data.applyPathUpdates(updates)
+                        committedEvent = mutation.event
+                        RoomTxOutcome.Applied
+                    }
+                }
+            }
+            Result.success(committedEvent)
+        } catch (t: Throwable) {
+            Result.failure(Exception(friendlyRtdbError(t)))
+        }
+    }
+
+    /**
+     * Host-only toggle between `RANDOM` (default) and `SEAT_ORDER` (#1 seat starts).
+     */
+    suspend fun updateFirstTurnMode(
+        roomCode: String,
+        actorUid: String,
+        mode: FirstTurnMode
+    ): Result<Unit> {
+        val code = roomCode.trim().uppercase()
+        return try {
+            roomRef(code).commitRoomTransactionWithRetry { data ->
+                val metaData = data.child("meta")
+                val hostUid = (metaData.child("hostUid").value as? String).orEmpty()
+                val status = LudoRoomStatus.fromWire(metaData.child("status").value as? String)
+                if (actorUid.isBlank() || actorUid != hostUid) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort(
+                        RoomSeatPlanner.ERR_HOST_ONLY,
+                        retryable = false
+                    )
+                }
+                if (status != LudoRoomStatus.WAITING) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort(
+                        RoomSeatPlanner.ERR_LOCKED_STARTED,
+                        retryable = false
+                    )
+                }
+                data.applyPathUpdates(
+                    mapOf(
+                        "meta/firstTurnMode" to mode.wire,
+                        "meta/lastActivityAt" to System.currentTimeMillis()
+                    )
+                )
+                RoomTxOutcome.Applied
+            }
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            Result.failure(Exception(friendlyRtdbError(t)))
+        }
+    }
+
+    private fun findPlayerKey(playersData: MutableData, targetUid: String): String {
+        for (child in playersData.children) {
+            val childUid = (child.child("uid").value as? String).orEmpty()
+            if (child.key == targetUid || childUid == targetUid) {
+                return child.key ?: targetUid
+            }
+        }
+        return targetUid
+    }
+
+    private fun parsePlayersFromMutable(playersData: MutableData): Map<String, LudoPlayer> {
+        val out = LinkedHashMap<String, LudoPlayer>()
+        for (child in playersData.children) {
+            val uid = (child.child("uid").value as? String)?.ifBlank { child.key.orEmpty() }
+                ?: child.key.orEmpty()
+            if (uid.isBlank()) continue
+            val statusVal = (child.child("status").value as? String)?.ifBlank { "ACTIVE" } ?: "ACTIVE"
+            val removed = (child.child("removedByHost").value as? Boolean) ?: false
+            val seat = ((child.child("seat").value as? Number)?.toInt() ?: 0).coerceIn(0, 5)
+            out[uid] = LudoPlayer(
+                uid = uid,
+                username = (child.child("username").value as? String).orEmpty(),
+                displayName = (child.child("displayName").value as? String).orEmpty(),
+                photoUrl = (child.child("photoUrl").value as? String).orEmpty(),
+                seat = seat,
+                status = statusVal,
+                removedByHost = removed
+            )
+        }
+        return out
     }
 
     /**
@@ -2518,7 +2741,10 @@ class LudoRepository(
             allowCustomDiceForAll = snap.childBoolean("allowCustomDiceForAll", false),
             mode = LudoGameMode.fromWire(snap.childString("mode", LudoGameMode.CLASSIC.wire)),
             boardTheme = LudoBoardTheme.fromWire(snap.childString("boardTheme", LudoBoardTheme.ROYAL_CLASSIC.wire)),
-            turnOrder = parseStringListFromAny(snap.child("turnOrder").value)
+            turnOrder = parseStringListFromAny(snap.child("turnOrder").value),
+            hasCustomSeatOrder = snap.childBoolean("hasCustomSeatOrder", false),
+            firstTurnMode = snap.childString("firstTurnMode", FirstTurnMode.RANDOM.wire),
+            lastSeatChange = RoomSeatChangeEvent.fromSnapshot(snap.child("lastSeatChange"))
         )
     }
 
@@ -2586,7 +2812,7 @@ class LudoRepository(
                 .ifEmpty { parsePityMapFromAny(rngSnap.child("sixCountByUid").value) }
             LudoRngState(
                 bags = parseUidIntListMapFromAny(rngSnap.child("bags").value, maxEntries = 24),
-                recentRolls = parseUidIntListMapFromAny(rngSnap.child("recentRolls").value, maxEntries = 4),
+                recentRolls = parseUidIntListMapFromAny(rngSnap.child("recentRolls").value, maxEntries = LudoDiceRng.RECENT_HISTORY_LIMIT),
                 rollsSinceSix = parsePityMapFromAny(rngSnap.child("rollsSinceSix").value),
                 stuckNeedExactTurns = parsePityMapFromAny(rngSnap.child("stuckNeedExactTurns").value),
                 directorCooldown = parsePityMapFromAny(rngSnap.child("directorCooldown").value),

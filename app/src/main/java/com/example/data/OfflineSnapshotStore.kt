@@ -562,6 +562,8 @@ object OfflineSnapshotStore {
                         "gif" -> MessageType.GIF.wireValue
                         "td_leaderboard" -> MessageType.TD_LEADERBOARD.wireValue
                         "game_invite" -> MessageType.GAME_INVITE.wireValue
+                        "video_note" -> MessageType.VIDEO_NOTE.wireValue
+                        "call_event" -> MessageType.CALL_EVENT.wireValue
                         else -> MessageType.TEXT.wireValue
                     }
                     list.add(

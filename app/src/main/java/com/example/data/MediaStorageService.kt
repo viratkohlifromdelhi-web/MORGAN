@@ -15,6 +15,8 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -171,47 +173,73 @@ class MediaStorageService {
     )
 
     /**
-     * Uploads a Community Music Vault `.mp3` track (`<= 15 MB`) to Backblaze B2 (`B2_PRESIGN_URL`)
-     * under `music/{trackId}.mp3` with automatic fallback to Supabase Storage (`chat` bucket).
+     * Uploads a Community Music Vault audio track (`<= 50 MB`) with lossless raw bytes, preserving
+     * original extension & MIME type, streaming directly from [sourceFile] (or [bytes]) to
+     * Backblaze B2 (`B2_PRESIGN_URL`) under `music/{trackId}.{ext}` with Supabase Storage fallback.
      */
     suspend fun uploadVaultTrack(
         trackId: String,
-        bytes: ByteArray,
+        bytes: ByteArray? = null,
+        sourceFile: File? = null,
+        fileExtension: String = "mp3",
+        contentType: String = "audio/mpeg",
         onProgress: (Float) -> Unit = {}
     ): Result<VaultUploadResult> = withContext(Dispatchers.IO) {
         try {
+            val payloadSize = sourceFile?.length() ?: bytes?.size?.toLong() ?: 0L
+            if (payloadSize <= 0L) {
+                return@withContext Result.failure(IllegalArgumentException("Audio file is empty."))
+            }
             val safeTrackId = trackId.replace(Regex("[^A-Za-z0-9_-]"), "").ifBlank { "${System.currentTimeMillis()}" }
-            val objectPath = "music/$safeTrackId.mp3"
-            val fileName = "$safeTrackId.mp3"
-            val contentType = "audio/mpeg"
+            val safeExt = fileExtension.trim().lowercase().removePrefix(".")
+                .replace(Regex("[^a-z0-9]"), "")
+                .ifBlank { "mp3" }
+            val safeMime = contentType.trim().ifBlank { "audio/mpeg" }
+            val objectPath = "music/$safeTrackId.$safeExt"
+            val fileName = "$safeTrackId.$safeExt"
+
+            val buildBody: () -> RequestBody = {
+                if (sourceFile != null && sourceFile.exists()) {
+                    FileProgressRequestBody(
+                        file = sourceFile,
+                        mediaType = safeMime.toMediaTypeOrNull(),
+                        onProgress = onProgress
+                    )
+                } else {
+                    ProgressRequestBody(
+                        bytes = requireNotNull(bytes),
+                        mediaType = safeMime.toMediaTypeOrNull(),
+                        onProgress = onProgress
+                    )
+                }
+            }
 
             if (isBackblazeConfigured) {
                 val b2Attempt = uploadVaultToBackblaze(
                     objectPath = objectPath,
                     fileName = fileName,
-                    contentType = contentType,
-                    bytes = bytes,
+                    contentType = safeMime,
+                    payloadSize = payloadSize,
+                    bodyFactory = buildBody,
                     onProgress = onProgress
                 )
                 if (b2Attempt.isSuccess) return@withContext b2Attempt
                 Log.w(TAG, "Vault B2 upload failed, falling back to Supabase Storage", b2Attempt.exceptionOrNull())
             }
 
-            // Fallback to Supabase Storage `chat` bucket under `music/{trackId}.mp3`
-            // (and if bucket policy scopes writes by owner folder, transparently retry under `{uid}/music/{trackId}.mp3`).
             val directAttempt = uploadVaultToSupabaseAtPath(
                 objectPath = objectPath,
-                contentType = contentType,
-                bytes = bytes,
+                contentType = safeMime,
+                bodyFactory = buildBody,
                 onProgress = onProgress
             )
             if (directAttempt.isSuccess) return@withContext directAttempt
 
-            val ownerScopedPath = "${ownerFolder()}/music/$safeTrackId.mp3"
+            val ownerScopedPath = "${ownerFolder()}/music/$safeTrackId.$safeExt"
             uploadVaultToSupabaseAtPath(
                 objectPath = ownerScopedPath,
-                contentType = contentType,
-                bytes = bytes,
+                contentType = safeMime,
+                bodyFactory = buildBody,
                 onProgress = onProgress
             )
         } catch (e: CancellationException) {
@@ -222,11 +250,188 @@ class MediaStorageService {
         }
     }
 
+    /**
+     * Streams a local file (e.g. Video Note MP4 or JPEG poster) straight off disk via
+     * [FileProgressRequestBody] — zero `file.readBytes()` allocations for 4G / low-RAM stability.
+     * Routes to Backblaze B2 (`B2_PRESIGN_URL`) first, falling back to Supabase `chat` bucket.
+     */
+    suspend fun uploadFileStream(
+        chatId: String,
+        objectPath: String,
+        file: File,
+        contentType: String,
+        onProgress: (Float) -> Unit = {}
+    ): Result<VaultUploadResult> = withContext(Dispatchers.IO) {
+        try {
+            if (!file.exists() || file.length() <= 0L) {
+                return@withContext Result.failure(IllegalArgumentException("Upload file is missing or empty."))
+            }
+            val payloadSize = file.length()
+            if (payloadSize > MAX_B2_BYTES) {
+                return@withContext Result.failure(IllegalArgumentException("File exceeds 50 MB upload cap."))
+            }
+            val cleanPath = objectPath.trim().trimStart('/')
+                .replace(Regex("[^A-Za-z0-9._/-]"), "_")
+                .ifBlank { "chats/${sanitizeFileName(chatId)}/${System.currentTimeMillis()}_${sanitizeFileName(file.name)}" }
+            val safeMime = contentType.trim().ifBlank { "application/octet-stream" }
+            val safeFileName = sanitizeFileName(file.name)
+            val bodyFactory: () -> RequestBody = {
+                FileProgressRequestBody(
+                    file = file,
+                    mediaType = safeMime.toMediaTypeOrNull(),
+                    onProgress = onProgress
+                )
+            }
+
+            if (isBackblazeConfigured) {
+                val b2Attempt = uploadVaultToBackblaze(
+                    objectPath = cleanPath,
+                    fileName = safeFileName,
+                    contentType = safeMime,
+                    payloadSize = payloadSize,
+                    bodyFactory = bodyFactory,
+                    onProgress = onProgress
+                )
+                if (b2Attempt.isSuccess) return@withContext b2Attempt
+                if (payloadSize > MAX_SUPABASE_VIDEO_BYTES) {
+                    return@withContext b2Attempt
+                }
+                Log.w(TAG, "Stream B2 upload failed, falling back to Supabase Storage", b2Attempt.exceptionOrNull())
+            }
+
+            val directAttempt = uploadVaultToSupabaseAtPath(
+                objectPath = cleanPath,
+                contentType = safeMime,
+                bodyFactory = bodyFactory,
+                onProgress = onProgress
+            )
+            if (directAttempt.isSuccess) return@withContext directAttempt
+
+            val ownerScopedPath = "${ownerFolder()}/$cleanPath"
+            uploadVaultToSupabaseAtPath(
+                objectPath = ownerScopedPath,
+                contentType = safeMime,
+                bodyFactory = bodyFactory,
+                onProgress = onProgress
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Streaming file upload error", e)
+            Result.failure(IllegalStateException(DiagnosticErrorFormatter.format(e, "Upload failed"), e))
+        }
+    }
+
+    /**
+     * Refreshes an expired B2 or Supabase download URL (HTTP 401/403) using existing vault refresh logic.
+     */
+    suspend fun refreshMediaDownloadUrl(
+        objectPath: String,
+        storageProvider: String,
+        currentUrl: String
+    ): Result<String> = refreshVaultDownloadUrl(
+        objectPath = objectPath,
+        storageProvider = storageProvider,
+        currentUrl = currentUrl
+    )
+
+    /**
+     * Attempts to refresh an expired presigned B2/Supabase download URL after an HTTP 401/403
+     * playback failure so the player can retry seamlessly once with backoff.
+     */
+    suspend fun refreshVaultDownloadUrl(
+        objectPath: String,
+        storageProvider: String,
+        currentUrl: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanPath = objectPath.trim().trimStart('/')
+                .ifBlank { extractStoragePathFromUrl(currentUrl).orEmpty() }
+            if (cleanPath.isBlank() || cleanPath.split('/').any { it == ".." || it == "." }) {
+                return@withContext Result.failure(IllegalArgumentException("Missing object path for URL refresh"))
+            }
+
+            val isSupabase = storageProvider.equals("supabase", ignoreCase = true) ||
+                currentUrl.contains("/storage/v1/object/", ignoreCase = true)
+            if (isSupabase) {
+                val encodedPath = cleanPath.split("/").joinToString("/") { segment ->
+                    URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+                }
+                // Try signed URL endpoint first, then fall back to public URL.
+                val signEndpoint = "$supabaseUrl/storage/v1/object/sign/$SUPABASE_BUCKET/$encodedPath"
+                val signPayload = JSONObject().put("expiresIn", 3600).toString()
+                val req = Request.Builder()
+                    .url(signEndpoint)
+                    .post(signPayload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                    .addHeader("apikey", supabasePublishableKey)
+                    .addHeader("Authorization", "Bearer ${storageToken()}")
+                    .build()
+                runCatching {
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val raw = resp.body?.string().orEmpty()
+                            val signed = JSONObject(raw).optString("signedURL").trim()
+                            if (signed.isNotBlank()) {
+                                val full = if (signed.startsWith("http")) signed else "$supabaseUrl/storage/v1$signed"
+                                return@withContext Result.success(full)
+                            }
+                        }
+                    }
+                }
+                val publicUrl = "$supabaseUrl/storage/v1/object/public/$SUPABASE_BUCKET/$encodedPath"
+                return@withContext Result.success(publicUrl)
+            }
+
+            if (!isBackblazeConfigured) {
+                return@withContext Result.failure(IllegalStateException("Backblaze presign endpoint unavailable"))
+            }
+            val authUser = FirebaseProvider.getAuth().getOrNull()?.currentUser ?: Firebase.auth.currentUser
+            val idToken = runCatching { authUser?.getIdToken(false)?.await()?.token }.getOrNull()
+            val payload = JSONObject().apply {
+                put("action", "download")
+                put("objectPath", cleanPath)
+                if (currentUrl.startsWith("https://", ignoreCase = true)) {
+                    put("publicUrl", currentUrl.trim())
+                }
+                put("chatId", "music_vault")
+            }.toString()
+
+            val reqBuilder = Request.Builder()
+                .url(b2PresignUrl)
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+            if (!idToken.isNullOrBlank()) {
+                reqBuilder.addHeader("Authorization", "Bearer $idToken")
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        IllegalStateException("URL refresh failed (${resp.code})")
+                    )
+                }
+                val parsed = JSONObject(resp.body?.string().orEmpty())
+                val freshUrl = parsed.optString("downloadUrl")
+                    .ifBlank { parsed.optString("signedUrl") }
+                    .ifBlank { parsed.optString("publicUrl") }
+                    .trim()
+                if (freshUrl.startsWith("https://", ignoreCase = true)) {
+                    Result.success(freshUrl)
+                } else {
+                    Result.failure(IllegalStateException("No refreshed URL returned"))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private suspend fun uploadVaultToBackblaze(
         objectPath: String,
         fileName: String,
         contentType: String,
-        bytes: ByteArray,
+        payloadSize: Long,
+        bodyFactory: () -> RequestBody,
         onProgress: (Float) -> Unit
     ): Result<VaultUploadResult> {
         val authUser = FirebaseProvider.getAuth().getOrNull()?.currentUser ?: Firebase.auth.currentUser
@@ -239,7 +444,7 @@ class MediaStorageService {
             put("objectPath", objectPath)
             put("fileName", fileName)
             put("contentType", contentType)
-            put("fileSize", bytes.size)
+            put("fileSize", payloadSize)
             put("chatId", "music_vault")
         }.toString()
 
@@ -268,14 +473,9 @@ class MediaStorageService {
             signedUrl to finalUrl
         }
 
-        val putBody = ProgressRequestBody(
-            bytes = bytes,
-            mediaType = contentType.toMediaTypeOrNull(),
-            onProgress = onProgress
-        )
         val putReq = Request.Builder()
             .url(uploadUrl)
-            .put(putBody)
+            .put(bodyFactory())
             .addHeader("Content-Type", contentType)
             .build()
 
@@ -298,7 +498,7 @@ class MediaStorageService {
     private suspend fun uploadVaultToSupabaseAtPath(
         objectPath: String,
         contentType: String,
-        bytes: ByteArray,
+        bodyFactory: () -> RequestBody,
         onProgress: (Float) -> Unit
     ): Result<VaultUploadResult> {
         val encodedPath = objectPath.split("/").joinToString("/") { segment ->
@@ -307,14 +507,9 @@ class MediaStorageService {
         val uploadEndpoint = "$supabaseUrl/storage/v1/object/$SUPABASE_BUCKET/$encodedPath"
         val publicUrl = "$supabaseUrl/storage/v1/object/public/$SUPABASE_BUCKET/$encodedPath"
 
-        val body = ProgressRequestBody(
-            bytes = bytes,
-            mediaType = contentType.toMediaTypeOrNull(),
-            onProgress = onProgress
-        )
         val request = Request.Builder()
             .url(uploadEndpoint)
-            .post(body)
+            .post(bodyFactory())
             .addHeader("apikey", supabasePublishableKey)
             .addHeader("Authorization", "Bearer ${storageToken()}")
             .addHeader("Content-Type", contentType)
@@ -730,6 +925,29 @@ class MediaStorageService {
     private fun sanitizeFileName(raw: String): String {
         val cleaned = raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return cleaned.take(120).ifBlank { "attachment.bin" }
+    }
+
+    private class FileProgressRequestBody(
+        private val file: File,
+        private val mediaType: MediaType?,
+        private val onProgress: (Float) -> Unit
+    ) : RequestBody() {
+        override fun contentType(): MediaType? = mediaType
+        override fun contentLength(): Long = file.length()
+        override fun writeTo(sink: BufferedSink) {
+            val total = file.length().coerceAtLeast(1L)
+            var sent = 0L
+            val buffer = ByteArray(16 * 1024)
+            FileInputStream(file).use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    sink.write(buffer, 0, read)
+                    sent += read
+                    onProgress((sent.toFloat() / total.toFloat()).coerceIn(0f, 0.99f))
+                }
+            }
+        }
     }
 
     private class ProgressRequestBody(

@@ -1,0 +1,404 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.EaseInOutSine
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.withTabularDigits
+
+/**
+ * Pixel-accurate distance from the true bottom (index 0, offset 0) for a
+ * `reverseLayout = true` [LazyListState].
+ *
+ * Avoids naive `firstVisibleItemIndex == 0` / `lastVisibleIndex == lastIndex`
+ * checks that misreport tall messages, media bubbles, or typing/upload headers.
+ */
+fun LazyListState.distanceFromBottomPxReversed(): Int {
+    val info = layoutInfo
+    if (info.totalItemsCount <= 0) return 0
+    val firstIndex = firstVisibleItemIndex
+    if (firstIndex == 0) return firstVisibleItemScrollOffset.coerceAtLeast(0)
+    val item0 = info.visibleItemsInfo.firstOrNull { it.index == 0 }
+    if (item0 != null) {
+        return (info.viewportStartOffset - item0.offset).coerceAtLeast(0)
+    }
+    return Int.MAX_VALUE
+}
+
+/**
+ * Returns true if the item with [itemKey] is visible inside the viewport with at least
+ * half of its measured height currently on screen.
+ */
+fun LazyListState.isItemHalfVisible(itemKey: Any): Boolean {
+    val info = layoutInfo
+    val item = info.visibleItemsInfo.firstOrNull { it.key == itemKey } ?: return false
+    if (item.size <= 0) return false
+    val visibleStart = maxOf(item.offset, info.viewportStartOffset)
+    val visibleEnd = minOf(item.offset + item.size, info.viewportEndOffset)
+    val visiblePx = (visibleEnd - visibleStart).coerceAtLeast(0)
+    return visiblePx >= (item.size / 2)
+}
+
+/**
+ * Single shared true-bottom scroll helper for `reverseLayout = true` chat feeds.
+ *
+ * Waits a frame so newly inserted/resized bubbles (tall text, images, game invites)
+ * are laid out, scrolls to `(0, 0)`, then waits one more frame to settle any residual
+ * dynamic-height offset.
+ */
+suspend fun LazyListState.scrollToTrueBottomReversed(
+    animated: Boolean,
+    quietMotion: Boolean = false
+) {
+    withFrameNanos { }
+    if (layoutInfo.totalItemsCount <= 0) return
+    if (animated && !quietMotion) {
+        if (firstVisibleItemIndex > 14) {
+            scrollToItem(index = 14, scrollOffset = 0)
+        }
+        animateScrollToItem(index = 0, scrollOffset = 0)
+    } else {
+        scrollToItem(index = 0, scrollOffset = 0)
+    }
+    withFrameNanos { }
+    if (layoutInfo.totalItemsCount > 0 &&
+        (firstVisibleItemIndex != 0 || firstVisibleItemScrollOffset != 0)
+    ) {
+        scrollToItem(index = 0, scrollOffset = 0)
+    }
+}
+
+@Immutable
+data class UnreadMessagePreview(
+    val senderName: String = "",
+    val snippet: String = ""
+)
+
+fun formatUnreadPreviewLabel(preview: UnreadMessagePreview?, unreadCount: Int): String {
+    if (preview == null) {
+        return if (unreadCount <= 1) "New message" else "$unreadCount new messages"
+    }
+    val handle = preview.senderName.trim().removePrefix("@").take(14)
+    val cleanSnippet = preview.snippet.replace('\n', ' ').trim().take(28)
+    return when {
+        handle.isNotBlank() && cleanSnippet.isNotBlank() -> "@$handle: $cleanSnippet"
+        cleanSnippet.isNotBlank() -> cleanSnippet
+        handle.isNotBlank() -> "@$handle sent a message"
+        else -> if (unreadCount <= 1) "New message" else "$unreadCount new messages"
+    }
+}
+
+@Immutable
+data class DockedTypingMember(
+    val id: String,
+    val name: String,
+    val photoUrl: String = ""
+)
+
+fun formatDockedTypingLabel(members: List<DockedTypingMember>): String {
+    if (members.isEmpty()) return ""
+    val names = members.map { m ->
+        m.name.trim().ifBlank { "Someone" }.substringBefore(" ").removePrefix("@").take(14)
+    }
+    return when (names.size) {
+        1 -> "@${names[0]} is typing..."
+        2 -> "@${names[0]}, @${names[1]} are typing..."
+        else -> "${names.size} people typing..."
+    }
+}
+
+/**
+ * Compact translucent floating typing pill docked directly ABOVE the composer bar
+ * (outside the `LazyColumn` scroll viewport) whenever someone is typing and the
+ * inline typing bubble inside the feed is scrolled out of view.
+ */
+@Composable
+fun DockedTypingIndicatorPill(
+    visible: Boolean,
+    members: List<DockedTypingMember>,
+    labelOverride: String? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = "docked_typing_indicator_pill"
+) {
+    val colors = MorganTheme.colors
+    val isDark = colors.isDark
+    val containerColor = if (isDark) Color(0xE80E0D0D) else Color(0xF2F6EFE4)
+    val borderColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+    val displayLabel = labelOverride?.takeIf { it.isNotBlank() } ?: formatDockedTypingLabel(members)
+
+    val transition = rememberInfiniteTransition(label = "docked_typing_wave")
+    val d0 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 480, delayMillis = 0, easing = EaseInOutSine),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "docked_dot_0"
+    )
+    val d1 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 480, delayMillis = 150, easing = EaseInOutSine),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "docked_dot_1"
+    )
+    val d2 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 480, delayMillis = 300, easing = EaseInOutSine),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "docked_dot_2"
+    )
+
+    AnimatedVisibility(
+        visible = visible && displayLabel.isNotBlank(),
+        enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
+        exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
+        modifier = modifier
+    ) {
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = containerColor,
+            border = BorderStroke(0.9.dp, borderColor),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag(testTag)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(start = 7.dp, end = 12.dp, top = 5.dp, bottom = 5.dp)
+            ) {
+                val avatars = members.take(2)
+                if (avatars.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                        avatars.forEach { member ->
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.primaryContainer)
+                                    .border(1.2.dp, containerColor, CircleShape)
+                            ) {
+                                if (member.photoUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = member.photoUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.matchParentSize()
+                                    )
+                                } else {
+                                    val initial = member.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+                                    Text(
+                                        text = initial,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = colors.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+                ) {
+                    listOf(d0, d1, d2).forEach { p ->
+                        Box(
+                            modifier = Modifier
+                                .offset(y = (-2.6f * p).dp)
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.48f + 0.52f * p))
+                        )
+                    }
+                }
+                Text(
+                    text = displayLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 190.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Floating scroll-to-bottom (`↓`) button with top-right unread count badge and optional
+ * compact clickable new-message preview pill (`"@name: hi..."`).
+ */
+@Composable
+fun ScrollToBottomActionCluster(
+    visible: Boolean,
+    unreadCount: Int,
+    unreadPreview: UnreadMessagePreview?,
+    containerColor: Color,
+    borderColor: Color,
+    iconTint: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    fabTestTag: String = "scroll_to_bottom_fab",
+    badgeTestTag: String = "unread_count_badge",
+    previewPillTestTag: String = "new_message_preview_pill"
+) {
+    val colors = MorganTheme.colors
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.86f, animationSpec = tween(160)),
+        exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.86f, animationSpec = tween(120)),
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AnimatedVisibility(
+                visible = unreadCount > 0,
+                enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.9f),
+                exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.9f)
+            ) {
+                Surface(
+                    onClick = onClick,
+                    shape = RoundedCornerShape(999.dp),
+                    color = containerColor,
+                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag(previewPillTestTag)
+                ) {
+                    Text(
+                        text = formatUnreadPreviewLabel(unreadPreview, unreadCount),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 180.dp)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+
+            Box(contentAlignment = Alignment.Center) {
+                Surface(
+                    onClick = onClick,
+                    shape = CircleShape,
+                    color = containerColor,
+                    border = BorderStroke(1.dp, borderColor),
+                    shadowElevation = 6.dp,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(42.dp)
+                        .testTag(fabTestTag)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = contentDescription,
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                if (unreadCount > 0) {
+                    val badgeText = when {
+                        unreadCount > 99 -> "99+"
+                        unreadCount > 9 -> "$unreadCount"
+                        else -> unreadCount.toString()
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.primary,
+                        border = BorderStroke(1.5.dp, containerColor),
+                        shadowElevation = 3.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 3.dp, y = (-3).dp)
+                            .testTag(badgeTestTag)
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ).withTabularDigits(),
+                            color = colors.onPrimary,
+                            modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

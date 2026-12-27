@@ -135,10 +135,15 @@ data class LudoRoomMeta(
     val allowCustomDiceForAll: Boolean = false,
     val mode: LudoGameMode = LudoGameMode.CLASSIC,
     val boardTheme: LudoBoardTheme = LudoBoardTheme.ROYAL_CLASSIC,
-    val turnOrder: List<String> = emptyList()
+    val turnOrder: List<String> = emptyList(),
+    val hasCustomSeatOrder: Boolean = false,
+    val firstTurnMode: String = "RANDOM",
+    val lastSeatChange: com.example.games.RoomSeatChangeEvent? = null
 ) {
     val isSixPlayerBoard: Boolean
         get() = maxPlayers >= 5
+    val firstTurnModeEnum: com.example.games.FirstTurnMode
+        get() = com.example.games.FirstTurnMode.fromWire(firstTurnMode)
 }
 
 @Immutable

@@ -103,62 +103,13 @@ object LudoMathEngine {
         val homeStep = LudoEngine.homeStep(isSixPlayer)
         val starIndices = LudoEngine.starGlobalIndices(isSixPlayer)
 
-        // 1. Recent streak dampener: -0.25 * count(d in last 6 rolls)
-        for (face in 1..6) {
-            val count = window.count { it == face }
-            if (count > 0) {
-                z[face - 1] -= STREAK_DAMPENER_BETA * count
-            }
-        }
-
-        // 2. Bounded quadratic hazard pity for rolling a 6 (never boosts if consecutiveSixes >= 2)
-        val seatTokens = game.tokensForSeat(seat)
-        val activeTokensOut = seatTokens.count { it in LudoEngine.START_STEP..homeLaneEnd }
-        val hasBaseToken = seatTokens.any { it == LudoEngine.BASE_STEP }
-        val k = rollsWithoutSix.coerceAtLeast(0)
-
-        if (game.consecutiveSixes < 2 && hasBaseToken) {
-            when {
-                activeTokensOut == 0 && k >= 2 -> {
-                    val delta = (k - 1).toDouble()
-                    z[5] += 0.35 * delta * delta
-                }
-                activeTokensOut == 1 && k >= 3 -> {
-                    val delta = (k - 2).toDouble()
-                    z[5] += min(ONE_TOKEN_PITY_CAP, 0.18 * delta * delta)
-                }
-            }
-        }
-
-        // 3. Micro-tension nudge strictly capped at <= 0.12 logit per face (~2% max shift)
-        for (d in 1..6) {
-            if (d == 6 && game.consecutiveSixes >= 2) continue
-            var tension = 0.0
-            for (step in seatTokens) {
-                if (step !in LudoEngine.START_STEP..homeLaneEnd) continue
-                if (!LudoEngine.canTokenMove(step, d, isSixPlayer)) continue
-                val targetStep = step + d
-                if (LudoEngine.findCapturableOpponent(game.tokens, seat, targetStep, shieldedSeats, isSixPlayer, excludedSeats) != null) {
-                    tension = maxOf(tension, 0.12)
-                }
-                if (targetStep == homeStep) {
-                    tension = maxOf(tension, 0.10)
-                }
-                val targetGlobal = LudoEngine.toGlobalOuterIndex(seat, targetStep, isSixPlayer)
-                if (targetGlobal != null && targetGlobal in starIndices) {
-                    tension = maxOf(tension, 0.06)
-                }
-            }
-            z[d - 1] += min(MAX_TENSION_LOGIT, tension)
-        }
-
-        return z
+        // Strictly uniform zero-bias logits; all board-aware pity, streak dampeners, and tension nudges removed.
+        return DoubleArray(6) { 0.0 }
     }
 
     /**
-     * Samples a face 1..6 from the variance-damped Softmax distribution.
-     * Forces a 6 ONLY when the player has 0 tokens out of base, has base tokens remaining,
-     * `rollsWithoutSix >= 4`, and `consecutiveSixes < 2`.
+     * Strictly board-blind fair dice draw (delegates to [LudoDiceRng.drawNextRoll]).
+     * Legacy name preserved for compatibility; all pity/forced-6/tension logic has been removed.
      */
     fun rollSoftmaxDice(
         game: LudoGameState,
@@ -170,32 +121,11 @@ object LudoMathEngine {
         isSixPlayer: Boolean = false,
         excludedSeats: Set<Int> = emptySet()
     ): Int {
-        val homeLaneEnd = LudoEngine.homeLaneEndStep(isSixPlayer)
-        val seatTokens = game.tokensForSeat(seat)
-        val activeTokensOut = seatTokens.count { it in LudoEngine.START_STEP..homeLaneEnd }
-        val hasBaseToken = seatTokens.any { it == LudoEngine.BASE_STEP }
-        val k = rollsWithoutSix.coerceAtLeast(0)
-
-        if (activeTokensOut == 0 && hasBaseToken && k >= 4 && game.consecutiveSixes < 2) {
-            return 6
-        }
-
-        val probs = computeDiceProbabilities(
-            game = game,
-            seat = seat,
-            rollsWithoutSix = k,
-            recentRolls = recentRolls,
-            shieldedSeats = shieldedSeats,
-            isSixPlayer = isSixPlayer,
-            excludedSeats = excludedSeats
+        val (face, _) = LudoDiceRng.drawNextRoll(
+            bag = PlayerDiceBag(remaining = emptyList(), recentRolls = recentRolls.takeLast(2)),
+            forcedBlockedFace = if (game.consecutiveSixes >= 2) 6 else null
         )
-        val u = random.nextDouble()
-        var cumulative = 0.0
-        for (i in 0 until 6) {
-            cumulative += probs[i]
-            if (u <= cumulative) return i + 1
-        }
-        return 6
+        return face
     }
 
     /**

@@ -1451,10 +1451,18 @@ class ChatRepository(
             if (cleanCity.isNotBlank() || existingUserSnap?.getString("city").isNullOrBlank()) {
                 userUpdates["city"] = cleanCity
             }
-            if (latitude != null && longitude != null) {
-                userUpdates["latitude"] = latitude
-                userUpdates["longitude"] = longitude
-                userUpdates["locationUpdatedAt"] = locationUpdatedAt ?: System.currentTimeMillis()
+            val hasValidCoords = LocationHelper.isValidCoordinate(latitude, longitude)
+            if (hasValidCoords) {
+                val locTs = locationUpdatedAt ?: System.currentTimeMillis()
+                userUpdates["latitude"] = latitude!!
+                userUpdates["longitude"] = longitude!!
+                userUpdates["locationUpdatedAt"] = locTs
+                userUpdates["location"] = mapOf(
+                    "lat" to latitude,
+                    "lng" to longitude,
+                    "source" to "onboarding",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             }
             if (activeAuthEmail.isNotBlank()) {
                 userUpdates["authEmail"] = activeAuthEmail
@@ -1478,10 +1486,10 @@ class ChatRepository(
                 "appVersion" to device.appVersion,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (latitude != null && longitude != null) {
+            if (hasValidCoords) {
                 val locTs = locationUpdatedAt ?: System.currentTimeMillis()
-                privatePayload["latitude"] = latitude
-                privatePayload["longitude"] = longitude
+                privatePayload["latitude"] = latitude!!
+                privatePayload["longitude"] = longitude!!
                 privatePayload["locationUpdatedAt"] = locTs
             }
 
@@ -1489,14 +1497,14 @@ class ChatRepository(
             val privateRef = userRef.collection("private").document("details")
             batch.set(userRef, userUpdates, SetOptions.merge())
             batch.set(privateRef, privatePayload, SetOptions.merge())
-            if (latitude != null && longitude != null) {
+            if (hasValidCoords) {
                 val locTs = locationUpdatedAt ?: System.currentTimeMillis()
                 val locRef = userRef.collection("locations").document("setup_$locTs")
                 batch.set(
                     locRef,
                     hashMapOf<String, Any>(
-                        "latitude" to latitude,
-                        "longitude" to longitude,
+                        "latitude" to latitude!!,
+                        "longitude" to longitude!!,
                         "city" to cleanCity.take(120),
                         "source" to "onboarding",
                         "recordedAtMs" to locTs,
@@ -1560,7 +1568,7 @@ class ChatRepository(
                     "profileCompleted" to true,
                     "hasEmail" to cleanEmail.isNotBlank(),
                     "hasPhone" to formattedPhone.isNotBlank(),
-                    "hasGpsLocation" to (latitude != null && longitude != null)
+                    "hasGpsLocation" to hasValidCoords
                 ),
                 uidOverride = uid,
                 usernameOverride = cleanUsername,
@@ -1580,9 +1588,9 @@ class ChatRepository(
                     phoneNumber = formattedPhone,
                     bio = cleanBio,
                     city = cleanCity,
-                    latitude = latitude,
-                    longitude = longitude,
-                    locationUpdatedAt = if (latitude != null && longitude != null) {
+                    latitude = if (hasValidCoords) latitude else null,
+                    longitude = if (hasValidCoords) longitude else null,
+                    locationUpdatedAt = if (hasValidCoords) {
                         locationUpdatedAt ?: System.currentTimeMillis()
                     } else null,
                     photoURL = photoUrl,
@@ -1601,6 +1609,7 @@ class ChatRepository(
     fun observeUserChats(uid: String): Flow<List<ChatRoom>> = flow {
         require(uid.isNotBlank()) { "UID must not be blank" }
         val path = "chats"
+        val lastServerUnreadByChatId = mutableMapOf<String, Map<String, Int>>()
         emitAll(
             db.collection("chats")
                 .whereArrayContains("participantIds", uid)
@@ -1608,7 +1617,22 @@ class ChatRepository(
                 .filter { !it.metadata.isFromCache || !it.isEmpty || AppPreloader.cachedChats.value.isEmpty() }
                 .map { snapshot ->
                     snapshot.documents
-                        .mapNotNull { doc -> runCatching { doc.toChatRoom() }.getOrNull() }
+                        .mapNotNull { doc ->
+                            runCatching {
+                                val room = doc.toChatRoom()
+                                if (doc.metadata.hasPendingWrites()) {
+                                    val stableUnread = lastServerUnreadByChatId[room.id]
+                                    if (stableUnread != null && stableUnread != room.unreadCount) {
+                                        room.copy(unreadCount = stableUnread)
+                                    } else {
+                                        room
+                                    }
+                                } else {
+                                    lastServerUnreadByChatId[room.id] = room.unreadCount
+                                    room
+                                }
+                            }.getOrNull()
+                        }
                         .filter { !it.deletedForEveryone }
                         .sortedWith(
                             compareByDescending<ChatRoom> { it.effectiveSortTimestampMs }
@@ -2596,7 +2620,15 @@ class ChatRepository(
                 .snapshots()
                 .map { snapshot ->
                     val docs = snapshot.documents
-                    val chronological = docs.mapNotNull { doc -> runCatching { doc.toChatMessage(currentUid) }.getOrNull() }.reversed()
+                    val chronological = docs
+                        .mapNotNull { doc -> runCatching { doc.toChatMessage(currentUid) }.getOrNull() }
+                        .sortedWith(
+                            compareBy<ChatMessage>(
+                                { it.serverTimestampMs.takeIf { ts -> ts > 0L } ?: it.createdAt?.toDate()?.time ?: Long.MAX_VALUE },
+                                { it.id }
+                            )
+                        )
+                        .toList()
                     MessageWindowSnapshot(
                         messages = chronological,
                         fromCache = snapshot.metadata.isFromCache,
@@ -2656,7 +2688,12 @@ class ChatRepository(
                 .map { snapshot ->
                     val docs = snapshot.documents
                     val parsed = docs.mapNotNull { doc -> runCatching { doc.toChatMessage() }.getOrNull() }
-                    val chronological = if (floorMs > 0L) parsed else parsed.reversed()
+                    val chronological = parsed.sortedWith(
+                        compareBy<ChatMessage>(
+                            { it.serverTimestampMs.takeIf { ts -> ts > 0L } ?: it.createdAt?.toDate()?.time ?: Long.MAX_VALUE },
+                            { it.id }
+                        )
+                    ).toList()
                     MessageWindowSnapshot(
                         messages = chronological,
                         oldestSnapshot = if (floorMs > 0L) null else docs.lastOrNull(),
@@ -2736,7 +2773,15 @@ class ChatRepository(
         roomCode: String? = null,
         roomId: String? = null,
         hostUid: String? = null,
-        metaLabel: String? = null
+        metaLabel: String? = null,
+        storageKey: String? = null,
+        thumbStorageKey: String? = null,
+        facing: String? = null,
+        clientTempId: String? = null,
+        callId: String? = null,
+        callType: String? = null,
+        callState: String? = null,
+        callDurationMs: Long? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         var path = "chats/$chatId/messages"
         try {
@@ -2844,6 +2889,14 @@ class ChatRepository(
                 "roomId" to roomId?.trim()?.uppercase()?.take(32)?.takeIf { it.isNotBlank() },
                 "hostUid" to hostUid?.trim()?.take(128)?.takeIf { it.isNotBlank() },
                 "metaLabel" to metaLabel?.trim()?.take(40)?.takeIf { it.isNotBlank() },
+                "storageKey" to storageKey?.trim()?.take(512)?.takeIf { it.isNotBlank() },
+                "thumbStorageKey" to thumbStorageKey?.trim()?.take(512)?.takeIf { it.isNotBlank() },
+                "facing" to facing?.trim()?.lowercase()?.take(16)?.takeIf { it.isNotBlank() },
+                "clientTempId" to clientTempId?.trim()?.take(96)?.takeIf { it.isNotBlank() },
+                "callId" to callId?.trim()?.take(96)?.takeIf { it.isNotBlank() },
+                "callType" to callType?.trim()?.lowercase()?.take(16)?.takeIf { it.isNotBlank() },
+                "callState" to callState?.trim()?.uppercase()?.take(24)?.takeIf { it.isNotBlank() },
+                "callDurationMs" to callDurationMs?.coerceIn(0L, 86_400_000L),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "replyTo" to replyMap,
                 "deleted" to false,
@@ -2880,6 +2933,22 @@ class ChatRepository(
                         roomCode = roomCode.orEmpty().ifBlank { roomId.orEmpty() },
                         metaLabel = metaLabel.orEmpty()
                     )
+                }
+                MessageType.VIDEO_NOTE -> {
+                    val secs = ((effectiveDurationMs ?: 0L) + 500L) / 1000L
+                    if (secs > 0L) "🎥 Video note • ${ChatSchemaConstants.formatDuration(secs.toInt())}" else "🎥 Video note"
+                }
+                MessageType.CALL_EVENT -> trimmed.ifBlank {
+                    val isVideo = callType.equals("video", ignoreCase = true)
+                    val label = if (isVideo) "Video call" else "Voice call"
+                    val durSec = ((callDurationMs ?: 0L) + 500L) / 1000L
+                    when (callState?.uppercase()) {
+                        "MISSED" -> "Missed ${label.lowercase()}"
+                        "DECLINED" -> "Declined ${label.lowercase()}"
+                        "BUSY" -> "Busy • ${label.lowercase()}"
+                        "ENDED" -> if (durSec > 0L) "$label • ${ChatSchemaConstants.formatDuration(durSec.toInt())}" else label
+                        else -> label
+                    }
                 }
             }.take(ChatSchemaConstants.MAX_MESSAGE_LENGTH)
 
@@ -3312,9 +3381,24 @@ class ChatRepository(
             bio = safeString("bio"),
             statusMessage = safeString("statusMessage"),
             city = safeString("city"),
-            latitude = (runCatching { get("latitude") }.getOrNull() as? Number)?.toDouble(),
-            longitude = (runCatching { get("longitude") }.getOrNull() as? Number)?.toDouble(),
+            latitude = run {
+                val locMap = runCatching { get("location") as? Map<*, *> }.getOrNull()
+                val rawLat = (locMap?.get("lat") as? Number)?.toDouble()
+                    ?: (runCatching { get("latitude") }.getOrNull() as? Number)?.toDouble()
+                val rawLng = (locMap?.get("lng") as? Number)?.toDouble()
+                    ?: (runCatching { get("longitude") }.getOrNull() as? Number)?.toDouble()
+                if (LocationHelper.isValidCoordinate(rawLat, rawLng)) rawLat else null
+            },
+            longitude = run {
+                val locMap = runCatching { get("location") as? Map<*, *> }.getOrNull()
+                val rawLat = (locMap?.get("lat") as? Number)?.toDouble()
+                    ?: (runCatching { get("latitude") }.getOrNull() as? Number)?.toDouble()
+                val rawLng = (locMap?.get("lng") as? Number)?.toDouble()
+                    ?: (runCatching { get("longitude") }.getOrNull() as? Number)?.toDouble()
+                if (LocationHelper.isValidCoordinate(rawLat, rawLng)) rawLng else null
+            },
             locationUpdatedAt = (runCatching { get("locationUpdatedAt") }.getOrNull() as? Number)?.toLong()?.takeIf { it > 0L },
+            shareLocationConsent = runCatching { getBoolean("shareLocationConsent") }.getOrNull() == true,
             interests = interests,
             searchKeywords = searchKeywords,
             theme = safeString("theme", "noir").ifBlank { "noir" },
@@ -3728,10 +3812,97 @@ class ChatRepository(
             readAt = readAt,
             deliveredTo = deliveredTo,
             readBy = readBy,
+            storageKey = safeNullableString("storageKey"),
+            thumbStorageKey = safeNullableString("thumbStorageKey"),
+            facing = safeNullableString("facing"),
+            clientTempId = safeNullableString("clientTempId"),
+            callId = safeNullableString("callId"),
+            callType = safeNullableString("callType"),
+            callState = safeNullableString("callState"),
+            callDurationMs = safeNullableLong("callDurationMs"),
             isPendingLocal = isPendingInitialSend,
             deliveryStatus = resolvedDeliveryStatus,
             serverTimestampMs = exactServerTsMs
         )
+    }
+
+    /**
+     * Writes an idempotent call-log bubble (`chats/{chatId}/messages/call_event_{callId}`) so
+     * caller and callee finishing a call never produce duplicate timeline entries.
+     */
+    suspend fun sendCallEventMessage(
+        chatId: String,
+        callId: String,
+        callerUid: String,
+        callerName: String,
+        calleeUid: String,
+        callType: String,
+        callState: String,
+        durationMs: Long
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanChatId = chatId.trim()
+            val cleanCallId = callId.trim().replace(Regex("[^A-Za-z0-9_-]"), "")
+            if (cleanChatId.isBlank() || cleanCallId.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Missing chatId or callId"))
+            }
+            val uid = requireUserId()
+            val docId = "call_event_$cleanCallId"
+            val msgRef = db.collection("chats").document(cleanChatId).collection("messages").document(docId)
+            val existing = runCatching { msgRef.get().await() }.getOrNull()
+            if (existing != null && existing.exists()) {
+                return@withContext Result.success(docId)
+            }
+            val isVideo = callType.equals("video", ignoreCase = true)
+            val label = if (isVideo) "Video call" else "Voice call"
+            val normState = callState.trim().uppercase()
+            val durSec = ((durationMs.coerceAtLeast(0L) + 500L) / 1000L).toInt()
+            val summary = when (normState) {
+                "MISSED" -> "Missed ${label.lowercase()}"
+                "DECLINED" -> "Declined ${label.lowercase()}"
+                "BUSY" -> "Busy • ${label.lowercase()}"
+                "ENDED" -> if (durSec > 0) "$label • ${ChatSchemaConstants.formatDuration(durSec)}" else label
+                else -> label
+            }
+            val payload = mapOf<String, Any?>(
+                "senderId" to uid,
+                "senderName" to callerName.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH).ifBlank { "Morgan User" },
+                "type" to MessageType.CALL_EVENT.wireValue,
+                "text" to summary,
+                "callId" to cleanCallId,
+                "callType" to if (isVideo) "video" else "voice",
+                "callState" to normState,
+                "callDurationMs" to durationMs.coerceIn(0L, 86_400_000L),
+                "hostUid" to callerUid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "deleted" to false,
+                "deletedForEveryone" to false,
+                "status" to "sent",
+                "deliveredTo" to emptyMap<String, Long>(),
+                "readBy" to emptyMap<String, Long>()
+            )
+            val chatUpdates = mutableMapOf<String, Any>(
+                "lastMessageText" to summary,
+                "lastMessageSenderId" to uid,
+                "lastMessageStatus" to "sent",
+                "lastMessageAt" to FieldValue.serverTimestamp(),
+                "unreadCount.$uid" to 0
+            )
+            val peerUid = if (uid == callerUid) calleeUid else callerUid
+            if (peerUid.isNotBlank() && peerUid != uid && normState == "MISSED") {
+                chatUpdates["unreadCount.$peerUid"] = FieldValue.increment(1L)
+            }
+            val batch = db.batch()
+            batch.set(msgRef, payload)
+            batch.update(db.collection("chats").document(cleanChatId), chatUpdates)
+            batch.commit().await()
+            Result.success(docId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "sendCallEventMessage failed for $callId: ${e.message}")
+            Result.failure(e)
+        }
     }
 
     private fun DocumentSnapshot.safeString(field: String, default: String = ""): String =

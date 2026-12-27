@@ -41,7 +41,12 @@ data class DjTrack(
     val streamUrl: String,
     val sourceType: DjSourceType,
     val durationSec: Int = 0,
-    val tags: String = ""
+    val tags: String = "",
+    val storageProvider: String = "",
+    val storagePath: String = "",
+    val fileExtension: String = "mp3",
+    val mimeType: String = "audio/mpeg",
+    val bitrateKbps: Int = 0
 ) {
     val isRadio: Boolean
         get() = sourceType == DjSourceType.RADIO
@@ -60,10 +65,49 @@ data class RoomDjState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val volume: Int = 40,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val durationMs: Long = 0L,
+    val positionMs: Long = 0L,
+    val positionUpdatedAt: Long = 0L,
+    val seekSeq: Long = 0L,
+    val volumeUpdatedBy: String = "",
+    val volumeUpdatedAt: Long = 0L,
+    val updatedByUid: String = "",
+    val updatedByName: String = "",
+    val isRoomSynced: Boolean = true,
+    val fileExtension: String = "mp3",
+    val storageProvider: String = "",
+    val storagePath: String = ""
 ) {
     val isActive: Boolean
         get() = title.isNotBlank() && (isPlaying || isBuffering || trackId.isNotBlank())
+
+    val volumeFloat: Float
+        get() = (volume.coerceIn(0, 100) / 100f)
+
+    fun estimatedPositionMs(serverNowMs: Long): Long {
+        val base = positionMs.coerceAtLeast(0L)
+        val raw = if (isPlaying && !isBuffering && positionUpdatedAt > 0L && serverNowMs > positionUpdatedAt) {
+            base + (serverNowMs - positionUpdatedAt).coerceAtLeast(0L)
+        } else {
+            base
+        }
+        return if (durationMs > 0L) raw.coerceIn(0L, durationMs) else raw
+    }
+
+    fun toDjTrack(): DjTrack = DjTrack(
+        id = trackId,
+        title = title,
+        subtitle = subtitle,
+        artworkUrl = artworkUrl,
+        streamUrl = streamUrl,
+        sourceType = sourceType,
+        durationSec = if (durationMs > 0L) (durationMs / 1000L).toInt() else 0,
+        tags = if (sourceType == DjSourceType.VAULT) "Community Vault" else "",
+        storageProvider = storageProvider,
+        storagePath = storagePath,
+        fileExtension = fileExtension.ifBlank { "mp3" }
+    )
 }
 
 data class LocalDjControlState(
@@ -71,6 +115,8 @@ data class LocalDjControlState(
     val activeChannelId: String? = null,
     val status: DjPlaybackStatus = DjPlaybackStatus.IDLE,
     val musicVolume: Int = 40,
+    val localMuted: Boolean = false,
+    val errorMessage: String? = null,
     val toastMessage: String? = null
 ) {
     val isBroadcasting: Boolean
@@ -166,7 +212,7 @@ object RoomDjRepository {
     }
 
     internal fun cacheFileNameForTrack(track: DjTrack): String = when (track.sourceType) {
-        DjSourceType.VAULT -> SharedMusicRepository.cacheFileName(track.id)
+        DjSourceType.VAULT -> SharedMusicRepository.cacheFileName(track.id, track.fileExtension)
         DjSourceType.AUDIUS -> {
             val safeId = track.id.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "track" }
             "audius_${safeId}.mp3"

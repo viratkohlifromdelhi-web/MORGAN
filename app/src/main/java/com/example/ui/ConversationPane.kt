@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutSine
@@ -29,6 +30,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -103,6 +105,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stairs
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -227,7 +230,14 @@ import com.example.ui.components.MediaPreviewOverlay
 import com.example.ui.components.MediaPreviewOverlayRequest
 import com.example.ui.components.MessageContextOverlay
 import com.example.ui.components.PhotoPreviewMode
+import com.example.ui.components.DockedTypingIndicatorPill
+import com.example.ui.components.DockedTypingMember
 import com.example.ui.components.MessageFeedSkeleton
+import com.example.ui.components.ScrollToBottomActionCluster
+import com.example.ui.components.UnreadMessagePreview
+import com.example.ui.components.distanceFromBottomPxReversed
+import com.example.ui.components.isItemHalfVisible
+import com.example.ui.components.scrollToTrueBottomReversed
 import com.example.ui.components.MidnightCarnivalWallpaper
 import com.example.ui.components.NowPlayingPill
 import com.example.ui.components.PollMessageBlock
@@ -343,6 +353,11 @@ fun ConversationPane(
     precomputedMessageItems: List<UiMessageItem>? = null,
     onMediaPreviewStateChanged: ((MediaPreviewOverlayRequest?) -> Unit)? = null,
     onOpenChatLockFlow: (ChatRoom, com.example.data.PinFlowMode) -> Unit = { _, _ -> },
+    onSendVideoNote: (com.example.video.VideoNoteCaptureResult) -> Unit = {},
+    onRetryVideoNote: (String) -> Unit = {},
+    pendingVideoNotes: List<ChatMessage> = emptyList(),
+    videoNoteUploadProgress: Map<String, Float> = emptyMap(),
+    videoNoteUploadFailed: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -787,8 +802,78 @@ fun ConversationPane(
         }
     }
 
-    val messages = remember(messagesState.messages, currentUserId) {
-        messagesState.messages.filter { currentUserId !in it.deletedForUids }
+    var isVideoNoteMode by remember { mutableStateOf(false) }
+    val videoNoteRecorder = remember(context) { com.example.video.VideoNoteRecorderController(context) }
+    val videoNoteState by videoNoteRecorder.state.collectAsStateWithLifecycle()
+    val videoNoteError by videoNoteRecorder.errorMessage.collectAsStateWithLifecycle()
+    val vnLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var vnPreviewViewRef by remember { mutableStateOf<androidx.camera.view.PreviewView?>(null) }
+
+    LaunchedEffect(videoNoteError) {
+        videoNoteError?.let {
+            onShowSnackbar(it)
+            videoNoteRecorder.clearError()
+        }
+    }
+
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.map { it.key.toString() }.toSet()
+        }.collect { visibleIds ->
+            com.example.video.VideoNotePlayerPool.trimOutside(visibleIds)
+        }
+    }
+
+    DisposableEffect(chat.id) {
+        onDispose {
+            videoNoteRecorder.forceStopOnLifecycleExit()
+            com.example.video.VideoNotePlayerPool.releaseAll()
+        }
+    }
+
+    var pendingVideoNoteScrollTick by remember(chat.id) { mutableIntStateOf(0) }
+
+    val startVideoNoteCapture: () -> Unit = {
+        playbackManager.release()
+        scope.launch {
+            videoNoteRecorder.startSession(
+                lifecycleOwner = vnLifecycleOwner,
+                previewView = vnPreviewViewRef,
+                initialFacing = com.example.video.VideoNoteFacing.FRONT,
+                onAutoSent = { result ->
+                    onSendVideoNote(result)
+                    pendingVideoNoteScrollTick += 1
+                }
+            )
+        }
+    }
+
+    val videoNotePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val camOk = results[Manifest.permission.CAMERA] == true
+        val micOk = results[Manifest.permission.RECORD_AUDIO] == true
+        if (camOk && micOk) {
+            startVideoNoteCapture()
+        } else {
+            onShowSnackbar("Camera & microphone permissions are required for video notes.")
+        }
+    }
+
+    val ensureCamMicAndStartVideoNote: () -> Unit = {
+        val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (camOk && micOk) startVideoNoteCapture()
+        else videoNotePermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+    }
+
+    val messages = remember(messagesState.messages, pendingVideoNotes, currentUserId) {
+        val base = messagesState.messages.filter { currentUserId !in it.deletedForUids }
+        if (pendingVideoNotes.isEmpty()) base
+        else {
+            val serverTempIds = base.mapNotNull { it.clientTempId }.toSet()
+            base + pendingVideoNotes.filter { it.id !in serverTempIds }
+        }
     }
     val filteredMessages = remember(messages, searchQuery) {
         val q = searchQuery.trim()
@@ -805,58 +890,103 @@ fun ConversationPane(
     val latestMessageStableId = messages.lastOrNull()?.id
 
     val density = LocalDensity.current
-    val nearBottomThresholdPx = remember(density) { with(density) { 180.dp.roundToPx() } }
+    val strictBottomThresholdPx = remember(density) { with(density) { 24.dp.roundToPx() } }
+    val showFabThresholdPx = remember(density) { with(density) { 100.dp.roundToPx() } }
+    val nearBottomThresholdPx = remember(density) { with(density) { 140.dp.roundToPx() } }
+    val showTypingBubble = typingMembers.isNotEmpty() && searchQuery.isBlank()
+    val showUploadBubble = uploadState.isUploading || !uploadState.failedError.isNullOrBlank()
+    val feedHeaderItemCount = (if (showTypingBubble) 1 else 0) + (if (showUploadBubble) 1 else 0)
 
     // ReverseLayout = true: index 0 is the bottom-most (newest) item.
-    // Pixel-aware near-bottom detector (180.dp tolerance) using LazyListState layoutInfo.
-    val isNearBottom by remember(listState, nearBottomThresholdPx) {
+    val distanceFromBottomPx by remember(listState) {
+        derivedStateOf { listState.distanceFromBottomPxReversed() }
+    }
+    val isStrictlyAtBottom by remember(listState, strictBottomThresholdPx) {
+        derivedStateOf { distanceFromBottomPx <= strictBottomThresholdPx }
+    }
+    val isNearBottom by remember(listState, nearBottomThresholdPx, feedHeaderItemCount) {
         derivedStateOf {
-            val layoutInfo = listState.layoutInfo
-            if (layoutInfo.totalItemsCount == 0) {
+            val info = listState.layoutInfo
+            if (info.totalItemsCount == 0) {
+                true
+            } else if (distanceFromBottomPx <= nearBottomThresholdPx) {
                 true
             } else {
-                val firstIndex = listState.firstVisibleItemIndex
-                val firstOffsetPx = listState.firstVisibleItemScrollOffset
-                (firstIndex == 0 && firstOffsetPx <= nearBottomThresholdPx) ||
-                    (firstIndex == 1 && firstOffsetPx <= nearBottomThresholdPx / 2)
+                feedHeaderItemCount > 0 &&
+                    listState.firstVisibleItemIndex <= feedHeaderItemCount &&
+                    listState.firstVisibleItemScrollOffset <= nearBottomThresholdPx
             }
         }
     }
-    val showScrollToBottomButton by remember(listState, nearBottomThresholdPx) {
+    val isInlineTypingVisible by remember(listState, showTypingBubble) {
         derivedStateOf {
-            !isNearBottom && listState.layoutInfo.totalItemsCount > 0
+            showTypingBubble && listState.isItemHalfVisible("typing_indicator_bubble")
         }
     }
+    val dockedTypingMembers = remember(typingMembers, chat.participantInfo) {
+        typingMembers.map { m ->
+            val info = chat.participantInfo[m.uid]
+            DockedTypingMember(
+                id = m.uid,
+                name = info?.username?.takeIf { it.isNotBlank() }
+                    ?: info?.displayName?.takeIf { it.isNotBlank() }
+                    ?: m.name,
+                photoUrl = info?.photoURL.orEmpty()
+            )
+        }
+    }
+
     val quietMotion = com.example.ui.theme.LocalReducedMotion.current
     var unseenWhileScrolledUpCount by remember(chat.id) { mutableIntStateOf(0) }
-    var previousLatestMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
-
-    // Reliable true-bottom scroll helper for reverseLayout = true.
-    // Waits a frame so newly inserted/resized bubbles (tall text, photos, game invites)
-    // are measured, scrolls to (0, 0), and settles any residual offset on the next frame.
-    suspend fun scrollToTrueBottom(animated: Boolean) {
-        withFrameNanos { }
-        if (listState.layoutInfo.totalItemsCount <= 0) return
-        if (animated && !quietMotion) {
-            if (listState.firstVisibleItemIndex > 14) {
-                listState.scrollToItem(index = 14, scrollOffset = 0)
-            }
-            listState.animateScrollToItem(index = 0, scrollOffset = 0)
-        } else {
-            listState.scrollToItem(index = 0, scrollOffset = 0)
+    var latestUnreadPreview by remember(chat.id) { mutableStateOf<UnreadMessagePreview?>(null) }
+    var wasNearBottom by remember(chat.id, isOverlayActive) { mutableStateOf(true) }
+    var hasPerformedInitialScroll by remember(chat.id, isOverlayActive) { mutableStateOf(false) }
+    var previousLatestMessageId by remember(chat.id, isOverlayActive) { mutableStateOf<String?>(null) }
+    val showScrollToBottomButton by remember(listState, showFabThresholdPx) {
+        derivedStateOf {
+            listState.layoutInfo.totalItemsCount > 0 &&
+                (distanceFromBottomPx > showFabThresholdPx || unseenWhileScrolledUpCount > 0)
         }
-        withFrameNanos { }
-        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
-            listState.scrollToItem(index = 0, scrollOffset = 0)
+    }
+    val feedAlpha by animateFloatAsState(
+        targetValue = if (hasPerformedInitialScroll || messages.isEmpty() || isSearchOpen || !isOverlayActive) 1f else 0f,
+        animationSpec = tween(durationMillis = if (quietMotion) 0 else 90),
+        label = "chat_feed_initial_anchor_alpha"
+    )
+
+    // Keep wasNearBottom updated strictly when user scrolling settles so dynamic layout
+    // resizes (tall messages, image decode, IME opening) never falsely clear it.
+    LaunchedEffect(listState, chat.id, isOverlayActive) {
+        androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress to isNearBottom }
+            .collect { (scrolling, nearBottomNow) ->
+                if (!scrolling && hasPerformedInitialScroll) {
+                    wasNearBottom = nearBottomNow
+                }
+            }
+    }
+
+    suspend fun scrollToTrueBottom(animated: Boolean) {
+        listState.scrollToTrueBottomReversed(animated = animated, quietMotion = quietMotion)
+    }
+
+    // Clear unread badge & preview strictly when reaching true bottom (<= 24.dp)
+    LaunchedEffect(isStrictlyAtBottom) {
+        if (isStrictlyAtBottom) {
+            unseenWhileScrolledUpCount = 0
+            latestUnreadPreview = null
         }
     }
 
-    LaunchedEffect(isNearBottom) {
-        if (isNearBottom) unseenWhileScrolledUpCount = 0
+    LaunchedEffect(pendingVideoNoteScrollTick) {
+        if (pendingVideoNoteScrollTick > 0) {
+            unseenWhileScrolledUpCount = 0
+            latestUnreadPreview = null
+            wasNearBottom = true
+            scrollToTrueBottom(animated = true)
+        }
     }
 
     val ime = WindowInsets.ime
-    val keyboardVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     val hasDraft by remember(composerTextFlow) {
         composerTextFlow.map { it.isNotEmpty() }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = composerTextFlow.value.isNotEmpty())
@@ -876,56 +1006,98 @@ fun ConversationPane(
         else isTruthDareCollapsed = !isTruthDareCollapsed
     }
 
-    LaunchedEffect(keyboardVisible, chat.id) {
-        if (keyboardVisible && isNearBottom && !listState.isScrollInProgress && messages.isNotEmpty()) {
-            unseenWhileScrolledUpCount = 0
-            scrollToTrueBottom(animated = true)
+    // Guaranteed open-to-latest anchoring (handles cold open, warm overlay reuse, and PIN unlock)
+    LaunchedEffect(chat.id, isOverlayActive, isSearchOpen, messages.isNotEmpty()) {
+        if (!isOverlayActive || isSearchOpen) return@LaunchedEffect
+        if (messages.isEmpty()) {
+            previousLatestMessageId = null
+            return@LaunchedEffect
+        }
+        if (hasPerformedInitialScroll) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { listState.layoutInfo.totalItemsCount }
+            .first { it > 0 }
+        listState.scrollToItem(index = 0, scrollOffset = 0)
+        withFrameNanos { }
+        if (listState.layoutInfo.totalItemsCount > 0 &&
+            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
+        ) {
+            listState.scrollToItem(index = 0, scrollOffset = 0)
+        }
+        unseenWhileScrolledUpCount = 0
+        latestUnreadPreview = null
+        wasNearBottom = true
+        previousLatestMessageId = messages.lastOrNull()?.id
+        hasPerformedInitialScroll = true
+    }
+
+    // Keep pinned to latest message on IME/keyboard resize or viewport height changes
+    LaunchedEffect(chat.id, isOverlayActive, isSearchOpen) {
+        if (!isOverlayActive || isSearchOpen) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow {
+            listState.layoutInfo.viewportEndOffset to ime.getBottom(density)
+        }.distinctUntilChanged().collect {
+            if (hasPerformedInitialScroll && wasNearBottom && !listState.isScrollInProgress && messages.isNotEmpty()) {
+                unseenWhileScrolledUpCount = 0
+                latestUnreadPreview = null
+                scrollToTrueBottom(animated = false)
+            }
         }
     }
 
     LaunchedEffect(chat.id, uploadState.isUploading) {
         if (uploadState.isUploading && isOverlayActive && !isSearchOpen) {
             unseenWhileScrolledUpCount = 0
+            latestUnreadPreview = null
+            wasNearBottom = true
             scrollToTrueBottom(animated = true)
         }
     }
 
-    // Strict Smart Auto-Scroll Policy:
-    // Keyed strictly on chat.id + latestMessageStableId (NEVER messages.size or list reference).
-    // Never scrolls on read receipts (✓ -> ✓✓), reactions, status updates, or delta-sync re-emissions.
-    LaunchedEffect(chat.id, latestMessageStableId) {
-        if (messages.isEmpty() || isSearchOpen || !isOverlayActive) return@LaunchedEffect
+    // Strict Smart Auto-Scroll Policy keyed strictly on (chat.id, latestMessageStableId).
+    // Never scrolls on read receipts, reactions, or delta-sync re-emissions.
+    LaunchedEffect(chat.id, latestMessageStableId, isOverlayActive, hasPerformedInitialScroll) {
+        if (!isOverlayActive || isSearchOpen || !hasPerformedInitialScroll || messages.isEmpty()) return@LaunchedEffect
         val latest = messages.lastOrNull() ?: return@LaunchedEffect
         val previousId = previousLatestMessageId
-        val wasFirstLoad = previousId == null
         val isGenuineNewMessage = latest.id != previousId
         previousLatestMessageId = latest.id
 
         if (!isGenuineNewMessage) return@LaunchedEffect
 
-        if (wasFirstLoad) {
+        if (latest.senderId == currentUserId) {
             unseenWhileScrolledUpCount = 0
-            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
-                scrollToTrueBottom(animated = false)
-            }
-        } else if (latest.senderId == currentUserId) {
-            // Local user sent a message (text, photo, voice note, game invite): ALWAYS reach true bottom
-            unseenWhileScrolledUpCount = 0
+            latestUnreadPreview = null
+            wasNearBottom = true
             scrollToTrueBottom(animated = true)
-        } else if (isNearBottom && !listState.isScrollInProgress) {
-            // Incoming message while within 180.dp of bottom: glide cleanly to the bottom edge
+        } else if (!listState.isScrollInProgress && (isNearBottom || wasNearBottom)) {
             unseenWhileScrolledUpCount = 0
+            latestUnreadPreview = null
+            wasNearBottom = true
             scrollToTrueBottom(animated = true)
         } else {
-            // User is scrolled up reading older messages: pause auto-scroll and increment unread pill
-            val previousIndex = messages.indexOfLast { it.id == previousId }
+            val previousIndex = if (previousId != null) messages.indexOfLast { it.id == previousId } else -1
             unseenWhileScrolledUpCount += if (previousIndex < 0) 1 else (messages.size - previousIndex - 1).coerceAtLeast(1)
+            val senderInfo = chat.participantInfo[latest.senderId]
+            val senderLabel = senderInfo?.username?.takeIf { it.isNotBlank() }
+                ?: senderInfo?.displayName?.takeIf { it.isNotBlank() }
+                ?: latest.senderName
+            val snippet = when {
+                latest.isDeletedEffective -> ""
+                latest.text.isNotBlank() -> latest.text
+                latest.messageType == MessageType.IMAGE -> "Photo"
+                latest.messageType == MessageType.VIDEO -> "Video"
+                latest.messageType == MessageType.AUDIO -> "Voice message"
+                latest.messageType == MessageType.FILE -> latest.fileName?.ifBlank { "Document" } ?: "Document"
+                latest.messageType == MessageType.GIF -> "GIF"
+                else -> "New message"
+            }
+            latestUnreadPreview = UnreadMessagePreview(senderName = senderLabel, snippet = snippet)
         }
     }
 
-    LaunchedEffect(typingMembers.isNotEmpty()) {
-        if (!isSearchOpen && !listState.isScrollInProgress && typingMembers.isNotEmpty() && isNearBottom &&
-            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+    LaunchedEffect(showTypingBubble) {
+        if (showTypingBubble && hasPerformedInitialScroll && !isSearchOpen &&
+            !listState.isScrollInProgress && (isStrictlyAtBottom || wasNearBottom)
         ) {
             scrollToTrueBottom(animated = true)
         }
@@ -1123,6 +1295,18 @@ fun ConversationPane(
         modifier = modifier
             .fillMaxSize()
             .background(chatColors.opaqueBarBg)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Main)
+                        event.changes.forEach { change ->
+                            if (!change.isConsumed) {
+                                change.consume()
+                            }
+                        }
+                    }
+                }
+            }
     ) {
         // Strict 3-tier vertical layout: Opaque Top Bar -> Clipped Message Feed -> Opaque Bottom Composer.
         // Guarantees messages NEVER bleed behind the header or system navigation bar.
@@ -1319,86 +1503,102 @@ fun ConversationPane(
                                     }
                                 }
                             }
-                            when {
-                                isOtherUserBlockedByMe -> {
-                                    Text(
-                                        text = "Blocked",
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontSize = 12.sp,
-                                            lineHeight = 15.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            letterSpacing = 0.sp
-                                        ),
-                                        color = MorganTheme.colors.danger.copy(alpha = 0.85f),
-                                        maxLines = 1
-                                    )
-                                }
-                                isCurrentUserBlockedByOther -> {
-                                    Text(
-                                        text = "Morgan Chat",
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontSize = 12.sp,
-                                            lineHeight = 15.sp,
-                                            letterSpacing = 0.sp
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
-                                }
-                                typingLabel != null -> {
-                                    Text(
-                                        text = typingLabel,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontSize = 12.sp,
-                                            lineHeight = 15.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            fontStyle = FontStyle.Italic,
-                                            letterSpacing = 0.sp
-                                        ),
-                                        color = headerOnlineMint,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.testTag("chat_topbar_typing_status")
-                                    )
-                                }
-                                !chat.isGroup && (dmPresence.isOnline || chat.isDemoChat) -> {
-                                    Text(
-                                        text = "Online",
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontSize = 12.sp,
-                                            lineHeight = 15.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            letterSpacing = 0.sp
-                                        ),
-                                        color = headerOnlineMint,
-                                        maxLines = 1
-                                    )
-                                }
-                                !chat.isGroup && effectiveDmLastSeenMs > 0L -> {
-                                    LiveLastSeenText(
-                                        lastSeenMs = effectiveDmLastSeenMs,
-                                        isActive = isOverlayActive,
-                                        color = headerSecondaryTextColor
-                                    )
-                                }
-                                else -> {
-                                    Text(
-                                        text = subtitle,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontSize = 12.sp,
-                                            lineHeight = 15.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            letterSpacing = 0.sp
-                                        ),
-                                        color = headerSecondaryTextColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                            val subtitleMode = when {
+                                isOtherUserBlockedByMe -> "blocked_by_me"
+                                isCurrentUserBlockedByOther -> "blocked_by_other"
+                                typingLabel != null -> "typing:$typingLabel"
+                                !chat.isGroup && (dmPresence.isOnline || chat.isDemoChat) -> "online"
+                                !chat.isGroup && effectiveDmLastSeenMs > 0L -> "last_seen"
+                                else -> "default"
+                            }
+                            AnimatedContent(
+                                targetState = subtitleMode,
+                                transitionSpec = {
+                                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                                },
+                                label = "chat_topbar_subtitle_crossfade"
+                            ) { mode ->
+                                when {
+                                    mode == "blocked_by_me" -> {
+                                        Text(
+                                            text = "Blocked",
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.SansSerif,
+                                                fontSize = 12.sp,
+                                                lineHeight = 15.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                letterSpacing = 0.sp
+                                            ),
+                                            color = MorganTheme.colors.danger.copy(alpha = 0.85f),
+                                            maxLines = 1
+                                        )
+                                    }
+                                    mode == "blocked_by_other" -> {
+                                        Text(
+                                            text = "Morgan Chat",
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.SansSerif,
+                                                fontSize = 12.sp,
+                                                lineHeight = 15.sp,
+                                                letterSpacing = 0.sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    mode.startsWith("typing:") -> {
+                                        Text(
+                                            text = mode.removePrefix("typing:"),
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.SansSerif,
+                                                fontSize = 12.sp,
+                                                lineHeight = 15.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                fontStyle = FontStyle.Italic,
+                                                letterSpacing = 0.sp
+                                            ),
+                                            color = headerOnlineMint,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.testTag("chat_topbar_typing_status")
+                                        )
+                                    }
+                                    mode == "online" -> {
+                                        Text(
+                                            text = "Online",
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.SansSerif,
+                                                fontSize = 12.sp,
+                                                lineHeight = 15.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                letterSpacing = 0.sp
+                                            ),
+                                            color = headerOnlineMint,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    mode == "last_seen" -> {
+                                        LiveLastSeenText(
+                                            lastSeenMs = effectiveDmLastSeenMs,
+                                            isActive = isOverlayActive,
+                                            color = headerSecondaryTextColor
+                                        )
+                                    }
+                                    else -> {
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.SansSerif,
+                                                fontSize = 12.sp,
+                                                lineHeight = 15.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                letterSpacing = 0.sp
+                                            ),
+                                            color = headerSecondaryTextColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1474,6 +1674,26 @@ fun ConversationPane(
                                     )
                                 }
                             }
+                        }
+
+                        // 1-on-1 DM Live Video Call trigger (strictly opt-in, voice-first for groups)
+                        if (!chat.isGroup && chat.id != ChatSchemaConstants.buildDemoChatId(currentUserId)) {
+                            DmVideoCallHeaderPill(
+                                actionPillBg = actionPillBg,
+                                isDmBlocked = isDmBlocked,
+                                onClick = {
+                                    launchOutgoingDmCall(
+                                        scope = scope,
+                                        context = context,
+                                        chat = chat,
+                                        currentUserId = currentUserId,
+                                        currentUserDisplayName = currentUserDisplayName,
+                                        isDmBlocked = isDmBlocked,
+                                        isVideo = true,
+                                        onShowSnackbar = onShowSnackbar
+                                    )
+                                }
+                            )
                         }
 
                         // Unified Games & Party pill (opens Games & Party sheet in GC with Truth & Dare + Arcade; direct Arcade in 1-on-1 DM)
@@ -1949,172 +2169,28 @@ fun ConversationPane(
                 }
 
                 // Docked Collapsible Group Chat Truth & Dare Live Stage (100% non-blocking above live GC)
-                var tdPrepCompletedForKey by remember(chat.id) { mutableStateOf<String?>(null) }
-                DisposableEffect(isTruthDareActive) {
-                    onDispose {
-                        if (isTruthDareActive) {
-                            com.example.games.ScopedGameAssetLoader.release(com.example.games.MorganGameKind.TRUTH_DARE)
-                        }
-                    }
-                }
-                val promptDraft = androidx.compose.runtime.saveable.rememberSaveable(
-                    chat.id, truthDareSession?.currentRound?.spinStartAtMs, truthDareSession?.currentRound?.askerUid
-                ) { mutableStateOf("") }
-                val approvalSession = truthDareSession?.takeIf {
-                    isTruthDareActive && isOverlayActive && it.status == TruthDareStatus.PERFORMING_APPROVAL
-                }
-                val approvalRound = approvalSession?.currentRound
-                val responseId = androidx.compose.runtime.key(chat.id, approvalRound?.spinStartAtMs,
-                    approvalRound?.promptAtMs, approvalRound?.performerUid) {
-                    val responses = remember {
-                        when {
-                            approvalSession == null || approvalRound == null -> flowOf<String?>(null)
-                            approvalRound.promptAtMs <= 0L -> flowOf<String?>(null)
-                            else -> truthDareRepo.observeResponse(chat.id, approvalRound).catch {
-                                emit(null)
-                                onShowSnackbar("Could not verify replies. Reopen the chat to retry.")
-                            }
-                        }
-                    }
-                    LaunchedEffect(Unit) {
-                        if (approvalSession != null && approvalRound?.promptAtMs == 0L)
-                            truthDareRepo.initializePromptTime(approvalSession)
-                    }
-                    responses.collectAsStateWithLifecycle(initialValue = null).value
-                }
-                DockedStageHost(isTruthDareActive, showTypingPill, pill = {
-                    truthDareSession?.let { session ->
-                        com.example.truthdare.TruthDareTypingPill(session, responseId != null, toggleStage)
-                    }
-                }) {
-                    truthDareSession?.let { activeTd ->
-                        val tdPrepKey = "${activeTd.chatId}_${activeTd.hostUid}_${activeTd.participants.size}"
-                        val needsTdPrep = activeTd.status == com.example.truthdare.TruthDareStatus.SPINNING_PLAYER &&
-                            tdPrepCompletedForKey != tdPrepKey &&
-                            activeTd.completedPerformers.isEmpty() &&
-                            activeTd.currentRound.roundNumber <= 1
-                        if (needsTdPrep) {
-                            val sanitizedTdChatId = chat.id.trim().replace(Regex("[.#$\\[\\]/]"), "_")
-                            com.example.games.GamePrepOverlay(
-                                gameKind = com.example.games.MorganGameKind.TRUTH_DARE,
-                                myUid = currentUserId,
-                                activePlayerUids = activeTd.participants,
-                                rtdbReadyPath = "truth_or_dare/$sanitizedTdChatId/readyPlayers",
-                                participantAvatarUrls = activeTd.players.map { it.photoUrl },
-                                compact = true,
-                                onPrepComplete = { tdPrepCompletedForKey = tdPrepKey }
-                            )
-                        } else {
-                            com.example.truthdare.TruthDareDockedStageCard(
-                                session = activeTd,
-                                currentUserId = currentUserId,
-                                promptDraft = promptDraft,
-                                isCollapsed = isTruthDareCollapsed && peekDraft == null,
-                                audioState = audioState,
-                                onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
-                                onToggleCollapsed = toggleStage,
-                            onSelectChoice = { choice ->
-                                val performerHandle = activeTd.playerByUid(activeTd.currentRound.performerUid)?.mentionHandle
-                                    ?: currentUserDisplayName.substringBefore(" ").ifBlank { "Player" }
-                                val encodedChoice = com.example.truthdare.TruthDareChallengeCodec.encodeChoiceAnnouncement(
-                                    roundNumber = activeTd.currentRound.roundNumber,
-                                    performerName = performerHandle,
-                                    choice = choice
-                                )
-                                scope.launch {
-                                    truthDareRepo.selectChoice(activeTd, choice)
-                                        .onSuccess { onSendTruthDareChallengeMessage(encodedChoice) }
-                                        .onFailure { onShowSnackbar(it.localizedMessage ?: "Choice failed") }
-                                }
-                            },
-                            onPickRandomAsker = {
-                                scope.launch {
-                                    truthDareRepo.pickRandomAsker(activeTd).onFailure { err ->
-                                        onShowSnackbar(err.localizedMessage ?: "Couldn't pick asker")
-                                    }
-                                }
-                            },
-                            onSubmitAskerPrompt = { promptText, audioUrl, durationSec ->
-                                val performerName = activeTd.playerByUid(activeTd.currentRound.performerUid)?.shortFirstName ?: "Player"
-                                val askerName = activeTd.playerByUid(activeTd.currentRound.askerUid)?.shortFirstName
-                                    ?: currentUserDisplayName.substringBefore(" ").ifBlank { "Asker" }
-                                val encodedCard = com.example.truthdare.TruthDareChallengeCodec.encodeChallengeMessage(
-                                    roundNumber = activeTd.currentRound.roundNumber,
-                                    choice = activeTd.currentRound.choice,
-                                    performerName = performerName,
-                                    askerName = askerName,
-                                    promptText = promptText,
-                                    audioUrl = audioUrl,
-                                    audioDurationSec = durationSec
-                                )
-                                scope.launch {
-                                    truthDareRepo.submitAskerPrompt(
-                                        session = activeTd,
-                                        promptText = promptText,
-                                        promptAudioUrl = audioUrl,
-                                        promptAudioDurationSec = durationSec
-                                    ).onSuccess { onSendTruthDareChallengeMessage(encodedCard) }.onFailure { err ->
-                                        onShowSnackbar(err.localizedMessage ?: "Couldn't send challenge")
-                                    }
-                                }
-                            },
-                            responseReady = responseId != null,
-                            onApproveCompletion = {
-                                responseId?.let { id ->
-                                    scope.launch {
-                                        truthDareRepo.approveCompletion(activeTd, currentUserId, id)
-                                            .onFailure { onShowSnackbar(it.localizedMessage ?: "Could not verify the reply.") }
-                                    }
-                                }
-                            },
-                            onSubmitRating = { rating ->
-                                scope.launch { truthDareRepo.submitRating(activeTd, currentUserId, rating) }
-                            },
-                            onSpinNextPlayer = {
-                                scope.launch { truthDareRepo.spinNextPlayer(activeTd) }
-                            },
-                            onOpenLeaderboard = {
-                                scope.launch { truthDareRepo.openLeaderboard(activeTd.chatId) }
-                            },
-                            onSaveLeaderboardToChat = {
-                                val encodedLb = com.example.truthdare.TruthDareChallengeCodec.encodeLeaderboardMessage(
-                                    session = activeTd,
-                                    groupName = chat.displayTitle(currentUserId)
-                                )
-                                onSendTruthDareLeaderboardMessage(encodedLb)
-                                scope.launch { truthDareRepo.markLeaderboardSaved(activeTd.chatId) }
-                            },
-                            onShareFlexCard = {
-                                val myHandle = chat.participantInfo[currentUserId]?.username
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?.let { "@${it.removePrefix("@")}" }
-                                    .orEmpty()
-                                truthDareFlexData = com.example.ui.flex.FlexCardData.TabletopMatchFlex.fromTruthDareSession(
-                                    session = activeTd,
-                                    currentUserId = currentUserId,
-                                    currentUserHandle = myHandle
-                                )
-                            },
-                            onPlayAgain = {
-                                isTruthDareCollapsed = false
-                                scope.launch {
-                                    truthDareRepo.startGroupSession(
-                                        chatId = chat.id,
-                                        hostUid = currentUserId,
-                                        players = truthDarePlayers
-                                    ).onFailure { err ->
-                                        onShowSnackbar(err.localizedMessage ?: "Couldn't restart Truth & Dare")
-                                    }
-                                }
-                            },
-                            onCloseArena = {
-                                scope.launch { truthDareRepo.closeSession(activeTd.chatId) }
-                            },
-                            onShowToast = onShowSnackbar
-                        )
-                        }
-                    }
-                }
+                TruthDareDockedStageHost(
+                    chat = chat,
+                    currentUserId = currentUserId,
+                    currentUserDisplayName = currentUserDisplayName,
+                    isTruthDareActive = isTruthDareActive,
+                    isOverlayActive = isOverlayActive,
+                    showTypingPill = showTypingPill,
+                    isTruthDareCollapsed = isTruthDareCollapsed,
+                    peekDraft = peekDraft,
+                    truthDareSession = truthDareSession,
+                    truthDarePlayers = truthDarePlayers,
+                    truthDareRepo = truthDareRepo,
+                    audioState = audioState,
+                    playbackManager = playbackManager,
+                    scope = scope,
+                    toggleStage = toggleStage,
+                    onExpandStage = { isTruthDareCollapsed = false },
+                    onSendTruthDareChallengeMessage = onSendTruthDareChallengeMessage,
+                    onSendTruthDareLeaderboardMessage = onSendTruthDareLeaderboardMessage,
+                    onSetFlexData = { truthDareFlexData = it },
+                    onShowSnackbar = onShowSnackbar
+                )
 
                 HorizontalDivider(
                     color = topBarHairlineColor,
@@ -2245,8 +2321,15 @@ fun ConversationPane(
                         val latestOnStartReply by rememberUpdatedState(onStartReply)
                         val latestOnToggleReaction by rememberUpdatedState(onToggleReaction)
                         val latestOnRetryFailedMessage by rememberUpdatedState(onRetryFailedMessage)
+                        val latestOnRetryVideoNote by rememberUpdatedState(onRetryVideoNote)
                         val latestOnJoinLudoInvite by rememberUpdatedState(onJoinLudoInvite)
                         val latestOnJoinGameInvite by rememberUpdatedState(onJoinGameInvite)
+                        val latestOnShowSnackbar by rememberUpdatedState(onShowSnackbar)
+                        val latestIsDmBlocked by rememberUpdatedState(
+                            !chat.isGroup && !chat.isDemoChat &&
+                                (isOtherUserBlockedByMe || isCurrentUserBlockedByOther)
+                        )
+                        val latestCurrentDisplayName by rememberUpdatedState(currentUserDisplayName)
 
                         val stableMessageCallbacks = remember(playbackManager, listState, currentUserId, haptics, scope) {
                             MessageRowCallbacks(
@@ -2311,6 +2394,19 @@ fun ConversationPane(
                                     }
                                 },
                                 onRetryFailed = { msgId -> latestOnRetryFailedMessage(msgId) },
+                                onRetryVideoNote = { msgId -> latestOnRetryVideoNote(msgId) },
+                                onStartCallBack = { isVideo ->
+                                    launchOutgoingDmCall(
+                                        scope = scope,
+                                        context = context,
+                                        chat = latestChat,
+                                        currentUserId = currentUserId,
+                                        currentUserDisplayName = latestCurrentDisplayName,
+                                        isDmBlocked = latestIsDmBlocked,
+                                        isVideo = isVideo,
+                                        onShowSnackbar = latestOnShowSnackbar
+                                    )
+                                },
                                 onJoinLudoInvite = { code -> latestOnJoinLudoInvite(code) },
                                 onJoinGameInvite = { invite, done -> latestOnJoinGameInvite(invite, done) },
                                 onShareTruthDareLeaderboardFlex = { parsedLb ->
@@ -2331,7 +2427,7 @@ fun ConversationPane(
                             listState = listState,
                             currentUserId = currentUserId,
                             isGroupChat = chat.isGroup,
-                            showTypingBubble = typingMembers.isNotEmpty() && searchQuery.isBlank(),
+                            showTypingBubble = showTypingBubble,
                             typingLabel = typingLabel,
                             uploadState = uploadState,
                             canLoadOlder = messagesState.canLoadOlder && searchQuery.isBlank(),
@@ -2342,8 +2438,11 @@ fun ConversationPane(
                             onCancelUpload = onCancelUpload,
                             onRetryUpload = if (uploadState.canRetry) onRetryUpload else null,
                             onLoadOlderMessages = onLoadOlderMessages,
+                            videoNoteUploadProgress = videoNoteUploadProgress,
+                            videoNoteUploadFailed = videoNoteUploadFailed,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .graphicsLayer { alpha = feedAlpha }
                                 .then(
                                     when {
                                         (actionTargetMessage != null || infoTargetMessage != null) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> Modifier.blur(10.dp)
@@ -2354,67 +2453,49 @@ fun ConversationPane(
                     }
                 }
 
-                // Floating 42dp Scroll-to-Bottom Arrow Button anchored cleanly above ChatComposerBar
-                androidx.compose.animation.AnimatedVisibility(
+                // Floating Scroll-to-Bottom Arrow Button + unread badge + clickable preview pill
+                ScrollToBottomActionCluster(
                     visible = showScrollToBottomButton && messages.isNotEmpty(),
-                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                    unreadCount = unseenWhileScrolledUpCount,
+                    unreadPreview = latestUnreadPreview,
+                    containerColor = chatColors.opaqueBarBg,
+                    borderColor = chatColors.barHairline,
+                    iconTint = MorganTheme.colors.textPrimary,
+                    contentDescription = stringResource(R.string.chats_scroll_bottom_desc),
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        unseenWhileScrolledUpCount = 0
+                        latestUnreadPreview = null
+                        wasNearBottom = true
+                        scope.launch {
+                            scrollToTrueBottom(animated = true)
+                        }
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 14.dp, bottom = 12.dp)
-                ) {
-                    Box(contentAlignment = Alignment.TopCenter) {
-                        Surface(
-                            onClick = {
-                                FeedbackManager.playUiTap()
-                                unseenWhileScrolledUpCount = 0
-                                scope.launch {
-                                    scrollToTrueBottom(animated = true)
-                                }
-                            },
-                            shape = CircleShape,
-                            color = chatColors.opaqueBarBg,
-                            border = BorderStroke(1.dp, chatColors.barHairline),
-                            shadowElevation = 6.dp,
-                            tonalElevation = 2.dp,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(42.dp)
-                                .testTag("scroll_to_bottom_fab")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = stringResource(R.string.chats_scroll_bottom_desc),
-                                    tint = MorganTheme.colors.textPrimary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                        if (unseenWhileScrolledUpCount > 0) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MorganTheme.colors.primary,
-                                border = BorderStroke(1.5.dp, chatColors.opaqueBarBg),
-                                shadowElevation = 2.dp,
-                                modifier = Modifier
-                                    .offset(y = (-8).dp)
-                                    .testTag("unread_count_badge")
-                            ) {
-                                Text(
-                                    text = if (unseenWhileScrolledUpCount > 99) "99+" else unseenWhileScrolledUpCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    ).withTabularDigits(),
-                                    color = MorganTheme.colors.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                )
             }
+
+            // Docked floating typing pill directly ABOVE the composer whenever someone is typing
+            // and the inline typing bubble inside the LazyColumn is scrolled out of view.
+            DockedTypingIndicatorPill(
+                visible = showTypingBubble && !isInlineTypingVisible,
+                members = dockedTypingMembers,
+                labelOverride = typingLabel,
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    unseenWhileScrolledUpCount = 0
+                    latestUnreadPreview = null
+                    wasNearBottom = true
+                    scope.launch {
+                        scrollToTrueBottom(animated = true)
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.Start)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            )
 
             // 3. Opaque Bottom Composer with @mention autocomplete OR Blocked / Announcement Lock Banner
             val canSendInChat = chat.canSendMessages(currentUserId, isSuperAdmin)
@@ -2722,6 +2803,8 @@ fun ConversationPane(
                         onSendMessage()
                         if (!isEditingExisting) {
                             unseenWhileScrolledUpCount = 0
+                            latestUnreadPreview = null
+                            wasNearBottom = true
                             scope.launch { scrollToTrueBottom(animated = true) }
                         }
                     },
@@ -2746,16 +2829,46 @@ fun ConversationPane(
                         stopped
                             .onSuccess { (file, sec) ->
                                 unseenWhileScrolledUpCount = 0
+                                latestUnreadPreview = null
+                                wasNearBottom = true
                                 onSendVoiceNote(file, sec)
                                 scope.launch { scrollToTrueBottom(animated = true) }
                             }
                             .onFailure { err ->
                                 onShowSnackbar(err.localizedMessage ?: "Recording was too short")
                             }
+                    },
+                    isVideoNoteMode = isVideoNoteMode,
+                    onToggleVideoNoteMode = { isVideoNoteMode = !isVideoNoteMode },
+                    onStartVideoNoteHold = { ensureCamMicAndStartVideoNote() },
+                    onVideoNoteDrag = { dx, dy -> videoNoteRecorder.onDrag(dx, dy) },
+                    onVideoNoteRelease = {
+                        scope.launch {
+                            val result = videoNoteRecorder.onRelease()
+                            if (result != null) {
+                                unseenWhileScrolledUpCount = 0
+                                latestUnreadPreview = null
+                                wasNearBottom = true
+                                onSendVideoNote(result)
+                                scope.launch { scrollToTrueBottom(animated = true) }
+                            }
+                        }
                     }
                 )
             }
         }
+
+        // Circular CameraX Video Note live overlay above chat
+        VideoNoteOverlayHost(
+            state = videoNoteState,
+            videoNoteRecorder = videoNoteRecorder,
+            scope = scope,
+            onPreviewRefChanged = { pv -> vnPreviewViewRef = pv },
+            onAutoSent = { result ->
+                onSendVideoNote(result)
+                pendingVideoNoteScrollTick += 1
+            }
+        )
 
         // 5. Frosted Obsidian Spotlight Long-Press Overlay (Floating Emoji Capsule + Two-Card Menu)
         val contextTarget = remember(actionTargetMessage, messages) {
@@ -2770,101 +2883,327 @@ fun ConversationPane(
                 MessageDeliveryStatus.SENT
             }
         }
-        val seenSummaryText = remember(contextTarget, contextReceiptStatus, chat.readCursors, chat.participantIds, chat.isGroup) {
-            if (contextTarget == null || contextTarget.isDeletedEffective || contextTarget.isSystemMessage) {
-                null
-            } else if (chat.isGroup) {
-                val (seen, total) = chat.seenCountFor(contextTarget)
-                if (total > 0) "Seen $seen/$total" else null
-            } else if (contextTarget.senderId == currentUserId) {
-                when (contextReceiptStatus) {
-                    MessageDeliveryStatus.SEEN -> "Seen"
-                    MessageDeliveryStatus.DELIVERED -> "Delivered"
-                    else -> "Sent"
-                }
-            } else {
-                null
-            }
-        }
-        MessageContextOverlay(
-            target = contextTarget,
-            currentUserId = currentUserId,
-            isPinned = contextTarget?.id != null && contextTarget.id == chat.pinnedMessageId,
-            isGroupChat = chat.isGroup,
-            canEdit = contextTarget?.canBeEditedBy(currentUserId) == true,
-            canPin = chat.canPinMessages(currentUserId, isSuperAdmin),
-            canDeleteForEveryone = contextTarget != null &&
-                !contextTarget.isDeletedEffective &&
-                !contextTarget.isSystemMessage &&
-                (contextTarget.senderId == currentUserId || chat.isGroupAdmin(currentUserId) || isSuperAdmin),
-            receiptStatus = contextReceiptStatus,
-            seenSummary = seenSummaryText,
-            onDismiss = { actionTargetMessage = null },
-            onReact = { msg, emoji -> onToggleReaction(msg.id, emoji) },
-            onInfo = { msg -> infoTargetMessage = msg },
-            onReply = { msg -> onStartReply(msg) },
-            onForward = { msg -> forwardTargetMessage = msg },
-            onCopy = { msg ->
-                val payload = msg.text.ifBlank { msg.mediaUrl.orEmpty() }
-                if (payload.isNotBlank()) {
-                    clipboardManager.setText(AnnotatedString(payload))
-                    onCopyMessage(payload)
-                }
-            },
-            onEdit = { msg -> onStartEditing(msg) },
-            onPinToggle = { msg ->
-                if (chat.pinnedMessageId == msg.id) onUnpinMessage() else onPinMessage(msg)
-            },
-            onDeleteForMe = { msg -> onDeleteMessageForMe(msg) },
-            onDelete = { msg -> onDeleteMessage(msg) },
-            chatTheme = chatTheme
-        )
-    }
-
-    val liveInfoTarget = remember(infoTargetMessage, messages) {
-        infoTargetMessage?.let { target ->
-            messages.firstOrNull { it.id == target.id } ?: target
-        }
-    }
-    liveInfoTarget?.let { msg ->
-        MessageInfoSheet(
-            message = msg,
+        ConversationContextOverlayHost(
+            contextTarget = contextTarget,
+            contextReceiptStatus = contextReceiptStatus,
             chat = chat,
-            currentUserId = currentUserId,
-            onDismiss = { infoTargetMessage = null }
-        )
-    }
-
-    forwardTargetMessage?.let { msg ->
-        ForwardMessageSheet(
-            sourceMessage = msg,
-            chats = allChats,
             currentUserId = currentUserId,
             isSuperAdmin = isSuperAdmin,
-            onSelectChat = { targetChat -> onForwardMessage(msg, targetChat) },
-            onDismiss = { forwardTargetMessage = null }
+            clipboardManager = clipboardManager,
+            chatTheme = chatTheme,
+            onDismiss = { actionTargetMessage = null },
+            onToggleReaction = onToggleReaction,
+            onInfo = { msg -> infoTargetMessage = msg },
+            onStartReply = onStartReply,
+            onForward = { msg -> forwardTargetMessage = msg },
+            onCopyMessage = onCopyMessage,
+            onStartEditing = onStartEditing,
+            onPinMessage = onPinMessage,
+            onUnpinMessage = onUnpinMessage,
+            onDeleteMessageForMe = onDeleteMessageForMe,
+            onDeleteMessage = onDeleteMessage
         )
     }
 
-    pollVotesTarget?.let { poll ->
-        PollVotesDialog(
-            poll = poll,
-            chat = chat,
-            currentUserId = currentUserId,
-            onDismiss = { pollVotesTarget = null }
-        )
-    }
+    ConversationSecondarySheetsHost(
+        infoTargetMessage = infoTargetMessage,
+        forwardTargetMessage = forwardTargetMessage,
+        pollVotesTarget = pollVotesTarget,
+        messages = messages,
+        chat = chat,
+        allChats = allChats,
+        currentUserId = currentUserId,
+        isSuperAdmin = isSuperAdmin,
+        onDismissInfo = { infoTargetMessage = null },
+        onForwardMessage = onForwardMessage,
+        onDismissForward = { forwardTargetMessage = null },
+        onDismissPollVotes = { pollVotesTarget = null }
+    )
 
+    ConversationTrailingDialogsHost(
+        chat = chat,
+        title = title,
+        isOverlayActive = isOverlayActive,
+        isSuperAdmin = isSuperAdmin,
+        showChatLockSettingsSheet = showChatLockSettingsSheet,
+        onDismissChatLockSheet = { showChatLockSettingsSheet = false },
+        onOpenChatLockFlow = onOpenChatLockFlow,
+        isAttachSheetOpen = isAttachSheetOpen,
+        onDismissAttachSheet = { isAttachSheetOpen = false },
+        onTakePhoto = { ensureCameraAndLaunch(false) },
+        onRecordVideo = { ensureCameraAndLaunch(true) },
+        onPickPhoto = launchGalleryPicker,
+        onPickVideo = {
+            videoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+            )
+        },
+        onPickFile = {
+            documentPickerLauncher.launch(
+                arrayOf(
+                    "application/pdf",
+                    "text/plain",
+                    "application/zip",
+                    "application/msword",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                )
+            )
+        },
+        onCreatePoll = onOpenPollModal,
+        onOpenDoodle = onOpenDoodleModal,
+        uploadState = uploadState,
+        pendingMediaDrafts = pendingMediaDrafts,
+        onUpdatePendingMediaDrafts = { pendingMediaDrafts = it },
+        previewSessionNonce = previewSessionNonce,
+        composerTextFlow = composerTextFlow,
+        onAddMoreGallery = launchAddMoreGalleryPicker,
+        onSendMediaBatch = onSendMediaBatch,
+        onMediaPreviewStateChanged = onMediaPreviewStateChanged,
+        mediaViewerPayload = mediaViewerPayload,
+        onDismissMediaViewer = { mediaViewerPayload = null },
+        truthDareFlexData = truthDareFlexData,
+        onDismissFlexData = { truthDareFlexData = null },
+        onShowSnackbar = onShowSnackbar
+    )
+}
+
+@Composable
+private fun TruthDareDockedStageHost(
+    chat: ChatRoom,
+    currentUserId: String,
+    currentUserDisplayName: String,
+    isTruthDareActive: Boolean,
+    isOverlayActive: Boolean,
+    showTypingPill: Boolean,
+    isTruthDareCollapsed: Boolean,
+    peekDraft: String?,
+    truthDareSession: com.example.truthdare.TruthDareSession?,
+    truthDarePlayers: List<com.example.truthdare.TruthDarePlayer>,
+    truthDareRepo: com.example.truthdare.TruthDareRepository,
+    audioState: AudioPlaybackUiState,
+    playbackManager: VoicePlaybackManager,
+    scope: kotlinx.coroutines.CoroutineScope,
+    toggleStage: () -> Unit,
+    onExpandStage: () -> Unit,
+    onSendTruthDareChallengeMessage: (String) -> Unit,
+    onSendTruthDareLeaderboardMessage: (String) -> Unit,
+    onSetFlexData: (com.example.ui.flex.FlexCardData?) -> Unit,
+    onShowSnackbar: (String) -> Unit
+) {
+    var tdPrepCompletedForKey by remember(chat.id) { mutableStateOf<String?>(null) }
+    DisposableEffect(isTruthDareActive) {
+        onDispose {
+            if (isTruthDareActive) {
+                com.example.games.ScopedGameAssetLoader.release(com.example.games.MorganGameKind.TRUTH_DARE)
+            }
+        }
+    }
+    val promptDraft = androidx.compose.runtime.saveable.rememberSaveable(
+        chat.id, truthDareSession?.currentRound?.spinStartAtMs, truthDareSession?.currentRound?.askerUid
+    ) { mutableStateOf("") }
+    val approvalSession = truthDareSession?.takeIf {
+        isTruthDareActive && isOverlayActive && it.status == TruthDareStatus.PERFORMING_APPROVAL
+    }
+    val approvalRound = approvalSession?.currentRound
+    val responseId = androidx.compose.runtime.key(
+        chat.id, approvalRound?.spinStartAtMs,
+        approvalRound?.promptAtMs, approvalRound?.performerUid
+    ) {
+        val responses = remember {
+            when {
+                approvalSession == null || approvalRound == null -> flowOf<String?>(null)
+                approvalRound.promptAtMs <= 0L -> flowOf<String?>(null)
+                else -> truthDareRepo.observeResponse(chat.id, approvalRound).catch {
+                    emit(null)
+                    onShowSnackbar("Could not verify replies. Reopen the chat to retry.")
+                }
+            }
+        }
+        LaunchedEffect(Unit) {
+            if (approvalSession != null && approvalRound?.promptAtMs == 0L)
+                truthDareRepo.initializePromptTime(approvalSession)
+        }
+        responses.collectAsStateWithLifecycle(initialValue = null).value
+    }
+    DockedStageHost(isTruthDareActive, showTypingPill, pill = {
+        truthDareSession?.let { session ->
+            com.example.truthdare.TruthDareTypingPill(session, responseId != null, toggleStage)
+        }
+    }) {
+        truthDareSession?.let { activeTd ->
+            val tdPrepKey = "${activeTd.chatId}_${activeTd.hostUid}_${activeTd.participants.size}"
+            val needsTdPrep = activeTd.status == com.example.truthdare.TruthDareStatus.SPINNING_PLAYER &&
+                tdPrepCompletedForKey != tdPrepKey &&
+                activeTd.completedPerformers.isEmpty() &&
+                activeTd.currentRound.roundNumber <= 1
+            if (needsTdPrep) {
+                val sanitizedTdChatId = chat.id.trim().replace(Regex("[.#$\\[\\]/]"), "_")
+                com.example.games.GamePrepOverlay(
+                    gameKind = com.example.games.MorganGameKind.TRUTH_DARE,
+                    myUid = currentUserId,
+                    activePlayerUids = activeTd.participants,
+                    rtdbReadyPath = "truth_or_dare/$sanitizedTdChatId/readyPlayers",
+                    participantAvatarUrls = activeTd.players.map { it.photoUrl },
+                    compact = true,
+                    onPrepComplete = { tdPrepCompletedForKey = tdPrepKey }
+                )
+            } else {
+                com.example.truthdare.TruthDareDockedStageCard(
+                    session = activeTd,
+                    currentUserId = currentUserId,
+                    promptDraft = promptDraft,
+                    isCollapsed = isTruthDareCollapsed && peekDraft == null,
+                    audioState = audioState,
+                    onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
+                    onToggleCollapsed = toggleStage,
+                    onSelectChoice = { choice ->
+                        val performerHandle = activeTd.playerByUid(activeTd.currentRound.performerUid)?.mentionHandle
+                            ?: currentUserDisplayName.substringBefore(" ").ifBlank { "Player" }
+                        val encodedChoice = com.example.truthdare.TruthDareChallengeCodec.encodeChoiceAnnouncement(
+                            roundNumber = activeTd.currentRound.roundNumber,
+                            performerName = performerHandle,
+                            choice = choice
+                        )
+                        scope.launch {
+                            truthDareRepo.selectChoice(activeTd, choice)
+                                .onSuccess { onSendTruthDareChallengeMessage(encodedChoice) }
+                                .onFailure { onShowSnackbar(it.localizedMessage ?: "Choice failed") }
+                        }
+                    },
+                    onPickRandomAsker = {
+                        scope.launch {
+                            truthDareRepo.pickRandomAsker(activeTd).onFailure { err ->
+                                onShowSnackbar(err.localizedMessage ?: "Couldn't pick asker")
+                            }
+                        }
+                    },
+                    onSubmitAskerPrompt = { promptText, audioUrl, durationSec ->
+                        val performerName = activeTd.playerByUid(activeTd.currentRound.performerUid)?.shortFirstName ?: "Player"
+                        val askerName = activeTd.playerByUid(activeTd.currentRound.askerUid)?.shortFirstName
+                            ?: currentUserDisplayName.substringBefore(" ").ifBlank { "Asker" }
+                        val encodedCard = com.example.truthdare.TruthDareChallengeCodec.encodeChallengeMessage(
+                            roundNumber = activeTd.currentRound.roundNumber,
+                            choice = activeTd.currentRound.choice,
+                            performerName = performerName,
+                            askerName = askerName,
+                            promptText = promptText,
+                            audioUrl = audioUrl,
+                            audioDurationSec = durationSec
+                        )
+                        scope.launch {
+                            truthDareRepo.submitAskerPrompt(
+                                session = activeTd,
+                                promptText = promptText,
+                                promptAudioUrl = audioUrl,
+                                promptAudioDurationSec = durationSec
+                            ).onSuccess { onSendTruthDareChallengeMessage(encodedCard) }.onFailure { err ->
+                                onShowSnackbar(err.localizedMessage ?: "Couldn't send challenge")
+                            }
+                        }
+                    },
+                    responseReady = responseId != null,
+                    onApproveCompletion = {
+                        responseId?.let { id ->
+                            scope.launch {
+                                truthDareRepo.approveCompletion(activeTd, currentUserId, id)
+                                    .onFailure { onShowSnackbar(it.localizedMessage ?: "Could not verify the reply.") }
+                            }
+                        }
+                    },
+                    onSubmitRating = { rating ->
+                        scope.launch { truthDareRepo.submitRating(activeTd, currentUserId, rating) }
+                    },
+                    onSpinNextPlayer = {
+                        scope.launch { truthDareRepo.spinNextPlayer(activeTd) }
+                    },
+                    onOpenLeaderboard = {
+                        scope.launch { truthDareRepo.openLeaderboard(activeTd.chatId) }
+                    },
+                    onSaveLeaderboardToChat = {
+                        val encodedLb = com.example.truthdare.TruthDareChallengeCodec.encodeLeaderboardMessage(
+                            session = activeTd,
+                            groupName = chat.displayTitle(currentUserId)
+                        )
+                        onSendTruthDareLeaderboardMessage(encodedLb)
+                        scope.launch { truthDareRepo.markLeaderboardSaved(activeTd.chatId) }
+                    },
+                    onShareFlexCard = {
+                        val myHandle = chat.participantInfo[currentUserId]?.username
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { "@${it.removePrefix("@")}" }
+                            .orEmpty()
+                        onSetFlexData(
+                            com.example.ui.flex.FlexCardData.TabletopMatchFlex.fromTruthDareSession(
+                                session = activeTd,
+                                currentUserId = currentUserId,
+                                currentUserHandle = myHandle
+                            )
+                        )
+                    },
+                    onPlayAgain = {
+                        onExpandStage()
+                        scope.launch {
+                            truthDareRepo.startGroupSession(
+                                chatId = chat.id,
+                                hostUid = currentUserId,
+                                players = truthDarePlayers
+                            ).onFailure { err ->
+                                onShowSnackbar(err.localizedMessage ?: "Couldn't restart Truth & Dare")
+                            }
+                        }
+                    },
+                    onCloseArena = {
+                        scope.launch { truthDareRepo.closeSession(activeTd.chatId) }
+                    },
+                    onShowToast = onShowSnackbar
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationTrailingDialogsHost(
+    chat: ChatRoom,
+    title: String,
+    isOverlayActive: Boolean,
+    isSuperAdmin: Boolean,
+    showChatLockSettingsSheet: Boolean,
+    onDismissChatLockSheet: () -> Unit,
+    onOpenChatLockFlow: (ChatRoom, com.example.data.PinFlowMode) -> Unit,
+    isAttachSheetOpen: Boolean,
+    onDismissAttachSheet: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onRecordVideo: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onPickVideo: () -> Unit,
+    onPickFile: () -> Unit,
+    onCreatePoll: () -> Unit,
+    onOpenDoodle: () -> Unit,
+    uploadState: MediaUploadState,
+    pendingMediaDrafts: List<PendingMediaDraft>,
+    onUpdatePendingMediaDrafts: (List<PendingMediaDraft>) -> Unit,
+    previewSessionNonce: Int,
+    composerTextFlow: kotlinx.coroutines.flow.StateFlow<String>,
+    onAddMoreGallery: () -> Unit,
+    onSendMediaBatch: (List<PendingMediaDraft>, String) -> Unit,
+    onMediaPreviewStateChanged: ((MediaPreviewOverlayRequest?) -> Unit)?,
+    mediaViewerPayload: MediaViewerPayload?,
+    onDismissMediaViewer: () -> Unit,
+    truthDareFlexData: com.example.ui.flex.FlexCardData?,
+    onDismissFlexData: () -> Unit,
+    onShowSnackbar: (String) -> Unit
+) {
     if (showChatLockSettingsSheet) {
         ChatLockSettingsSheet(
             isSuperAdmin = isSuperAdmin,
-            onDismiss = { showChatLockSettingsSheet = false },
+            onDismiss = onDismissChatLockSheet,
             onChangePin = {
-                showChatLockSettingsSheet = false
+                onDismissChatLockSheet()
                 onOpenChatLockFlow(chat, com.example.data.PinFlowMode.VERIFY_FOR_CHANGE)
             },
             onRemovePin = {
-                showChatLockSettingsSheet = false
+                onDismissChatLockSheet()
                 onOpenChatLockFlow(chat, com.example.data.PinFlowMode.VERIFY_FOR_DELETE)
             }
         )
@@ -2872,28 +3211,14 @@ fun ConversationPane(
 
     if (isAttachSheetOpen) {
         AttachmentPickerSheet(
-            onDismiss = { isAttachSheetOpen = false },
-            onTakePhoto = { ensureCameraAndLaunch(false) },
-            onRecordVideo = { ensureCameraAndLaunch(true) },
-            onPickPhoto = launchGalleryPicker,
-            onPickVideo = {
-                videoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                )
-            },
-            onPickFile = {
-                documentPickerLauncher.launch(
-                    arrayOf(
-                        "application/pdf",
-                        "text/plain",
-                        "application/zip",
-                        "application/msword",
-                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    )
-                )
-            },
-            onCreatePoll = onOpenPollModal,
-            onOpenDoodle = onOpenDoodleModal
+            onDismiss = onDismissAttachSheet,
+            onTakePhoto = onTakePhoto,
+            onRecordVideo = onRecordVideo,
+            onPickPhoto = onPickPhoto,
+            onPickVideo = onPickVideo,
+            onPickFile = onPickFile,
+            onCreatePoll = onCreatePoll,
+            onOpenDoodle = onOpenDoodle
         )
     }
 
@@ -2912,13 +3237,13 @@ fun ConversationPane(
             sawUploadActiveDuringSend = false
             onShowSnackbar(uploadState.failedError)
         } else if (sawUploadActiveDuringSend) {
-            pendingMediaDrafts = emptyList()
+            onUpdatePendingMediaDrafts(emptyList())
             awaitingMediaSendClose = false
             sawUploadActiveDuringSend = false
         } else {
             kotlinx.coroutines.delay(500L)
             if (awaitingMediaSendClose && !uploadState.isUploading) {
-                pendingMediaDrafts = emptyList()
+                onUpdatePendingMediaDrafts(emptyList())
                 awaitingMediaSendClose = false
                 sawUploadActiveDuringSend = false
             }
@@ -2939,13 +3264,13 @@ fun ConversationPane(
             mode = PhotoPreviewMode.COMPOSE,
             onRemoveAt = { idx ->
                 if (!isSendingMedia) {
-                    pendingMediaDrafts = pendingMediaDrafts.filterIndexed { i, _ -> i != idx }
+                    onUpdatePendingMediaDrafts(pendingMediaDrafts.filterIndexed { i, _ -> i != idx })
                 }
             },
-            onAddMore = launchAddMoreGalleryPicker,
+            onAddMore = onAddMoreGallery,
             onDismiss = {
                 if (!isSendingMedia) {
-                    pendingMediaDrafts = emptyList()
+                    onUpdatePendingMediaDrafts(emptyList())
                 }
             },
             onSend = { drafts, caption ->
@@ -2996,14 +3321,14 @@ fun ConversationPane(
             senderName = payload.senderName,
             timestampLabel = payload.timestampLabel,
             caption = payload.caption,
-            onDismiss = { mediaViewerPayload = null }
+            onDismiss = onDismissMediaViewer
         )
     }
 
     truthDareFlexData?.let { flexData ->
         com.example.ui.flex.FlexCardPreviewSheet(
             data = flexData,
-            onDismiss = { truthDareFlexData = null },
+            onDismiss = onDismissFlexData,
             initialPalette = com.example.ui.flex.FlexCardPalette.TERRACOTTA_ZINE
         )
     }
@@ -3102,6 +3427,8 @@ private class MessageRowCallbacks(
     val onReactionChipClick: (ChatMessage, String) -> Unit,
     val onLongPressActions: (ChatMessage) -> Unit,
     val onRetryFailed: (String) -> Unit,
+    val onRetryVideoNote: (String) -> Unit,
+    val onStartCallBack: (Boolean) -> Unit,
     val onJoinLudoInvite: (String) -> Unit,
     val onJoinGameInvite: (com.example.data.ResolvedGameInvite, () -> Unit) -> Unit,
     val onShareTruthDareLeaderboardFlex: (com.example.truthdare.ParsedTruthDareLeaderboard) -> Unit
@@ -3129,6 +3456,8 @@ private fun ChatMessageList(
     onCancelUpload: () -> Unit,
     onRetryUpload: (() -> Unit)?,
     onLoadOlderMessages: () -> Unit,
+    videoNoteUploadProgress: Map<String, Float> = emptyMap(),
+    videoNoteUploadFailed: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -3196,6 +3525,8 @@ private fun ChatMessageList(
                         isHighlighted = highlightedMessageId == item.message.id,
                         audioState = rowAudioState,
                         callbacks = callbacks,
+                        videoNoteProgress = if (item.message.messageType == MessageType.VIDEO_NOTE) videoNoteUploadProgress[item.message.id] else null,
+                        videoNoteFailed = item.message.messageType == MessageType.VIDEO_NOTE && (item.message.isFailedLocal || item.message.id in videoNoteUploadFailed),
                         modifier = Modifier.padding(top = topGap)
                     )
                 }
@@ -3297,7 +3628,12 @@ private fun ChatComposerBar(
     onStartVoiceHold: () -> Unit,
     onLockVoiceRecording: () -> Unit,
     onCancelVoiceRecording: () -> Unit,
-    onSendVoiceRecording: () -> Unit
+    onSendVoiceRecording: () -> Unit,
+    isVideoNoteMode: Boolean = false,
+    onToggleVideoNoteMode: () -> Unit = {},
+    onStartVideoNoteHold: () -> Unit = {},
+    onVideoNoteDrag: (Float, Float) -> Unit = { _, _ -> },
+    onVideoNoteRelease: () -> Unit = {}
 ) {
     val chatColors = MorganThemeDefaults.chatColors
     val composerText by composerTextFlow.collectAsStateWithLifecycle()
@@ -3419,6 +3755,11 @@ private fun ChatComposerBar(
         onLockVoiceRecording = onLockVoiceRecording,
         onCancelVoiceRecording = onCancelVoiceRecording,
         onSendVoiceRecording = onSendVoiceRecording,
+        isVideoNoteMode = isVideoNoteMode,
+        onToggleVideoNoteMode = onToggleVideoNoteMode,
+        onStartVideoNoteHold = onStartVideoNoteHold,
+        onVideoNoteDrag = onVideoNoteDrag,
+        onVideoNoteRelease = onVideoNoteRelease,
         applyBottomInsets = true,
         modifier = Modifier.fillMaxWidth()
     )
@@ -3432,6 +3773,8 @@ private fun SwipeableMessageBubbleRow(
     isHighlighted: Boolean,
     audioState: AudioPlaybackUiState,
     callbacks: MessageRowCallbacks,
+    videoNoteProgress: Float? = null,
+    videoNoteFailed: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val message = item.message
@@ -4249,6 +4592,47 @@ private fun SwipeableMessageBubbleRow(
                                                     text = message.text.ifBlank { "Game Room Invite" },
                                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                                     color = textColor
+                                                )
+                                            }
+                                            MessageType.VIDEO_NOTE -> {
+                                                val vnExpanded by com.example.video.VideoNotePlayerPool.expandedMessageId.collectAsStateWithLifecycle()
+                                                val isVnFailed = videoNoteFailed || message.isFailedLocal
+                                                com.example.video.VideoNoteBubble(
+                                                    message = message,
+                                                    isMine = isOwnMessage,
+                                                    isDecoderAllowed = true,
+                                                    isExpanded = vnExpanded == message.id,
+                                                    uploadProgress = videoNoteProgress,
+                                                    uploadFailed = isVnFailed,
+                                                    onToggleExpand = {
+                                                        val next = if (vnExpanded == message.id) null else message.id
+                                                        com.example.video.VideoNotePlayerPool.setExpandedMessage(next)
+                                                    },
+                                                    onRetryUpload = {
+                                                        if (videoNoteFailed && !message.isFailedLocal) {
+                                                            callbacks.onRetryVideoNote(message.id)
+                                                        } else {
+                                                            onRetryFailed()
+                                                        }
+                                                    },
+                                                    onLongPress = { onLongPressActions() },
+                                                    timestampContent = {
+                                                        MessageMetaStamp(
+                                                            message = message,
+                                                            precomputedTime = precomputedTime,
+                                                            isOwnMessage = isOwnMessage,
+                                                            receiptStatus = receiptStatus,
+                                                            timeColor = timeColor,
+                                                            onRetryFailed = onRetryFailed
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                            MessageType.CALL_EVENT -> {
+                                                com.example.video.CallEventBubble(
+                                                    message = message,
+                                                    isMine = isOwnMessage,
+                                                    onCallBack = { isVideo -> callbacks.onStartCallBack(isVideo) }
                                                 )
                                             }
                                         }
@@ -6070,4 +6454,221 @@ private fun ChatLockSettingsSheet(
         }
     }
 }
+
+private fun launchOutgoingDmCall(
+    scope: kotlinx.coroutines.CoroutineScope,
+    context: android.content.Context,
+    chat: ChatRoom,
+    currentUserId: String,
+    currentUserDisplayName: String,
+    isDmBlocked: Boolean,
+    isVideo: Boolean,
+    onShowSnackbar: (String) -> Unit
+) {
+    if (chat.isGroup || chat.id == ChatSchemaConstants.buildDemoChatId(currentUserId)) return
+    if (isDmBlocked) {
+        onShowSnackbar("Action unavailable")
+        return
+    }
+    val otherUid = chat.participantIds.firstOrNull { it != currentUserId }.orEmpty()
+    if (otherUid.isBlank()) return
+    val otherInfo = chat.participantInfo[otherUid]
+    val myInfo = chat.participantInfo[currentUserId]
+    scope.launch {
+        com.example.call.CallSignalingRepository.startOutgoingCall(
+            context = context,
+            chatId = chat.id,
+            callerUid = currentUserId,
+            callerName = currentUserDisplayName.ifBlank { myInfo?.displayName.orEmpty() }.ifBlank { "Morgan Friend" },
+            callerPhotoUrl = myInfo?.photoURL.orEmpty(),
+            calleeUid = otherUid,
+            calleeName = otherInfo?.displayName.orEmpty().ifBlank { chat.displayTitle(currentUserId) },
+            calleePhotoUrl = otherInfo?.photoURL.orEmpty(),
+            isVideo = isVideo
+        ).onFailure { err ->
+            onShowSnackbar(err.localizedMessage ?: "Could not start call")
+        }
+    }
+}
+
+@Composable
+private fun DmVideoCallHeaderPill(
+    actionPillBg: Color,
+    isDmBlocked: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = actionPillBg,
+        modifier = Modifier
+            .size(36.dp)
+            .testTag("header_pill_video_call")
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Rounded.Videocam,
+                contentDescription = "Start video call",
+                tint = if (isDmBlocked) MorganTheme.colors.textSecondary.copy(alpha = 0.4f)
+                else MorganTheme.colors.textPrimary.copy(alpha = 0.90f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoNoteOverlayHost(
+    state: com.example.video.VideoNoteSessionState,
+    videoNoteRecorder: com.example.video.VideoNoteRecorderController,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onPreviewRefChanged: (androidx.camera.view.PreviewView) -> Unit,
+    onAutoSent: (com.example.video.VideoNoteCaptureResult) -> Unit
+) {
+    com.example.video.VideoNoteOverlay(
+        state = state,
+        onPreviewReady = { pv ->
+            onPreviewRefChanged(pv)
+            videoNoteRecorder.attachPreview(pv)
+        },
+        onFlipCamera = { videoNoteRecorder.flipCamera() },
+        onToggleTorch = { videoNoteRecorder.toggleTorch() },
+        onTogglePause = {
+            if (state.phase == com.example.video.VideoNotePhase.PAUSED) {
+                videoNoteRecorder.resumeRecording()
+            } else {
+                videoNoteRecorder.pauseRecording()
+            }
+        },
+        onCancel = { scope.launch { videoNoteRecorder.cancelAndCleanup() } },
+        onSend = {
+            scope.launch {
+                val result = videoNoteRecorder.sendNow()
+                if (result != null) onAutoSent(result)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ConversationContextOverlayHost(
+    contextTarget: ChatMessage?,
+    contextReceiptStatus: MessageDeliveryStatus,
+    chat: ChatRoom,
+    currentUserId: String,
+    isSuperAdmin: Boolean,
+    clipboardManager: androidx.compose.ui.platform.ClipboardManager,
+    chatTheme: MorganChatTheme,
+    onDismiss: () -> Unit,
+    onToggleReaction: (String, String) -> Unit,
+    onInfo: (ChatMessage) -> Unit,
+    onStartReply: (ChatMessage) -> Unit,
+    onForward: (ChatMessage) -> Unit,
+    onCopyMessage: (String) -> Unit,
+    onStartEditing: (ChatMessage) -> Unit,
+    onPinMessage: (ChatMessage) -> Unit,
+    onUnpinMessage: () -> Unit,
+    onDeleteMessageForMe: (ChatMessage) -> Unit,
+    onDeleteMessage: (ChatMessage) -> Unit
+) {
+    val seenSummaryText = remember(contextTarget, contextReceiptStatus, chat.readCursors, chat.participantIds, chat.isGroup) {
+        if (contextTarget == null || contextTarget.isDeletedEffective || contextTarget.isSystemMessage) {
+            null
+        } else if (chat.isGroup) {
+            val (seen, total) = chat.seenCountFor(contextTarget)
+            if (total > 0) "Seen $seen/$total" else null
+        } else if (contextTarget.senderId == currentUserId) {
+            when (contextReceiptStatus) {
+                MessageDeliveryStatus.SEEN -> "Seen"
+                MessageDeliveryStatus.DELIVERED -> "Delivered"
+                else -> "Sent"
+            }
+        } else {
+            null
+        }
+    }
+    MessageContextOverlay(
+        target = contextTarget,
+        currentUserId = currentUserId,
+        isPinned = contextTarget?.id != null && contextTarget.id == chat.pinnedMessageId,
+        isGroupChat = chat.isGroup,
+        canEdit = contextTarget?.canBeEditedBy(currentUserId) == true,
+        canPin = chat.canPinMessages(currentUserId, isSuperAdmin),
+        canDeleteForEveryone = contextTarget != null &&
+            !contextTarget.isDeletedEffective &&
+            !contextTarget.isSystemMessage &&
+            (contextTarget.senderId == currentUserId || chat.isGroupAdmin(currentUserId) || isSuperAdmin),
+        receiptStatus = contextReceiptStatus,
+        seenSummary = seenSummaryText,
+        onDismiss = onDismiss,
+        onReact = { msg, emoji -> onToggleReaction(msg.id, emoji) },
+        onInfo = onInfo,
+        onReply = onStartReply,
+        onForward = onForward,
+        onCopy = { msg ->
+            val payload = msg.text.ifBlank { msg.mediaUrl.orEmpty() }
+            if (payload.isNotBlank()) {
+                clipboardManager.setText(AnnotatedString(payload))
+                onCopyMessage(payload)
+            }
+        },
+        onEdit = onStartEditing,
+        onPinToggle = { msg ->
+            if (chat.pinnedMessageId == msg.id) onUnpinMessage() else onPinMessage(msg)
+        },
+        onDeleteForMe = onDeleteMessageForMe,
+        onDelete = onDeleteMessage,
+        chatTheme = chatTheme
+    )
+}
+
+@Composable
+private fun ConversationSecondarySheetsHost(
+    infoTargetMessage: ChatMessage?,
+    forwardTargetMessage: ChatMessage?,
+    pollVotesTarget: com.example.data.PollData?,
+    messages: List<ChatMessage>,
+    chat: ChatRoom,
+    allChats: List<ChatRoom>,
+    currentUserId: String,
+    isSuperAdmin: Boolean,
+    onDismissInfo: () -> Unit,
+    onForwardMessage: (ChatMessage, ChatRoom) -> Unit,
+    onDismissForward: () -> Unit,
+    onDismissPollVotes: () -> Unit
+) {
+    val liveInfoTarget = remember(infoTargetMessage, messages) {
+        infoTargetMessage?.let { target ->
+            messages.firstOrNull { it.id == target.id } ?: target
+        }
+    }
+    liveInfoTarget?.let { msg ->
+        MessageInfoSheet(
+            message = msg,
+            chat = chat,
+            currentUserId = currentUserId,
+            onDismiss = onDismissInfo
+        )
+    }
+    forwardTargetMessage?.let { msg ->
+        ForwardMessageSheet(
+            sourceMessage = msg,
+            chats = allChats,
+            currentUserId = currentUserId,
+            isSuperAdmin = isSuperAdmin,
+            onSelectChat = { targetChat -> onForwardMessage(msg, targetChat) },
+            onDismiss = onDismissForward
+        )
+    }
+    pollVotesTarget?.let { poll ->
+        PollVotesDialog(
+            poll = poll,
+            chat = chat,
+            currentUserId = currentUserId,
+            onDismiss = onDismissPollVotes
+        )
+    }
+}
+
+
 

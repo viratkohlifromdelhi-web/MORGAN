@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Groups
@@ -38,7 +39,10 @@ import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import kotlinx.coroutines.launch
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -447,6 +451,135 @@ fun GameVoiceControlSheet(
                                 contentDescription = "Leave voice call",
                                 tint = crimson,
                                 modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Opt-in Video Bubbles Bar: Camera On/Off, Flip Camera, Hide All Video (Data Saver)
+                val videoScope = androidx.compose.runtime.rememberCoroutineScope()
+                val videoCtx = androidx.compose.ui.platform.LocalContext.current
+                val videoCamLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) {
+                        videoScope.launch {
+                            VoiceCallManager.setLocalCameraEnabled(
+                                enabled = true,
+                                profile = com.example.data.VideoEncoderProfile.GAME_BUBBLE
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val camOn = voiceState.isLocalVideoEnabled
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            if (camOn) {
+                                videoScope.launch { VoiceCallManager.setLocalCameraEnabled(false) }
+                            } else {
+                                val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                                    videoCtx,
+                                    android.Manifest.permission.CAMERA
+                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    videoScope.launch {
+                                        VoiceCallManager.setLocalCameraEnabled(
+                                            enabled = true,
+                                            profile = com.example.data.VideoEncoderProfile.GAME_BUBBLE
+                                        )
+                                    }
+                                } else {
+                                    videoCamLauncher.launch(android.Manifest.permission.CAMERA)
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (camOn) accent.copy(alpha = 0.16f) else cardBg,
+                        border = BorderStroke(1.dp, if (camOn) accent.copy(alpha = 0.45f) else colors.textPrimary.copy(alpha = 0.10f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("voice_sheet_camera_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = if (camOn) androidx.compose.material.icons.Icons.Rounded.Videocam else androidx.compose.material.icons.Icons.Rounded.VideocamOff,
+                                contentDescription = if (camOn) "Turn camera off" else "Turn camera on",
+                                tint = if (camOn) accent else colors.textPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (camOn) "Cam On" else "Cam Off",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (camOn) accent else colors.textPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (camOn) {
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                VoiceCallManager.switchCamera()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = cardBg,
+                            border = BorderStroke(1.dp, colors.textPrimary.copy(alpha = 0.10f)),
+                            modifier = Modifier
+                                .height(44.dp)
+                                .testTag("voice_sheet_camera_flip")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Rounded.Cameraswitch,
+                                    contentDescription = "Flip camera",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    val hideRemote = voiceState.hideAllRemoteVideo
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            VoiceCallManager.setHideAllRemoteVideo(!hideRemote)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (hideRemote) amber.copy(alpha = 0.18f) else cardBg,
+                        border = BorderStroke(1.dp, if (hideRemote) amber.copy(alpha = 0.45f) else colors.textPrimary.copy(alpha = 0.10f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("voice_sheet_hide_video_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = if (hideRemote) "Show Video" else "Hide All Video",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (hideRemote) amber else colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

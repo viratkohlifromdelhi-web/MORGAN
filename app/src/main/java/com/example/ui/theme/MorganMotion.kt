@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +40,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -507,6 +509,9 @@ data class SlidingFilterPillItem(
     val key: String,
     val label: String,
     val leadingDotColor: Color? = null,
+    val reserveLeadingDot: Boolean = false,
+    val badgeCount: Int = 0,
+    val reserveBadgeSlot: Boolean = false,
     val testTag: String = ""
 )
 
@@ -514,6 +519,7 @@ data class SlidingFilterPillItem(
  * Horizontally scrollable filter pill bar with a GPU-only `drawBehind` [MorganMotion.GentleDeckSpring]
  * (or 1:1 finger-tracked [pagerProgressProvider]) terracotta capsule sliding cleanly behind
  * constant-weight labels over subtle hairline pill tracks.
+ * Supports fixed-size alpha-driven badge/dot slots so count flips (`0 ↔ 1`) NEVER shift sibling pills.
  */
 @Composable
 fun SlidingFilterPillBar(
@@ -535,81 +541,136 @@ fun SlidingFilterPillBar(
     val unselectedFill = colors.surfaceElevated
     val unselectedBorder = if (colors.isDark) Color(0x1AFFFFFF) else Color(0x14000000)
 
-    Row(
-        modifier = modifier
-            .horizontalScroll(scrollState)
-            .padding(contentPadding)
-            .drawSlidingPillBase(
-                state = deckState,
-                selectedIndex = safeSelected,
-                indicatorColor = activeFill,
-                cornerRadius = 999.dp,
-                unselectedSlotFill = unselectedFill,
-                unselectedSlotBorder = unselectedBorder,
-                pagerProgressProvider = pagerProgressProvider,
-                tabCount = items.size
-            ),
-        horizontalArrangement = Arrangement.spacedBy(itemSpacing),
-        verticalAlignment = Alignment.CenterVertically
+    Box(
+        modifier = modifier.height(44.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
-        items.forEachIndexed { index, item ->
-            val selected = index == safeSelected
-            val fg by animateColorAsState(
-                targetValue = when {
-                    selected -> colors.onPrimary
-                    else -> colors.textSecondary
-                },
-                animationSpec = tween(durationMillis = 120),
-                label = "sliding_filter_fg_${item.key}"
-            )
-            Box(
-                modifier = Modifier
-                    .measureSlidingPillTab(deckState, index)
-                    .height(pillHeight)
-                    .clip(RoundedCornerShape(999.dp))
-                    .morganBounceClick(
-                        pressedScale = 0.968f,
-                        haptic = false,
-                        playSound = false,
-                        onClick = {
-                            if (!selected) {
-                                FeedbackManager.dispatchUi(
-                                    FeedbackEventKind.UI_FILTER_SELECT,
-                                    id = "filter_${item.key}_${FeedbackManager.nextLocalId()}"
+        Row(
+            modifier = Modifier
+                .horizontalScroll(scrollState)
+                .padding(contentPadding)
+                .drawSlidingPillBase(
+                    state = deckState,
+                    selectedIndex = safeSelected,
+                    indicatorColor = activeFill,
+                    cornerRadius = 999.dp,
+                    unselectedSlotFill = unselectedFill,
+                    unselectedSlotBorder = unselectedBorder,
+                    pagerProgressProvider = pagerProgressProvider,
+                    tabCount = items.size
+                ),
+            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEachIndexed { index, item ->
+                val selected = index == safeSelected
+                val fg by animateColorAsState(
+                    targetValue = when {
+                        selected -> colors.onPrimary
+                        else -> colors.textSecondary
+                    },
+                    animationSpec = tween(durationMillis = 120),
+                    label = "sliding_filter_fg_${item.key}"
+                )
+                val badgeAlpha by animateFloatAsState(
+                    targetValue = if (item.badgeCount > 0) 1f else 0f,
+                    animationSpec = tween(durationMillis = 150),
+                    label = "sliding_filter_badge_alpha_${item.key}"
+                )
+                val dotAlpha by animateFloatAsState(
+                    targetValue = if (item.leadingDotColor != null) 1f else 0f,
+                    animationSpec = tween(durationMillis = 150),
+                    label = "sliding_filter_dot_alpha_${item.key}"
+                )
+                var lastNonZeroBadge by remember(item.key) {
+                    mutableIntStateOf(item.badgeCount.coerceAtLeast(1))
+                }
+                if (item.badgeCount > 0) {
+                    lastNonZeroBadge = item.badgeCount
+                }
+                Box(
+                    modifier = Modifier
+                        .measureSlidingPillTab(deckState, index)
+                        .height(pillHeight)
+                        .clip(RoundedCornerShape(999.dp))
+                        .morganBounceClick(
+                            pressedScale = 0.968f,
+                            haptic = false,
+                            playSound = false,
+                            onClick = {
+                                if (!selected) {
+                                    FeedbackManager.dispatchUi(
+                                        FeedbackEventKind.UI_FILTER_SELECT,
+                                        id = "filter_${item.key}_${FeedbackManager.nextLocalId()}"
+                                    )
+                                }
+                                onSelect(index)
+                            }
+                        )
+                        .then(if (item.testTag.isNotBlank()) Modifier.testTag(item.testTag) else Modifier),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (item.reserveLeadingDot || item.leadingDotColor != null) {
+                            val dotTint = when {
+                                selected -> colors.onPrimary
+                                else -> item.leadingDotColor ?: colors.secondary
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .graphicsLayer { alpha = dotAlpha }
+                                    .clip(CircleShape)
+                                    .background(dotTint)
+                            )
+                        }
+                        // Constant FontWeight.SemiBold prevents any pixel-width shift on selection
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.sp
+                            ),
+                            color = fg,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (item.reserveBadgeSlot) {
+                            val badgeBg = if (selected) {
+                                colors.onPrimary.copy(alpha = 0.22f)
+                            } else {
+                                colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
+                            }
+                            val badgeFg = if (selected) colors.onPrimary else colors.primary
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .width(24.dp)
+                                    .height(18.dp)
+                                    .graphicsLayer { alpha = badgeAlpha }
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(badgeBg)
+                            ) {
+                                Text(
+                                    text = if (lastNonZeroBadge > 9) "9+" else lastNonZeroBadge.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ).withTabularDigits(),
+                                    color = badgeFg,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
-                            onSelect(index)
                         }
-                    )
-                    .then(if (item.testTag.isNotBlank()) Modifier.testTag(item.testTag) else Modifier),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (item.leadingDotColor != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (selected) colors.onPrimary else item.leadingDotColor)
-                        )
                     }
-                    // Constant FontWeight.SemiBold prevents any pixel-width shift on selection
-                    Text(
-                        text = item.label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.sp
-                        ),
-                        color = fg,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }

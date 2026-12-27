@@ -66,7 +66,6 @@ object SnakesLaddersDiceEngine {
         val lastAssistedTurnByUid: MutableMap<String, Int> = mutableMapOf(),
         val bigSnakeDropTurnByUid: MutableMap<String, Int> = mutableMapOf(),
         val overshootStreakByUid: MutableMap<String, Int> = mutableMapOf(),
-        val lockedMissStreakByUid: MutableMap<String, Int> = mutableMapOf(),
         var quietGlobalTurns: Int = 0
     )
 
@@ -126,23 +125,6 @@ object SnakesLaddersDiceEngine {
             val turnNum = room.game.turnNumber + 1
             val currentRolls = (tracker.rollCountByUid[rollerUid] ?: 0) + 1
             tracker.rollCountByUid[rollerUid] = currentRolls
-
-            val myStartPos = room.positionOf(rollerUid)
-            // Anti-frustration Home Unlock Guardrail (applies fairly to every player at pos == 0)
-            if (myStartPos == 0) {
-                val missStreak = tracker.lockedMissStreakByUid[rollerUid] ?: 0
-                if (missStreak >= 4) {
-                    // 5th consecutive attempt at Start -> guarantee a 1 so nobody gets stuck indefinitely
-                    consumeFaceFromBagIfPresent(normalizedRoom, rollerUid, 1)
-                    return 1
-                }
-                if (missStreak == 3 && nextUnitDouble() < 0.35) {
-                    // 4th attempt after 3 misses -> gentle lift toward rolling 1
-                    consumeFaceFromBagIfPresent(normalizedRoom, rollerUid, 1)
-                    return 1
-                }
-                return drawFromFairShuffleDeck(normalizedRoom, rollerUid)
-            }
 
             val cfg = _config.value
             val useDirector = cfg.enabled && cfg.engineMode.equals(MODE_DYNAMIC_PACING, ignoreCase = true)
@@ -287,8 +269,6 @@ object SnakesLaddersDiceEngine {
                     tracker.overshootStreakByUid[rollerUid] = 0
                 }
                 SnakesEventType.LOCKED_NEED_ONE -> {
-                    tracker.lockedMissStreakByUid[rollerUid] =
-                        (tracker.lockedMissStreakByUid[rollerUid] ?: 0) + 1
                     tracker.quietGlobalTurns += 1
                 }
                 SnakesEventType.NORMAL, SnakesEventType.TRIPLE_ONE, SnakesEventType.TRIPLE_SIX -> {
@@ -297,20 +277,6 @@ object SnakesLaddersDiceEngine {
                         tracker.overshootStreakByUid[rollerUid] = 0
                     }
                 }
-            }
-            if (roll.finalPos > 0) {
-                tracker.lockedMissStreakByUid[rollerUid] = 0
-            }
-        }
-    }
-
-    private fun consumeFaceFromBagIfPresent(roomKey: String, uid: String, face: Int) {
-        val bagKey = "$roomKey:$uid"
-        val bag = shuffleBags[bagKey] ?: return
-        synchronized(bag) {
-            val idx = bag.indexOf(face)
-            if (idx >= 0) {
-                bag.removeAt(idx)
             }
         }
     }

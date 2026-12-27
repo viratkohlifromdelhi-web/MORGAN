@@ -195,6 +195,8 @@ data class DotsRoom(
 ) {
     val orderedPlayers: List<DotsPlayer>
         get() = players.values.sortedBy { it.seatIndex }
+    val connectedUids: Set<String>
+        get() = connected.filterValues { it }.keys
 }
 
 @Immutable
@@ -258,6 +260,21 @@ object DotsBoardThemePrefs {
  * Pure Dots & Boxes edge validation and box-completion engine.
  */
 object DotsRulesEngine {
+    fun allEdgeKeys(grid: DotsGridSize): List<String> {
+        val keys = ArrayList<String>(grid.totalEdges)
+        for (r in 0..grid.rows) {
+            for (c in 0 until grid.cols) {
+                keys.add("h_${r}_${c}")
+            }
+        }
+        for (r in 0 until grid.rows) {
+            for (c in 0..grid.cols) {
+                keys.add("v_${r}_${c}")
+            }
+        }
+        return keys
+    }
+
     fun isValidEdgeKey(edgeKey: String, grid: DotsGridSize): Boolean {
         val parts = edgeKey.split("_")
         if (parts.size != 3) return false
@@ -304,17 +321,6 @@ object DotsRulesEngine {
             }
         }
         return completed
-    }
-
-    fun allEdgeKeys(grid: DotsGridSize): List<String> {
-        val list = ArrayList<String>(grid.totalEdges)
-        for (r in 0..grid.rows) {
-            for (c in 0 until grid.cols) list.add("h_${r}_${c}")
-        }
-        for (r in 0 until grid.rows) {
-            for (c in 0..grid.cols) list.add("v_${r}_${c}")
-        }
-        return list
     }
 
     fun pickSmartAutoEdge(

@@ -582,6 +582,20 @@ fun AdminChatInspectorScreen(
                                                                 color = textColor
                                                             )
                                                         }
+                                                        MessageType.VIDEO_NOTE -> {
+                                                            Text(
+                                                                text = msg.previewSnippet(),
+                                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                                color = textColor
+                                                            )
+                                                        }
+                                                        MessageType.CALL_EVENT -> {
+                                                            Text(
+                                                                text = msg.previewSnippet(),
+                                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                                color = metaColor
+                                                            )
+                                                        }
                                                     }
                                                 }
 

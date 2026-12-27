@@ -88,6 +88,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -127,8 +128,12 @@ import com.example.data.feedback.FeedbackEvent
 import com.example.data.feedback.FeedbackEventKind
 import com.example.data.feedback.FeedbackOrigin
 import com.example.games.GameHaptics
+import com.example.games.GameChatPresenceManager
+import com.example.games.GameChatPresenceSnapshot
 import com.example.games.GameSoundEngine
 import com.example.games.GameWaitingRoomView
+import com.example.games.ModernRoomChatMessage
+import com.example.games.ModernRoomChatSheet
 import com.example.games.WaitingRoomChatMessage
 import com.example.games.WaitingRoomSeat
 import com.example.games.resolveGameContactPrecedence
@@ -204,6 +209,8 @@ fun ChessGameScreen(
     onRequestRematch: () -> Unit,
     onSendReaction: (String) -> Unit,
     onUpdateWaitingTimeControl: (ChessTimeControl) -> Unit = {},
+    onSwapWaitingSides: () -> Unit = {},
+    onStartWaitingMatch: () -> Unit = {},
     onSendChatMessage: (text: String, stickerId: String, replyTo: ChessChatMessage?) -> Unit,
     onSendDirectInvite: (targetUid: String) -> Unit,
     onSendInviteToChat: (chatId: String, roomCode: String) -> Unit,
@@ -309,6 +316,37 @@ fun ChessGameScreen(
             VoiceCallManager.clearDjToast()
         }
     }
+
+    val presenceScope = rememberCoroutineScope()
+    val isLocalPassAndPlayForPresence = room?.meta?.isLocalPassAndPlay == true
+    val chatPresenceManager = remember(roomCode, currentUserId, isLocalPassAndPlayForPresence) {
+        if (!isLocalPassAndPlayForPresence && roomCode.isNotBlank() && currentUserId.isNotBlank()) {
+            GameChatPresenceManager(
+                roomRoot = ChessRepository.ROOT_ROOMS,
+                roomKey = roomCode.trim().uppercase(),
+                selfUid = currentUserId,
+                selfDisplayName = currentUserName.ifBlank { "Player" },
+                selfColorHex = "",
+                scope = presenceScope
+            )
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(chatPresenceManager, currentUserName) {
+        chatPresenceManager?.updateSelfProfile(
+            displayName = currentUserName.ifBlank { "Player" },
+            colorHex = ""
+        )
+    }
+    DisposableEffect(chatPresenceManager) {
+        chatPresenceManager?.start()
+        onDispose { chatPresenceManager?.leave() }
+    }
+    val chatPresenceFlow = remember(chatPresenceManager) {
+        chatPresenceManager?.snapshot ?: flowOf(GameChatPresenceSnapshot())
+    }
+    val chatPresence by chatPresenceFlow.collectAsStateWithLifecycle(initialValue = GameChatPresenceSnapshot())
 
     LaunchedEffect(isInVoice) {
         FeedbackManager.setVoiceDucking(isInVoice)
@@ -455,11 +493,14 @@ fun ChessGameScreen(
             maxPlayers = 2,
             seats = seats,
             messages = waitingMessages,
-            autoStartsOnFull = true,
+            autoStartsOnFull = false,
+            isSideBySideChessMode = true,
+            lastSeatChange = room.meta.lastSeatChange,
+            onSwapChessSides = onSwapWaitingSides,
             onBack = onMinimizeToChat,
             onInviteFriends = { showInviteSheet = true },
             onSendMessage = { text, stickerId -> onSendChatMessage(text, stickerId, null) },
-            onStartMatch = {},
+            onStartMatch = onStartWaitingMatch,
             onLeaveRoom = onLeaveRoom,
             extraHeaderContent = if (isHost) {
                 {
@@ -1050,6 +1091,8 @@ fun ChessGameScreen(
                 soundEnabled = soundEnabled,
                 hapticsEnabled = hapticsEnabled,
                 unreadChatCount = unreadChatCount,
+                isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                inChatCount = chatPresence.inChatCount,
                 onBack = {
                     if (game.phaseEnum == ChessRoomStatus.PLAYING) showLeaveDialog = true
                     else onLeaveRoom()
@@ -1350,6 +1393,8 @@ fun ChessGameScreen(
                     timeRemainingMs = if (topSide == ChessSide.WHITE) clockSnapshot.whiteMs else clockSnapshot.blackMs,
                     isUnlimited = clockSnapshot.isUnlimited,
                     clockTestTag = "chess_top_clock",
+                    isTypingInChat = chatPresence.isMemberTyping(topPlayer?.uid.orEmpty()),
+                    isInChat = chatPresence.isMemberInChat(topPlayer?.uid.orEmpty()),
                     onPlayerClick = topPlayer?.takeIf { it.uid != currentUserId }?.let { p ->
                         {
                             voicePlayers.firstOrNull { it.uid == p.uid }?.let { openPlayerAction(it) }
@@ -1814,6 +1859,8 @@ fun ChessGameScreen(
                     timeRemainingMs = if (bottomSide == ChessSide.WHITE) clockSnapshot.whiteMs else clockSnapshot.blackMs,
                     isUnlimited = clockSnapshot.isUnlimited,
                     clockTestTag = "chess_bottom_clock",
+                    isTypingInChat = chatPresence.isMemberTyping(bottomPlayer?.uid.orEmpty()),
+                    isInChat = chatPresence.isMemberInChat(bottomPlayer?.uid.orEmpty()),
                     onPlayerClick = bottomPlayer?.takeIf { it.uid != currentUserId }?.let { p ->
                         {
                             voicePlayers.firstOrNull { it.uid == p.uid }?.let { openPlayerAction(it) }
@@ -2158,23 +2205,67 @@ fun ChessGameScreen(
             )
         }
 
-        // Non-Blocking Half-Height In-Game Chat Sheet with Swipe/Tap Quote-Reply & imePadding()
+        // Modern Compact Floating Room Chat Sheet with live Typing & In Chat presence
         if (showChatSheet) {
-            ChessInGameChatSheet(
-                messages = room.chat,
+            val modernMessages = remember(room.chat, room.players, room.meta.hostUid) {
+                room.chat.map { m ->
+                    val sender = room.players[m.senderUid]
+                    ModernRoomChatMessage(
+                        id = m.id,
+                        senderUid = m.senderUid,
+                        senderName = m.senderName.ifBlank { sender?.bestName ?: "Player" },
+                        text = m.text,
+                        stickerId = m.stickerId,
+                        timestampMs = m.timestamp,
+                        isSystem = m.isSystem,
+                        accentColorHex = if (m.senderUid == room.meta.hostUid) "#34D399" else "#EAB308",
+                        photoUrl = sender?.avatarUrl.orEmpty(),
+                        replyToSenderName = m.replyToSenderName,
+                        replyToText = m.replyToText
+                    )
+                }
+            }
+            ModernRoomChatSheet(
+                messages = modernMessages,
                 currentUserId = currentUserId,
-                opponentName = oppPlayer?.bestName ?: oppSide.label,
-                initialReplyTarget = pendingReplyTarget,
-                onSendMessage = { text, stickerId, replyTo ->
-                    onSendChatMessage(text, stickerId, replyTo)
+                quickTaunts = listOf("GG", "Nice move!", "Oops 😅", "Rematch?", "Good luck!"),
+                presenceSnapshot = chatPresence,
+                subtitleOverride = "vs ${oppPlayer?.bestName ?: oppSide.label}",
+                playerCount = room.players.size,
+                onDraftChanged = { chatPresenceManager?.onDraftChanged(it) },
+                onClearTyping = { chatPresenceManager?.clearTyping() },
+                onSetInChat = { chatPresenceManager?.setInChat(it) },
+                replyTargetLabel = pendingReplyTarget?.senderName,
+                replyTargetSnippet = pendingReplyTarget?.text?.ifBlank { if (pendingReplyTarget?.stickerId?.isNotBlank() == true) "Sticker" else "" },
+                onCancelReply = { pendingReplyTarget = null },
+                onMessageTapForReply = { tapped ->
+                    pendingReplyTarget = room.chat.firstOrNull { it.id == tapped.id }
+                },
+                onSendMessage = { text ->
+                    onSendChatMessage(text, "", pendingReplyTarget)
                     pendingReplyTarget = null
                 },
                 onDismiss = {
                     showChatSheet = false
                     pendingReplyTarget = null
-                }
+                },
+                sheetTestTag = "chess_in_game_chat_sheet"
             )
         }
+
+        com.example.video.GameVideoBubblesOverlay(
+            gameKey = "chess",
+            participants = remember(voicePlayers) {
+                voicePlayers.map { vp ->
+                    com.example.video.GameVideoParticipantMeta(
+                        uid = vp.uid,
+                        displayName = vp.name,
+                        ringColor = vp.accentColor
+                    )
+                }
+            },
+            onToggleRemoteMute = { targetUid -> VoiceCallManager.toggleLocalMute(targetUid) }
+        )
 
         if (showRoomDjSheet) {
             RoomDjSheet(
@@ -2298,6 +2389,8 @@ private fun ChessCompactPlayerStrip(
     timeRemainingMs: Long,
     isUnlimited: Boolean,
     clockTestTag: String,
+    isTypingInChat: Boolean = false,
+    isInChat: Boolean = false,
     onPlayerClick: (() -> Unit)? = null
 ) {
     val colors = MorganTheme.colors
@@ -2385,6 +2478,24 @@ private fun ChessCompactPlayerStrip(
                     color = colors.textSecondary,
                     maxLines = 1
                 )
+                if (isTypingInChat || isInChat) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF34D399).copy(alpha = 0.16f),
+                        border = BorderStroke(0.7.dp, Color(0xFF34D399).copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = if (isTypingInChat) "Typing..." else "In chat",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = if (isTypingInChat) FontWeight.Bold else FontWeight.SemiBold
+                            ),
+                            color = Color(0xFF34D399),
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
             }
 
             Row(

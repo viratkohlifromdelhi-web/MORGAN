@@ -4,9 +4,14 @@ import com.example.data.MAX_ROOM_CHAT_MESSAGES
 import com.example.data.NonRetryableRoomConflict
 import com.example.data.RoomTxOutcome
 import com.example.data.applyPathUpdates
+import com.example.data.childPath
 import com.example.data.commitRoomTransactionWithRetry
 import com.example.data.commitSeat
 import com.example.data.pruneRoomChat
+import com.example.games.FirstTurnMode
+import com.example.games.RoomSeatChangeEvent
+import com.example.games.RoomSeatPlanner
+import com.example.games.SeatPlanResult
 
 import android.util.Log
 import com.example.data.AppAuditLogger
@@ -437,7 +442,9 @@ class SnakesRepository(
                     "status" to SnakesRoomStatus.WAITING.wire,
                     "createdAt" to nowMs,
                     "lastActivityAt" to nowMs,
-                    "isSoloBot" to false
+                    "isSoloBot" to false,
+                    "hasCustomSeatOrder" to false,
+                    "firstTurnMode" to FirstTurnMode.RANDOM.wire
                 ),
                 "players" to mapOf(
                     hostUid to mapOf(
@@ -446,6 +453,7 @@ class SnakesRepository(
                         "displayName" to safeName,
                         "photoUrl" to photoUrl.trim(),
                         "seat" to 0,
+                        "colorIndex" to 0,
                         "isBot" to false,
                         "joinedAt" to nowMs,
                         "isOnline" to true,
@@ -528,8 +536,14 @@ class SnakesRepository(
                     return Result.failure(IllegalStateException("Room #$roomCode is full."))
                 }
                 val takenSeats = activePlayers.map { it.seat }.toSet()
+                val takenColors = activePlayers.map { it.colorIndex }.toSet()
                 val freeSeat = (0 until parsed.meta.maxPlayers).firstOrNull { it !in takenSeats }
                     ?: return Result.failure(IllegalStateException("No seats remaining in #$roomCode."))
+                val freeColor = if (freeSeat !in takenColors) {
+                    freeSeat
+                } else {
+                    (0..5).firstOrNull { it !in takenColors } ?: freeSeat
+                }
                 val safeName = displayName.trim().ifBlank { username.trim().removePrefix("@").ifBlank { "Player" } }
                 val updates = mapOf<String, Any>(
                     "players/$uid" to mapOf(
@@ -538,6 +552,7 @@ class SnakesRepository(
                         "displayName" to safeName,
                         "photoUrl" to photoUrl.trim(),
                         "seat" to freeSeat,
+                        "colorIndex" to freeColor,
                         "isBot" to false,
                         "joinedAt" to nowMs,
                         "isOnline" to true,
@@ -581,7 +596,11 @@ class SnakesRepository(
             val db = requireRtdb()
             val roomCode = room.meta.roomCode
             val nowMs = System.currentTimeMillis()
-            val firstPlayer = ordered.first()
+            val firstPlayer = RoomSeatPlanner.resolveSnakesStartingPlayer(
+                activePlayers = ordered,
+                firstTurnMode = room.meta.firstTurnModeEnum,
+                randomIndexPicker = { size -> codeRng.nextInt(size) }
+            ) ?: ordered.first()
             val resetPositions = ordered.associate { it.uid to 0 }
             val updates = mapOf<String, Any>(
                 "meta/status" to SnakesRoomStatus.PLAYING.wire,
@@ -623,6 +642,246 @@ class SnakesRepository(
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    /**
+     * Host-only atomic RTDB transaction to assign a Snakes & Ladders token color independently of turn order.
+     */
+    suspend fun assignPlayerColor(
+        roomCode: String,
+        actorUid: String,
+        targetUid: String,
+        targetColorIndex: Int
+    ): Result<RoomSeatChangeEvent?> {
+        return try {
+            val db = requireRtdb()
+            var committedEvent: RoomSeatChangeEvent? = null
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+                val metaData = data.child("meta")
+                val hostUid = (metaData.child("hostUid").value as? String).orEmpty()
+                val status = SnakesRoomStatus.fromWire(metaData.child("status").value as? String)
+                val prevSeq = (metaData.child("lastSeatChange").child("seq").value as? Number)?.toLong() ?: 0L
+                val playersMap = parseSnakesPlayersFromMutable(data.child("players"))
+                val plan = RoomSeatPlanner.planSnakesColorAssign(
+                    hostUid = hostUid,
+                    status = status,
+                    players = playersMap,
+                    actorUid = actorUid,
+                    targetUid = targetUid,
+                    targetColorIndex = targetColorIndex,
+                    prevEventSeq = prevSeq,
+                    nowMs = System.currentTimeMillis()
+                )
+                when (plan) {
+                    is SeatPlanResult.Rejected -> RoomTxOutcome.Abort(plan.reason, retryable = false)
+                    is SeatPlanResult.NoChange -> {
+                        committedEvent = null
+                        RoomTxOutcome.Applied
+                    }
+                    is SeatPlanResult.Applied -> {
+                        val mutation = plan.value
+                        val updates = LinkedHashMap<String, Any?>()
+                        mutation.updatedColors.forEach { (uidKey, colorIdx) ->
+                            updates["players/$uidKey/colorIndex"] = colorIdx
+                        }
+                        updates["meta/hasCustomSeatOrder"] = mutation.hasCustomSeatOrder
+                        updates["meta/lastSeatChange"] = mutation.event.toWireMap()
+                        updates["meta/lastActivityAt"] = System.currentTimeMillis()
+                        data.applyPathUpdates(updates)
+                        committedEvent = mutation.event
+                        RoomTxOutcome.Applied
+                    }
+                }
+            }
+            Result.success(committedEvent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Host-only atomic RTDB transaction to reorder a player's turn-order seat independently of token color.
+     */
+    suspend fun movePlayerToSeat(
+        roomCode: String,
+        actorUid: String,
+        targetUid: String,
+        targetSeatIndex: Int
+    ): Result<RoomSeatChangeEvent?> {
+        return try {
+            val db = requireRtdb()
+            var committedEvent: RoomSeatChangeEvent? = null
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+                val metaData = data.child("meta")
+                val hostUid = (metaData.child("hostUid").value as? String).orEmpty()
+                val status = SnakesRoomStatus.fromWire(metaData.child("status").value as? String)
+                val maxPlayers = ((metaData.child("maxPlayers").value as? Number)?.toInt() ?: 4).coerceIn(2, 6)
+                val prevSeq = (metaData.child("lastSeatChange").child("seq").value as? Number)?.toLong() ?: 0L
+                val playersMap = parseSnakesPlayersFromMutable(data.child("players"))
+                val plan = RoomSeatPlanner.planSnakesSeatMove(
+                    hostUid = hostUid,
+                    status = status,
+                    maxPlayers = maxPlayers,
+                    players = playersMap,
+                    actorUid = actorUid,
+                    targetUid = targetUid,
+                    targetSeatIndex = targetSeatIndex,
+                    prevEventSeq = prevSeq,
+                    nowMs = System.currentTimeMillis()
+                )
+                when (plan) {
+                    is SeatPlanResult.Rejected -> RoomTxOutcome.Abort(plan.reason, retryable = false)
+                    is SeatPlanResult.NoChange -> {
+                        committedEvent = null
+                        RoomTxOutcome.Applied
+                    }
+                    is SeatPlanResult.Applied -> {
+                        val mutation = plan.value
+                        val updates = LinkedHashMap<String, Any?>()
+                        mutation.updatedSeats.forEach { (uidKey, newSeat) ->
+                            updates["players/$uidKey/seat"] = newSeat
+                        }
+                        updates["meta/hasCustomSeatOrder"] = mutation.hasCustomSeatOrder
+                        updates["meta/lastSeatChange"] = mutation.event.toWireMap()
+                        updates["meta/lastActivityAt"] = System.currentTimeMillis()
+                        data.applyPathUpdates(updates)
+                        committedEvent = mutation.event
+                        RoomTxOutcome.Applied
+                    }
+                }
+            }
+            Result.success(committedEvent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Host-only atomic RTDB transaction to swap two players' turn-order positions and (by default) token colors.
+     */
+    suspend fun swapPlayersPositionAndColor(
+        roomCode: String,
+        actorUid: String,
+        uidA: String,
+        uidB: String,
+        swapColors: Boolean = true
+    ): Result<RoomSeatChangeEvent?> {
+        return try {
+            val db = requireRtdb()
+            var committedEvent: RoomSeatChangeEvent? = null
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+                val metaData = data.child("meta")
+                val hostUid = (metaData.child("hostUid").value as? String).orEmpty()
+                val status = SnakesRoomStatus.fromWire(metaData.child("status").value as? String)
+                val prevSeq = (metaData.child("lastSeatChange").child("seq").value as? Number)?.toLong() ?: 0L
+                val playersMap = parseSnakesPlayersFromMutable(data.child("players"))
+                val plan = RoomSeatPlanner.planSnakesPlayerSwap(
+                    hostUid = hostUid,
+                    status = status,
+                    players = playersMap,
+                    actorUid = actorUid,
+                    uidA = uidA,
+                    uidB = uidB,
+                    swapColors = swapColors,
+                    prevEventSeq = prevSeq,
+                    nowMs = System.currentTimeMillis()
+                )
+                when (plan) {
+                    is SeatPlanResult.Rejected -> RoomTxOutcome.Abort(plan.reason, retryable = false)
+                    is SeatPlanResult.NoChange -> {
+                        committedEvent = null
+                        RoomTxOutcome.Applied
+                    }
+                    is SeatPlanResult.Applied -> {
+                        val mutation = plan.value
+                        val updates = LinkedHashMap<String, Any?>()
+                        mutation.updatedSeats.forEach { (uidKey, newSeat) ->
+                            updates["players/$uidKey/seat"] = newSeat
+                        }
+                        mutation.updatedColors.forEach { (uidKey, newColor) ->
+                            updates["players/$uidKey/colorIndex"] = newColor
+                        }
+                        updates["meta/hasCustomSeatOrder"] = mutation.hasCustomSeatOrder
+                        updates["meta/lastSeatChange"] = mutation.event.toWireMap()
+                        updates["meta/lastActivityAt"] = System.currentTimeMillis()
+                        data.applyPathUpdates(updates)
+                        committedEvent = mutation.event
+                        RoomTxOutcome.Applied
+                    }
+                }
+            }
+            Result.success(committedEvent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFirstTurnMode(
+        roomCode: String,
+        actorUid: String,
+        mode: FirstTurnMode
+    ): Result<Unit> {
+        return try {
+            val db = requireRtdb()
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+                val metaData = data.child("meta")
+                val hostUid = (metaData.child("hostUid").value as? String).orEmpty()
+                val status = SnakesRoomStatus.fromWire(metaData.child("status").value as? String)
+                if (actorUid.isBlank() || actorUid != hostUid) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort(
+                        RoomSeatPlanner.ERR_HOST_ONLY,
+                        retryable = false
+                    )
+                }
+                if (status != SnakesRoomStatus.WAITING) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort(
+                        RoomSeatPlanner.ERR_LOCKED_STARTED,
+                        retryable = false
+                    )
+                }
+                data.applyPathUpdates(
+                    mapOf(
+                        "meta/firstTurnMode" to mode.wire,
+                        "meta/lastActivityAt" to System.currentTimeMillis()
+                    )
+                )
+                RoomTxOutcome.Applied
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun parseSnakesPlayersFromMutable(playersData: MutableData): Map<String, SnakesPlayer> {
+        val out = LinkedHashMap<String, SnakesPlayer>()
+        for (child in playersData.children) {
+            val uid = child.key?.trim().orEmpty()
+            if (uid.isBlank()) continue
+            val seat = ((child.child("seat").value as? Number)?.toInt() ?: out.size).coerceIn(0, 5)
+            val colorIndex = ((child.child("colorIndex").value as? Number)?.toInt() ?: seat).coerceIn(0, 5)
+            val statusVal = (child.child("status").value as? String)?.trim().orEmpty().ifBlank { "ACTIVE" }
+            val removed = child.child("removedByHost").value as? Boolean ?: false
+            out[uid] = SnakesPlayer(
+                uid = uid,
+                username = (child.child("username").value as? String)?.trim().orEmpty(),
+                displayName = (child.child("displayName").value as? String)?.trim().orEmpty(),
+                photoUrl = (child.child("photoUrl").value as? String)?.trim().orEmpty(),
+                seat = seat,
+                status = statusVal,
+                removedByHost = removed,
+                colorIndex = colorIndex
+            )
+        }
+        return out
     }
 
     /**
@@ -1131,7 +1390,10 @@ class SnakesRepository(
             lastActivityAt = (metaSnap.child("lastActivityAt").value as? Number)?.toLong() ?: 0L,
             closedAt = (metaSnap.child("closedAt").value as? Number)?.toLong() ?: 0L,
             closedReason = (metaSnap.child("closedReason").value as? String)?.trim().orEmpty(),
-            isSoloBot = metaSnap.child("isSoloBot").value as? Boolean ?: false
+            isSoloBot = metaSnap.child("isSoloBot").value as? Boolean ?: false,
+            hasCustomSeatOrder = metaSnap.child("hasCustomSeatOrder").value as? Boolean ?: false,
+            firstTurnMode = (metaSnap.child("firstTurnMode").value as? String)?.trim().orEmpty().ifBlank { FirstTurnMode.RANDOM.wire },
+            lastSeatChange = RoomSeatChangeEvent.fromSnapshot(metaSnap.child("lastSeatChange"))
         )
 
         val connected = LinkedHashSet<String>()
@@ -1154,18 +1416,21 @@ class SnakesRepository(
             }
             val statusVal = (child.child("status").value as? String)?.trim().orEmpty().ifBlank { "ACTIVE" }
             val removedFlag = child.child("removedByHost").value as? Boolean ?: false
+            val parsedSeat = ((child.child("seat").value as? Number)?.toInt() ?: players.size).coerceIn(0, 5)
+            val parsedColor = ((child.child("colorIndex").value as? Number)?.toInt() ?: parsedSeat).coerceIn(0, 5)
             players[pUid] = SnakesPlayer(
                 uid = pUid,
                 username = (child.child("username").value as? String)?.trim().orEmpty(),
                 displayName = (child.child("displayName").value as? String)?.trim().orEmpty(),
                 photoUrl = (child.child("photoUrl").value as? String)?.trim().orEmpty(),
-                seat = ((child.child("seat").value as? Number)?.toInt() ?: players.size).coerceIn(0, 5),
+                seat = parsedSeat,
                 isBot = isBot,
                 joinedAt = (child.child("joinedAt").value as? Number)?.toLong() ?: 0L,
                 isOnline = isOnlineVal && !removedFlag && !statusVal.equals("LEFT", ignoreCase = true),
                 lastSeen = (child.child("lastSeen").value as? Number)?.toLong() ?: 0L,
                 status = statusVal,
-                removedByHost = removedFlag
+                removedByHost = removedFlag,
+                colorIndex = parsedColor
             )
         }
 

@@ -14,9 +14,11 @@ object OptimisticMessageMerger {
     ): List<ChatMessage> {
         val liveIds = live.asSequence().map { it.id }.toHashSet()
         val dedupedOlder = older.filter { it.id !in liveIds }
-        val combinedServer = (dedupedOlder + live).sortedBy {
-            it.createdAt?.toDate()?.time ?: Long.MAX_VALUE
-        }
+        val orderComparator = compareBy<ChatMessage>(
+            { it.serverTimestampMs.takeIf { ts -> ts > 0L } ?: it.createdAt?.toDate()?.time ?: Long.MAX_VALUE },
+            { it.id }
+        )
+        val combinedServer = (dedupedOlder + live).sortedWith(orderComparator)
 
         val remainingOptimistic = optimistic.filter { local ->
             if (local.id in liveIds) return@filter false
@@ -24,9 +26,9 @@ object OptimisticMessageMerger {
             // repeated short texts (e.g. "ok", "hi") never vanish before server confirmation.
             if (!local.id.startsWith("pending_")) return@filter true
             // Fallback match only when a legacy local pending_ ID was replaced by a server ID
-            val localMs = local.createdAt?.toDate()?.time ?: 0L
+            val localMs = local.serverTimestampMs.takeIf { ts -> ts > 0L } ?: local.createdAt?.toDate()?.time ?: 0L
             val alreadyConfirmedByPayload = !local.isFailedLocal && live.any { serverMsg ->
-                val serverMs = serverMsg.createdAt?.toDate()?.time ?: 0L
+                val serverMs = serverMsg.serverTimestampMs.takeIf { ts -> ts > 0L } ?: serverMsg.createdAt?.toDate()?.time ?: 0L
                 val closeInTime = localMs == 0L || serverMs == 0L || kotlin.math.abs(serverMs - localMs) <= 15_000L
                 closeInTime &&
                     serverMsg.senderId == local.senderId &&
@@ -36,9 +38,12 @@ object OptimisticMessageMerger {
                     !serverMsg.deleted
             }
             !alreadyConfirmedByPayload
-        }
+        }.sortedWith(orderComparator)
 
-        return combinedServer + remainingOptimistic
+        return ArrayList<ChatMessage>(combinedServer.size + remainingOptimistic.size).apply {
+            addAll(combinedServer)
+            addAll(remainingOptimistic)
+        }.toList()
     }
 
     fun markFailed(

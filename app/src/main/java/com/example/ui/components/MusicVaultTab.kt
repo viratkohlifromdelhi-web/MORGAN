@@ -132,6 +132,7 @@ fun MusicVaultTab(
     var draftTitle by remember { mutableStateOf("") }
     var draftArtist by remember { mutableStateOf("") }
     var uploadProgress by remember { mutableStateOf<VaultUploadProgress?>(null) }
+    var failedUploadInfo by remember { mutableStateOf<Triple<PickedMp3Draft, String, String>?>(null) }
     var trackPendingDelete by remember { mutableStateOf<SharedTrack?>(null) }
     var isDeletingTrack by remember { mutableStateOf(false) }
 
@@ -182,11 +183,11 @@ fun MusicVaultTab(
             Toast.makeText(context, "Finish current upload before adding another track.", Toast.LENGTH_SHORT).show()
         } else {
             runCatching {
-                openMp3Launcher.launch(arrayOf("audio/mpeg", "audio/mp3"))
+                openMp3Launcher.launch(SharedMusicRepository.SUPPORTED_PICKER_MIME_TYPES)
             }.onFailure { err ->
                 Toast.makeText(
                     context,
-                    "Could not open MP3 picker: ${err.localizedMessage ?: "unavailable"}",
+                    "Could not open audio picker: ${err.localizedMessage ?: "unavailable"}",
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -294,7 +295,7 @@ fun MusicVaultTab(
                         )
                     }
                     Text(
-                        text = "Add MP3",
+                        text = "Add Audio",
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.5.sp
@@ -363,6 +364,71 @@ fun MusicVaultTab(
             }
         }
 
+        // 2b. Inline retry chip when an upload drops so user can retry immediately
+        val retryUpload = failedUploadInfo
+        AnimatedVisibility(
+            visible = retryUpload != null && uploadProgress == null,
+            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+            exit = shrinkVertically(tween(160)) + fadeOut(tween(140))
+        ) {
+            val info = retryUpload ?: return@AnimatedVisibility
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MorganTheme.colors.danger.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, MorganTheme.colors.danger.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Upload failed: \"${info.second}\"",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            failedUploadInfo = null
+                            uploadProgress = VaultUploadProgress(fileName = info.first.fileName, progress = 0.02f)
+                            scope.launch {
+                                val res = SharedMusicRepository.uploadMp3ToVault(
+                                    context = context,
+                                    draft = info.first,
+                                    editedTitle = info.second,
+                                    editedArtist = info.third,
+                                    uploadedByUsername = djUsername,
+                                    onProgress = { p ->
+                                        uploadProgress = VaultUploadProgress(fileName = info.first.fileName, progress = p)
+                                    }
+                                )
+                                uploadProgress = null
+                                res.fold(
+                                    onSuccess = { saved ->
+                                        Toast.makeText(context, "Added \"${saved.title}\" to Vault!", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onFailure = { err ->
+                                        failedUploadInfo = info
+                                        Toast.makeText(context, err.message ?: "Upload failed.", Toast.LENGTH_LONG).show()
+                                    }
+                                )
+                            }
+                        }
+                    ) {
+                        Text("Retry", color = palette.accent, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(6.dp))
 
         // 3. Community Vault Track List or Empty State
@@ -422,7 +488,7 @@ fun MusicVaultTab(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Upload First MP3",
+                                text = "Upload HQ Audio",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
                                 color = palette.onAccent
                             )
@@ -557,10 +623,16 @@ fun MusicVaultTab(
                         ) {
                             Text(
                                 text = buildString {
-                                    if (draft.durationSec > 0) {
-                                        append(RoomDjRepository.formatDuration(draft.durationSec))
+                                    append(draft.fileExtension.uppercase())
+                                    if (draft.bitrateKbps > 0) {
                                         append(" · ")
+                                        append("${draft.bitrateKbps} kbps")
                                     }
+                                    if (draft.durationSec > 0) {
+                                        append(" · ")
+                                        append(RoomDjRepository.formatDuration(draft.durationSec))
+                                    }
+                                    append(" · ")
                                     append(SharedMusicRepository.formatFileSize(draft.fileSizeBytes))
                                 },
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
@@ -624,6 +696,7 @@ fun MusicVaultTab(
                         val finalTitle = draftTitle.trim().ifBlank { chosenDraft.title }
                         val finalArtist = draftArtist.trim().ifBlank { "Unknown Artist" }
                         pendingDraft = null
+                        failedUploadInfo = null
                         uploadProgress = VaultUploadProgress(fileName = chosenDraft.fileName, progress = 0.02f)
                         scope.launch {
                             val res = SharedMusicRepository.uploadMp3ToVault(
@@ -639,6 +712,7 @@ fun MusicVaultTab(
                             uploadProgress = null
                             res.fold(
                                 onSuccess = { saved ->
+                                    failedUploadInfo = null
                                     Toast.makeText(
                                         context,
                                         "Added \"${saved.title}\" to Community Vault!",
@@ -646,9 +720,10 @@ fun MusicVaultTab(
                                     ).show()
                                 },
                                 onFailure = { err ->
+                                    failedUploadInfo = Triple(chosenDraft, finalTitle, finalArtist)
                                     Toast.makeText(
                                         context,
-                                        err.message ?: "Upload failed. Please try again.",
+                                        err.message ?: "Upload failed. Tap Retry to try again.",
                                         Toast.LENGTH_LONG
                                     ).show()
                                 }
@@ -823,7 +898,7 @@ private fun SquadUploadDropZoneCard(
                 )
             }
             Text(
-                text = "Upload an MP3 for your squad",
+                text = "Upload HQ audio for your squad",
                 style = MaterialTheme.typography.titleSmall.copy(
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.5.sp
@@ -832,7 +907,7 @@ private fun SquadUploadDropZoneCard(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Up to 15 MB · Shared across solo & live rooms",
+                text = "MP3, M4A, AAC, WAV, FLAC, OGG · Up to 50 MB lossless",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                 color = palette.textSecondary,
                 textAlign = TextAlign.Center
@@ -982,6 +1057,27 @@ private fun VaultTrackRowCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (track.fileExtension.isNotBlank()) {
+                        val badgeLabel = buildString {
+                            append(track.fileExtension.uppercase())
+                            if (track.bitrateKbps > 0) append(" ${track.bitrateKbps}k")
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(palette.accentSoft.copy(alpha = 0.7f))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = badgeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = palette.accent
+                            )
+                        }
+                    }
                     Text(
                         text = "▶ ${track.playCount}",
                         style = MaterialTheme.typography.labelSmall.copy(

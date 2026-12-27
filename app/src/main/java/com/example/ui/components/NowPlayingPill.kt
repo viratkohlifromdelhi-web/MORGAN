@@ -684,104 +684,147 @@ fun NowPlayingPill(
                 .fillMaxWidth()
                 .testTag("room_dj_now_playing_pill")
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SpinningVinylDisc(
-                    artworkUrl = active.artworkUrl,
-                    sourceType = active.sourceType,
-                    isPlaying = active.isPlaying && !active.isBuffering,
-                    accentColor = palette.accent,
-                    size = 28.dp
-                )
-
-                Spacer(modifier = Modifier.width(9.dp))
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clipToBounds()
-                    ) {
-                        val pillTitle = if (active.sourceType == DjSourceType.VAULT) {
-                            cleanTrackDisplayName(active.title).ifBlank { active.title }
-                        } else {
-                            active.title
-                        }
-                        Text(
-                            text = pillTitle,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp
-                            ),
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier
-                                .padding(start = 2.dp, end = 4.dp)
-                                .basicMarquee(
-                                    iterations = Int.MAX_VALUE,
-                                    velocity = 34.dp,
-                                    initialDelayMillis = 1200
-                                )
-                        )
-                    }
-                    Text(
-                        text = subtitleText,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = if (active.isBuffering) palette.accent else palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 2.dp)
+                    SpinningVinylDisc(
+                        artworkUrl = active.artworkUrl,
+                        sourceType = active.sourceType,
+                        isPlaying = active.isPlaying && !active.isBuffering,
+                        accentColor = palette.accent,
+                        size = 28.dp
                     )
-                }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(9.dp))
 
-                when {
-                    active.isBuffering -> {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = palette.accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    active.isPlaying -> {
-                        AnimatedEqualizerBars(
-                            isPlaying = true,
-                            barColor = palette.accent,
-                            barWidth = 2.6.dp,
-                            maxHeight = 14.dp
-                        )
-                    }
-                    else -> {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
                         Box(
                             modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(palette.accentSoft),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .clipToBounds()
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Pause,
-                                contentDescription = "Paused",
-                                tint = palette.accent,
-                                modifier = Modifier.size(13.dp)
+                            val pillTitle = if (active.sourceType == DjSourceType.VAULT) {
+                                cleanTrackDisplayName(active.title).ifBlank { active.title }
+                            } else {
+                                active.title
+                            }
+                            Text(
+                                text = pillTitle,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                ),
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .padding(start = 2.dp, end = 4.dp)
+                                    .basicMarquee(
+                                        iterations = Int.MAX_VALUE,
+                                        velocity = 34.dp,
+                                        initialDelayMillis = 1200
+                                    )
                             )
                         }
+                        Text(
+                            text = subtitleText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = if (active.isBuffering) palette.accent else palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 2.dp)
+                        )
                     }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    when {
+                        active.isBuffering -> {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = palette.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        active.isPlaying -> {
+                            AnimatedEqualizerBars(
+                                isPlaying = true,
+                                barColor = palette.accent,
+                                barWidth = 2.6.dp,
+                                maxHeight = 14.dp
+                            )
+                        }
+                        else -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accentSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Pause,
+                                    contentDescription = "Paused",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Razor-thin 2.dp live progress bar pinned to bottom edge (leaf-isolated ticks)
+                if (active.sourceType != DjSourceType.RADIO) {
+                    NowPlayingBottomProgressBar(
+                        fallbackDurationMs = active.durationMs,
+                        accentColor = palette.accent,
+                        trackColor = palette.borderSubtle.copy(alpha = 0.35f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 16.dp)
+                            .fillMaxWidth()
+                            .height(2.dp)
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NowPlayingBottomProgressBar(
+    fallbackDurationMs: Long,
+    accentColor: Color,
+    trackColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val progress by SoloMusicPlayer.progress.collectAsStateWithLifecycle()
+    val effectiveDuration = progress.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    val fraction = if (effectiveDuration > 0L) {
+        (progress.positionMs.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(trackColor)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction)
+                .height(2.dp)
+                .clip(CircleShape)
+                .background(accentColor)
+        )
     }
 }
 

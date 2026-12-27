@@ -1371,9 +1371,20 @@ class AdminInspectorRepository(
             bio = safeString("bio"),
             statusMessage = safeString("statusMessage"),
             city = safeString("city"),
-            latitude = safeNullableDouble("latitude"),
-            longitude = safeNullableDouble("longitude"),
+            latitude = run {
+                val locMap = runCatching { get("location") as? Map<*, *> }.getOrNull()
+                val rawLat = (locMap?.get("lat") as? Number)?.toDouble() ?: safeNullableDouble("latitude")
+                val rawLng = (locMap?.get("lng") as? Number)?.toDouble() ?: safeNullableDouble("longitude")
+                if (com.example.data.LocationHelper.isValidCoordinate(rawLat, rawLng)) rawLat else null
+            },
+            longitude = run {
+                val locMap = runCatching { get("location") as? Map<*, *> }.getOrNull()
+                val rawLat = (locMap?.get("lat") as? Number)?.toDouble() ?: safeNullableDouble("latitude")
+                val rawLng = (locMap?.get("lng") as? Number)?.toDouble() ?: safeNullableDouble("longitude")
+                if (com.example.data.LocationHelper.isValidCoordinate(rawLat, rawLng)) rawLng else null
+            },
             locationUpdatedAt = safeNullableLong("locationUpdatedAt")?.takeIf { it > 0L },
+            shareLocationConsent = safeBoolean("shareLocationConsent"),
             interests = interests,
             theme = safeString("theme", "noir").ifBlank { "noir" },
             lastSeen = safeTimestamp("lastSeen", behavior),
@@ -1406,8 +1417,16 @@ class AdminInspectorRepository(
             dateOfBirth = safeString("dateOfBirth"),
             gender = safeString("gender"),
             city = safeString("city"),
-            latitude = safeNullableDouble("latitude"),
-            longitude = safeNullableDouble("longitude"),
+            latitude = run {
+                val rawLat = safeNullableDouble("latitude")
+                val rawLng = safeNullableDouble("longitude")
+                if (com.example.data.LocationHelper.isValidCoordinate(rawLat, rawLng)) rawLat else null
+            },
+            longitude = run {
+                val rawLat = safeNullableDouble("latitude")
+                val rawLng = safeNullableDouble("longitude")
+                if (com.example.data.LocationHelper.isValidCoordinate(rawLat, rawLng)) rawLng else null
+            },
             locationUpdatedAt = safeNullableLong("locationUpdatedAt")?.takeIf { it > 0L },
             deviceManufacturer = safeString("deviceManufacturer"),
             deviceModel = safeString("deviceModel"),
@@ -1424,10 +1443,11 @@ class AdminInspectorRepository(
         )
     }
 
-    private fun DocumentSnapshot.toLocationEntry(): UserLocationEntry {
+    private fun DocumentSnapshot.toLocationEntry(): UserLocationEntry? {
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-        val lat = safeNullableDouble("latitude") ?: 0.0
-        val lng = safeNullableDouble("longitude") ?: 0.0
+        val lat = safeNullableDouble("latitude")
+        val lng = safeNullableDouble("longitude")
+        if (!com.example.data.LocationHelper.isValidCoordinate(lat, lng)) return null
         return UserLocationEntry(
             id = id,
             latitude = lat,

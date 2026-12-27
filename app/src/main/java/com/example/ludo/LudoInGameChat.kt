@@ -81,7 +81,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import com.example.ui.components.DockedTypingIndicatorPill
+import com.example.ui.components.DockedTypingMember
+import com.example.ui.components.ScrollToBottomActionCluster
+import com.example.ui.components.UnreadMessagePreview
+import com.example.ui.components.distanceFromBottomPxReversed
+import com.example.ui.components.isItemHalfVisible
+import com.example.ui.components.scrollToTrueBottomReversed
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -405,7 +417,8 @@ fun LudoInGameChatModalSheet(
     onSelectReplyTarget: (LudoChatMessage) -> Unit = {},
     onDismiss: () -> Unit,
     onSendQuickReaction: (String) -> Unit,
-    onSendTextMessage: (text: String, replyToSender: String, replyToPreview: String) -> Unit
+    onSendTextMessage: (text: String, replyToSender: String, replyToPreview: String) -> Unit,
+    typingMembers: List<DockedTypingMember> = emptyList()
 ) {
     val isExpanded by isChatExpandedFlow.collectAsStateWithLifecycle()
     val hostKeyboardController = LocalSoftwareKeyboardController.current
@@ -456,25 +469,121 @@ fun LudoInGameChatModalSheet(
     }
     val showQuickBar = manualQuickBarOverride ?: !isImeVisible
 
-    val isScrolledUp by remember {
-        derivedStateOf { listState.firstVisibleItemIndex > 1 }
-    }
-    var unseenWhileScrolledCount by remember { mutableIntStateOf(0) }
-    var previousMessageCount by remember { mutableIntStateOf(chatMessages.size) }
+    val density = LocalDensity.current
+    val strictBottomPx = remember(density) { with(density) { 24.dp.roundToPx() } }
+    val showFabThresholdPx = remember(density) { with(density) { 100.dp.roundToPx() } }
+    val nearBottomPx = remember(density) { with(density) { 140.dp.roundToPx() } }
+    val ime = WindowInsets.ime
+    val showTypingBubble = typingMembers.isNotEmpty()
 
-    LaunchedEffect(chatMessages.size) {
-        val delta = chatMessages.size - previousMessageCount
-        previousMessageCount = chatMessages.size
-        if (delta > 0) {
-            if (isScrolledUp) {
-                unseenWhileScrolledCount += delta
-            } else if (chatMessages.isNotEmpty()) {
-                listState.animateScrollToItem(0)
-            }
+    val distanceFromBottomPx by remember(listState) {
+        derivedStateOf { listState.distanceFromBottomPxReversed() }
+    }
+    val isStrictlyAtBottom by remember(listState, strictBottomPx) {
+        derivedStateOf { distanceFromBottomPx <= strictBottomPx }
+    }
+    val isNearBottom by remember(listState, nearBottomPx) {
+        derivedStateOf { distanceFromBottomPx <= nearBottomPx }
+    }
+    val isInlineTypingVisible by remember(listState, showTypingBubble) {
+        derivedStateOf { showTypingBubble && listState.isItemHalfVisible("typing_indicator_bubble") }
+    }
+
+    var unseenWhileScrolledCount by remember { mutableIntStateOf(0) }
+    var latestUnreadPreview by remember { mutableStateOf<UnreadMessagePreview?>(null) }
+    var wasNearBottom by remember { mutableStateOf(true) }
+    var hasPerformedInitialScroll by remember { mutableStateOf(false) }
+    val latestMessageKey = chatMessages.lastOrNull()?.id
+    var previousLatestKey by remember { mutableStateOf<String?>(null) }
+
+    val showJumpButton by remember(listState, showFabThresholdPx) {
+        derivedStateOf {
+            listState.layoutInfo.totalItemsCount > 0 &&
+                (distanceFromBottomPx > showFabThresholdPx || unseenWhileScrolledCount > 0)
         }
     }
-    LaunchedEffect(isScrolledUp) {
-        if (!isScrolledUp) unseenWhileScrolledCount = 0
+    val feedAlpha by animateFloatAsState(
+        targetValue = if (hasPerformedInitialScroll || chatMessages.isEmpty()) 1f else 0f,
+        animationSpec = tween(durationMillis = 90),
+        label = "ludo_chat_anchor_alpha"
+    )
+
+    // Keep wasNearBottom synced when user scroll settles
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to isNearBottom }
+            .collect { (scrolling, nearNow) ->
+                if (!scrolling && hasPerformedInitialScroll) {
+                    wasNearBottom = nearNow
+                }
+            }
+    }
+
+    // Guaranteed open-to-latest jump with double-frame settle
+    LaunchedEffect(chatMessages.isNotEmpty()) {
+        if (chatMessages.isEmpty() || hasPerformedInitialScroll) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+        listState.scrollToItem(0, 0)
+        withFrameNanos { }
+        if (listState.layoutInfo.totalItemsCount > 0 &&
+            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
+        ) {
+            listState.scrollToItem(0, 0)
+        }
+        unseenWhileScrolledCount = 0
+        latestUnreadPreview = null
+        wasNearBottom = true
+        previousLatestKey = chatMessages.lastOrNull()?.id
+        hasPerformedInitialScroll = true
+    }
+
+    // Keep pinned on IME / Quick Bar resize
+    LaunchedEffect(showQuickBar) {
+        snapshotFlow { listState.layoutInfo.viewportEndOffset to ime.getBottom(density) }
+            .distinctUntilChanged()
+            .collect {
+                if (hasPerformedInitialScroll && wasNearBottom && !listState.isScrollInProgress && chatMessages.isNotEmpty()) {
+                    unseenWhileScrolledCount = 0
+                    latestUnreadPreview = null
+                    listState.scrollToTrueBottomReversed(animated = false)
+                }
+            }
+    }
+
+    // Smart auto-scroll keyed on latest message ID (never .size)
+    LaunchedEffect(latestMessageKey, hasPerformedInitialScroll) {
+        if (!hasPerformedInitialScroll || chatMessages.isEmpty()) return@LaunchedEffect
+        val latest = chatMessages.lastOrNull() ?: return@LaunchedEffect
+        val prevKey = previousLatestKey
+        if (latest.id == prevKey) return@LaunchedEffect
+        previousLatestKey = latest.id
+
+        if (latest.senderUid == currentUserUid && currentUserUid.isNotBlank()) {
+            unseenWhileScrolledCount = 0
+            latestUnreadPreview = null
+            wasNearBottom = true
+            listState.scrollToTrueBottomReversed(animated = true)
+        } else if (!listState.isScrollInProgress && (isNearBottom || wasNearBottom)) {
+            unseenWhileScrolledCount = 0
+            latestUnreadPreview = null
+            wasNearBottom = true
+            listState.scrollToTrueBottomReversed(animated = true)
+        } else {
+            val prevIdx = if (prevKey != null) chatMessages.indexOfLast { it.id == prevKey } else -1
+            unseenWhileScrolledCount += if (prevIdx < 0) 1 else (chatMessages.size - prevIdx - 1).coerceAtLeast(1)
+            val snippet = when {
+                latest.isStickerOrGif -> "Sticker"
+                latest.text.isNotBlank() -> latest.text
+                else -> "New message"
+            }
+            latestUnreadPreview = UnreadMessagePreview(senderName = latest.senderName, snippet = snippet)
+        }
+    }
+
+    LaunchedEffect(isStrictlyAtBottom) {
+        if (isStrictlyAtBottom) {
+            unseenWhileScrolledCount = 0
+            latestUnreadPreview = null
+        }
     }
 
     val dismissClean: () -> Unit = {
@@ -514,7 +623,10 @@ fun LudoInGameChatModalSheet(
             onSendTextMessage(clean, targetSender, preview)
             draft = ""
             onClearReplyTarget()
-            scope.launch { listState.animateScrollToItem(0) }
+            unseenWhileScrolledCount = 0
+            latestUnreadPreview = null
+            wasNearBottom = true
+            scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
         }
     }
 
@@ -675,8 +787,26 @@ fun LudoInGameChatModalSheet(
                         reverseLayout = true,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = feedAlpha }
                     ) {
+                        if (showTypingBubble) {
+                            item(key = "typing_indicator_bubble", contentType = "typing_indicator") {
+                                val label = com.example.ui.components.formatDockedTypingLabel(typingMembers)
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 11.5.sp
+                                    ),
+                                    color = colors.primary,
+                                    modifier = Modifier
+                                        .padding(top = 4.dp, start = 4.dp)
+                                        .testTag("typing_indicator_bubble")
+                                )
+                            }
+                        }
                         items(
                             items = reversedMessages,
                             key = { it.id },
@@ -691,53 +821,45 @@ fun LudoInGameChatModalSheet(
                     }
                 }
 
-                // Floating unread jump pill when scrolled up
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = isScrolledUp,
-                    enter = fadeIn(tween(150)),
-                    exit = fadeOut(tween(120)),
+                // Floating Scroll-to-Bottom Arrow Button + unread badge + clickable preview pill
+                ScrollToBottomActionCluster(
+                    visible = showJumpButton && chatMessages.isNotEmpty(),
+                    unreadCount = unseenWhileScrolledCount,
+                    unreadPreview = latestUnreadPreview,
+                    containerColor = colors.surfaceElevated,
+                    borderColor = hairlineColor,
+                    iconTint = colors.textPrimary,
+                    contentDescription = "Jump to latest",
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        unseenWhileScrolledCount = 0
+                        latestUnreadPreview = null
+                        wasNearBottom = true
+                        scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
+                    },
+                    fabTestTag = "ludo_chat_jump_bottom_pill",
+                    badgeTestTag = "ludo_chat_unread_badge",
+                    previewPillTestTag = "ludo_chat_new_message_preview",
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 8.dp)
-                ) {
-                    Surface(
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            unseenWhileScrolledCount = 0
-                            scope.launch { listState.animateScrollToItem(0) }
-                        },
-                        shape = CircleShape,
-                        color = colors.primary,
-                        shadowElevation = 6.dp,
-                        modifier = Modifier.testTag("ludo_chat_jump_bottom_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowDownward,
-                                contentDescription = "Jump to latest",
-                                tint = colors.onPrimary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = if (unseenWhileScrolledCount > 0) {
-                                    "$unseenWhileScrolledCount new message${if (unseenWhileScrolledCount == 1) "" else "s"}"
-                                } else {
-                                    "Latest messages"
-                                },
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
-                                ),
-                                color = colors.onPrimary
-                            )
-                        }
-                    }
-                }
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 12.dp, bottom = 8.dp)
+                )
             }
+
+            DockedTypingIndicatorPill(
+                visible = showTypingBubble && !isInlineTypingVisible,
+                members = typingMembers,
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    unseenWhileScrolledCount = 0
+                    latestUnreadPreview = null
+                    wasNearBottom = true
+                    scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
+                },
+                modifier = Modifier
+                    .align(Alignment.Start)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            )
 
             // 3. Auto-Collapsing Single 36.dp Quick Bar (Emojis + Refined Tonal Quick Taunts)
             AnimatedVisibility(

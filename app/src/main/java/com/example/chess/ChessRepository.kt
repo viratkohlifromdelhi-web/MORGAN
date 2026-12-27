@@ -8,6 +8,9 @@ import com.example.data.commitIfCurrent
 import com.example.data.commitRoomTransactionWithRetry
 import com.example.data.commitSeat
 import com.example.data.pruneRoomChat
+import com.example.games.RoomSeatChangeEvent
+import com.example.games.RoomSeatPlanner
+import com.example.games.SeatPlanResult
 
 import android.util.Log
 import com.example.data.AppAuditLogger
@@ -207,19 +210,13 @@ class ChessRepository {
                     "joinedAt" to nowMs
                 ),
                 "connected/$uid" to true,
-                "meta/status" to ChessRoomStatus.PLAYING.wire,
                 "meta/lastActivityAt" to nowMs,
-                "game/phase" to ChessRoomStatus.PLAYING.wire,
-                "game/turnSide" to ChessSide.WHITE.wire,
-                "game/activeTurn" to ChessSide.WHITE.wire,
                 "game/whiteUid" to (if (openSide == ChessSide.WHITE) uid else room.resolvedWhiteUid()),
                 "game/blackUid" to (if (openSide == ChessSide.BLACK) uid else room.resolvedBlackUid()),
-                "game/turnStartedAt" to ServerValue.TIMESTAMP,
-                "game/lastTurnStartedAt" to ServerValue.TIMESTAMP,
                 "chat/$msgId" to mapOf(
                     "senderUid" to "system",
                     "senderName" to "Morgan",
-                    "text" to "@${username.ifBlank { safeName }} joined as ${openSide.label} — Match started!",
+                    "text" to "@${username.ifBlank { safeName }} joined as ${openSide.label} — Waiting for host to start",
                     "stickerId" to "",
                     "isSystem" to true,
                     "timestamp" to nowMs
@@ -230,10 +227,10 @@ class ChessRepository {
 
             AppAuditLogger.log(
                 category = AppAuditLogger.CAT_CHESS,
-                action = "CHESS_MATCH_STARTED",
+                action = "CHESS_PLAYER_JOINED",
                 actorUid = uid,
                 actorUsername = username.ifBlank { safeName },
-                summary = "Joined Chess room #$roomCode as ${openSide.label}; match started",
+                summary = "Joined Chess room #$roomCode as ${openSide.label}",
                 roomCode = roomCode,
                 details = mapOf(
                     "timeControl" to room.meta.timeControl,
@@ -245,6 +242,158 @@ class ChessRepository {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "joinRoom failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Host-only atomic RTDB transaction to swap White ↔ Black sides while in WAITING.
+     * Supports both 1-player waiting (flips host's side) and 2-player waiting (swaps both players).
+     */
+    suspend fun swapChessSides(
+        roomCode: String,
+        actorUid: String
+    ): Result<RoomSeatChangeEvent?> {
+        val code = roomCode.trim().uppercase()
+        return try {
+            var committedEvent: RoomSeatChangeEvent? = null
+            val roomRef = rtdb().reference.child(ROOT_ROOMS).child(code)
+            roomRef.commitRoomTransactionWithRetry { data ->
+                val metaData = data.child("meta")
+                val gameData = data.child("game")
+                val hostUid = (metaData.child("hostUid").value as? String).orEmpty()
+                val status = ChessRoomStatus.fromWire(metaData.child("status").value as? String)
+                val phase = ChessRoomStatus.fromWire(gameData.child("phase").value as? String)
+                val prevSeq = (metaData.child("lastSeatChange").child("seq").value as? Number)?.toLong() ?: 0L
+                val playersMap = LinkedHashMap<String, ChessPlayer>()
+                for (pChild in data.child("players").children) {
+                    val pUid = pChild.key?.trim().orEmpty()
+                    if (pUid.isBlank()) continue
+                    playersMap[pUid] = ChessPlayer(
+                        uid = (pChild.child("uid").value as? String)?.ifBlank { pUid } ?: pUid,
+                        displayName = (pChild.child("displayName").value as? String).orEmpty(),
+                        username = (pChild.child("username").value as? String).orEmpty(),
+                        avatarUrl = (pChild.child("avatarUrl").value as? String).orEmpty(),
+                        side = (pChild.child("side").value as? String) ?: ChessSide.WHITE.wire,
+                        joinedAt = (pChild.child("joinedAt").value as? Number)?.toLong() ?: 0L
+                    )
+                }
+                val whiteUid = (gameData.child("whiteUid").value as? String).orEmpty()
+                val blackUid = (gameData.child("blackUid").value as? String).orEmpty()
+                val plan = RoomSeatPlanner.planChessSideSwap(
+                    hostUid = hostUid,
+                    status = status,
+                    phase = phase,
+                    players = playersMap,
+                    currentWhiteUid = whiteUid,
+                    currentBlackUid = blackUid,
+                    actorUid = actorUid,
+                    prevEventSeq = prevSeq,
+                    nowMs = System.currentTimeMillis()
+                )
+                when (plan) {
+                    is SeatPlanResult.Rejected -> RoomTxOutcome.Abort(plan.reason, retryable = false)
+                    is SeatPlanResult.NoChange -> {
+                        committedEvent = null
+                        RoomTxOutcome.Applied
+                    }
+                    is SeatPlanResult.Applied -> {
+                        val mutation = plan.value
+                        val updates = LinkedHashMap<String, Any?>()
+                        mutation.updatedSides.forEach { (uidKey, newSide) ->
+                            updates["players/$uidKey/side"] = newSide.wire
+                        }
+                        updates["game/whiteUid"] = mutation.newWhiteUid
+                        updates["game/blackUid"] = mutation.newBlackUid
+                        updates["meta/hasCustomSeatOrder"] = true
+                        updates["meta/lastSeatChange"] = mutation.event.toWireMap()
+                        updates["meta/lastActivityAt"] = System.currentTimeMillis()
+                        data.applyPathUpdates(updates)
+                        committedEvent = mutation.event
+                        RoomTxOutcome.Applied
+                    }
+                }
+            }
+            Result.success(committedEvent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "swapChessSides failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Host-only atomic start once both players are seated and colors are finalized.
+     */
+    suspend fun startMatch(
+        roomCode: String,
+        actorUid: String
+    ): Result<Unit> {
+        val code = roomCode.trim().uppercase()
+        return try {
+            val roomRef = rtdb().reference.child(ROOT_ROOMS).child(code)
+            val nowMs = System.currentTimeMillis()
+            val msgId = "sys_${nowMs}_${UUID.randomUUID().toString().take(4)}"
+            roomRef.commitRoomTransactionWithRetry { data ->
+                val metaData = data.child("meta")
+                val gameData = data.child("game")
+                val hostUid = (metaData.child("hostUid").value as? String).orEmpty()
+                val status = ChessRoomStatus.fromWire(metaData.child("status").value as? String)
+                if (actorUid.isBlank() || actorUid != hostUid) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort(
+                        "Only the room host can start the match.",
+                        retryable = false
+                    )
+                }
+                if (status != ChessRoomStatus.WAITING) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Applied
+                }
+                val playersCount = data.child("players").childrenCount
+                if (playersCount < 2) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort(
+                        "Waiting for 1 more player to join.",
+                        retryable = false
+                    )
+                }
+                var whiteUid = (gameData.child("whiteUid").value as? String).orEmpty()
+                var blackUid = (gameData.child("blackUid").value as? String).orEmpty()
+                if (whiteUid.isBlank() || blackUid.isBlank()) {
+                    for (pChild in data.child("players").children) {
+                        val uid = pChild.key ?: continue
+                        val side = ChessSide.fromWire(pChild.child("side").value as? String)
+                        if (side == ChessSide.WHITE && whiteUid.isBlank()) whiteUid = uid
+                        if (side == ChessSide.BLACK && blackUid.isBlank()) blackUid = uid
+                    }
+                }
+                data.applyPathUpdates(
+                    mapOf(
+                        "meta/status" to ChessRoomStatus.PLAYING.wire,
+                        "meta/lastActivityAt" to nowMs,
+                        "game/phase" to ChessRoomStatus.PLAYING.wire,
+                        "game/turnSide" to ChessSide.WHITE.wire,
+                        "game/activeTurn" to ChessSide.WHITE.wire,
+                        "game/whiteUid" to whiteUid,
+                        "game/blackUid" to blackUid,
+                        "game/turnStartedAt" to ServerValue.TIMESTAMP,
+                        "game/lastTurnStartedAt" to ServerValue.TIMESTAMP,
+                        "chat/$msgId" to mapOf(
+                            "senderUid" to "system",
+                            "senderName" to "Morgan",
+                            "text" to "Match started! White plays first.",
+                            "stickerId" to "",
+                            "isSystem" to true,
+                            "timestamp" to nowMs
+                        )
+                    )
+                )
+                RoomTxOutcome.Applied
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "startMatch failed", e)
             Result.failure(e)
         }
     }
@@ -1124,7 +1273,10 @@ class ChessRepository {
             boardTheme = metaSnap.child("boardTheme").value as? String ?: ChessBoardTheme.TOURNAMENT_GREEN.wire,
             createdAt = (metaSnap.child("createdAt").value as? Number)?.toLong() ?: 0L,
             lastActivityAt = (metaSnap.child("lastActivityAt").value as? Number)?.toLong() ?: 0L,
-            closedReason = metaSnap.child("closedReason").value as? String ?: ""
+            closedReason = metaSnap.child("closedReason").value as? String ?: "",
+            hasCustomSeatOrder = metaSnap.child("hasCustomSeatOrder").value as? Boolean ?: false,
+            firstTurnMode = (metaSnap.child("firstTurnMode").value as? String)?.ifBlank { "SEAT_ORDER" } ?: "SEAT_ORDER",
+            lastSeatChange = RoomSeatChangeEvent.fromSnapshot(metaSnap.child("lastSeatChange"))
         )
 
         val players = LinkedHashMap<String, ChessPlayer>()

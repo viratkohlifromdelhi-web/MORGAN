@@ -16,6 +16,8 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
@@ -78,10 +80,15 @@ object AppNotificationManager {
     const val CHANNEL_CHAT_MESSAGES = "morgan_chat_alerts_v2"
     private const val LEGACY_CHANNEL_CHAT_MESSAGES = "morgan_chat_messages"
     const val CHANNEL_LUDO_REQUESTS = "morgan_ludo_requests"
+    const val CHANNEL_INCOMING_CALLS = "morgan_incoming_calls_v1"
+    const val CHANNEL_ACTIVE_CALL = "morgan_active_call_v1"
     const val CHANNEL_LIVE_SYNC = "morgan_live_sync"
     const val LIVE_SYNC_NOTIFICATION_ID = 9_101
+    const val ACTIVE_CALL_NOTIFICATION_ID = 9_401
 
     const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
+    const val EXTRA_OPEN_CALL_ID = "open_call_id"
+    const val EXTRA_OPEN_CALL_CHAT_ID = "open_call_chat_id"
     const val EXTRA_OPEN_LUDO_ROOM = "open_ludo_room"
     const val EXTRA_OPEN_SNAKES_ROOM = "open_snakes_room"
     const val EXTRA_OPEN_CHESS_ROOM = "open_chess_room"
@@ -199,8 +206,42 @@ object AppNotificationManager {
                     setSound(defaultSound, soundAttrs)
                 }
             }
+            val incomingCallChannel = NotificationChannel(
+                CHANNEL_INCOMING_CALLS,
+                "Incoming Calls",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "High-priority alerts for 1-on-1 voice and video calls"
+                enableVibration(true)
+                enableLights(true)
+                lightColor = 0xFF10B981.toInt()
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                setShowBadge(true)
+                val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE) ?: defaultSound
+                if (ringtoneUri != null) {
+                    setSound(
+                        ringtoneUri,
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                }
+            }
+            val activeCallChannel = NotificationChannel(
+                CHANNEL_ACTIVE_CALL,
+                "Active Call",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Ongoing voice or video call status and controls"
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+            }
             manager.createNotificationChannel(chatChannel)
             manager.createNotificationChannel(ludoChannel)
+            manager.createNotificationChannel(incomingCallChannel)
+            manager.createNotificationChannel(activeCallChannel)
             // Clean up legacy always-on foreground sync channel so upgrading users never see a sticky notification
             runCatching { manager.deleteNotificationChannel(CHANNEL_LIVE_SYNC) }
             runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_CHAT_MESSAGES) }
@@ -1244,6 +1285,55 @@ object AppNotificationManager {
         val normalizedCode = roomCode.trim().uppercase()
         val notificationId = 90_000 + (normalizedCode.hashCode() and 0x7FFF)
         runCatching { NotificationManagerCompat.from(ctx).cancel(notificationId) }
+    }
+
+    fun showIncomingCallNotification(
+        context: Context,
+        callId: String,
+        chatId: String,
+        callerName: String,
+        body: String,
+        callerUid: String,
+        callerPhotoUrl: String = "",
+        isVideo: Boolean = false
+    ) {
+        val ctx = context.applicationContext
+        init(ctx)
+        if (!canPostNotifications(ctx)) return
+        val notifId = 94_000 + (callId.hashCode() and 0x7FFF)
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXTRA_OPEN_CALL_ID, callId)
+            putExtra(EXTRA_OPEN_CALL_CHAT_ID, chatId)
+        }
+        val openPending = PendingIntent.getActivity(
+            ctx,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(ctx, CHANNEL_INCOMING_CALLS)
+            .setSmallIcon(R.drawable.ic_stat_morgan)
+            .setColor(0xFF10B981.toInt())
+            .setContentTitle(callerName.ifBlank { if (isVideo) "Incoming video call" else "Incoming voice call" })
+            .setContentText(body.ifBlank { "Tap to answer" })
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setTimeoutAfter(35_000L)
+            .setContentIntent(openPending)
+            .setFullScreenIntent(openPending, true)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(ctx).notify(notifId, notification)
+        }
+    }
+
+    fun cancelIncomingCallNotification(callId: String) {
+        val ctx = appContext ?: return
+        val notifId = 94_000 + (callId.hashCode() and 0x7FFF)
+        runCatching { NotificationManagerCompat.from(ctx).cancel(notifId) }
     }
 
     fun cancelAll() {

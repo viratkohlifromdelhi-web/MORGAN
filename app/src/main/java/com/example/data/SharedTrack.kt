@@ -13,15 +13,22 @@ data class SharedTrack(
     val title: String = "",
     val artist: String = "Unknown Artist",
     val durationSec: Int = 0,
+    val durationMs: Long = 0L,
     val fileSizeBytes: Long = 0L,
     val audioUrl: String = "",
     val storageProvider: String = "b2",
     val storagePath: String = "",
+    val mimeType: String = "audio/mpeg",
+    val fileExtension: String = "mp3",
+    val bitrateKbps: Int = 0,
     val uploadedByUid: String = "",
     val uploadedByUsername: String = "",
     val createdAt: Long = 0L,
     val playCount: Long = 0L
 ) {
+    val effectiveDurationMs: Long
+        get() = if (durationMs > 0L) durationMs else durationSec.coerceAtLeast(0) * 1000L
+
     fun toDjTrack(): DjTrack {
         val cleanArtist = artist.trim().ifBlank { "Unknown Artist" }
         val cleanUploader = uploadedByUsername.trim().ifBlank { "member" }
@@ -32,8 +39,13 @@ data class SharedTrack(
             artworkUrl = "",
             streamUrl = audioUrl,
             sourceType = DjSourceType.VAULT,
-            durationSec = durationSec,
-            tags = "Community Vault"
+            durationSec = if (durationSec > 0) durationSec else (durationMs / 1000L).toInt().coerceAtLeast(0),
+            tags = "Community Vault",
+            storageProvider = storageProvider,
+            storagePath = storagePath,
+            fileExtension = fileExtension.ifBlank { "mp3" },
+            mimeType = mimeType.ifBlank { "audio/mpeg" },
+            bitrateKbps = bitrateKbps
         )
     }
 }
@@ -45,7 +57,11 @@ data class PickedMp3Draft(
     val title: String,
     val artist: String,
     val durationSec: Int,
-    val fileSizeBytes: Long
+    val durationMs: Long = durationSec.coerceAtLeast(0) * 1000L,
+    val fileSizeBytes: Long,
+    val mimeType: String = "audio/mpeg",
+    val fileExtension: String = "mp3",
+    val bitrateKbps: Int = 0
 )
 
 @Immutable

@@ -147,9 +147,12 @@ import com.example.data.VoiceCallManager
 import com.example.data.feedback.FeedbackEvent
 import com.example.data.feedback.FeedbackEventKind
 import com.example.data.feedback.FeedbackOrigin
+import com.example.games.GameChatPresenceManager
 import com.example.games.GameHaptics
 import com.example.games.GameSoundEngine
 import com.example.games.GameWaitingRoomView
+import com.example.games.ModernRoomChatMessage
+import com.example.games.ModernRoomChatSheet
 import com.example.games.WaitingRoomChatMessage
 import com.example.games.WaitingRoomSeat
 import com.example.games.tokenFResultReveal
@@ -307,6 +310,39 @@ fun DotsGameScreen(
     }
     val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
     val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
+
+    val presenceScope = rememberCoroutineScope()
+    val myColorHexForPresence = room?.players?.get(currentUserId)?.colorHex.orEmpty()
+    val chatPresenceManager = remember(roomCode, currentUserId, room?.meta?.isLocalPassAndPlay) {
+        if (roomCode.isNotBlank() && currentUserId.isNotBlank() && room?.meta?.isLocalPassAndPlay != true) {
+            GameChatPresenceManager(
+                roomRoot = DotsRepository.ROOT_ROOMS,
+                roomKey = roomCode.trim().uppercase(),
+                selfUid = currentUserId,
+                selfDisplayName = currentUserName.ifBlank { "Player" },
+                selfColorHex = myColorHexForPresence,
+                scope = presenceScope
+            )
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(chatPresenceManager, currentUserName, myColorHexForPresence) {
+        chatPresenceManager?.updateSelfProfile(
+            displayName = currentUserName.ifBlank { "Player" },
+            colorHex = myColorHexForPresence
+        )
+    }
+    DisposableEffect(chatPresenceManager) {
+        chatPresenceManager?.start()
+        onDispose { chatPresenceManager?.leave() }
+    }
+    val chatPresenceFlow = remember(chatPresenceManager) {
+        chatPresenceManager?.snapshot ?: flowOf(com.example.games.GameChatPresenceSnapshot())
+    }
+    val chatPresence by chatPresenceFlow.collectAsStateWithLifecycle(
+        initialValue = com.example.games.GameChatPresenceSnapshot()
+    )
 
     LaunchedEffect(localDjState.toastMessage, showRoomDjSheet) {
         if (!showRoomDjSheet) {
@@ -545,7 +581,7 @@ fun DotsGameScreen(
         }
     }
 
-    // Soft 45-second countdown progress
+    // Authoritative 25-second countdown progress
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(game.phase, game.turnExpiresAt) {
         if (game.phaseEnum == DotsRoomStatus.PLAYING && game.turnExpiresAt > 0L) {
@@ -713,6 +749,8 @@ fun DotsGameScreen(
                 soundEnabled = soundEnabled,
                 hapticsEnabled = hapticsEnabled,
                 unreadChatCount = unreadChatCount,
+                isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                inChatCount = chatPresence.inChatCount,
                 onBack = {
                     if (game.phaseEnum == DotsRoomStatus.PLAYING) showLeaveDialog = true
                     else onLeaveRoom()
@@ -805,6 +843,8 @@ fun DotsGameScreen(
                         isInVoice = isInVoice,
                         score = score,
                         turnProgress = turnProgress,
+                        isTypingInChat = chatPresence.isMemberTyping(player.uid),
+                        isInChat = chatPresence.isMemberInChat(player.uid),
                         onTapOpponent = if (player.uid != currentUserId) {
                             {
                                 voicePlayers.firstOrNull { it.uid == player.uid }?.let { openPlayerAction(it) }
@@ -886,6 +926,20 @@ fun DotsGameScreen(
                 }
             }
         }
+
+        com.example.video.GameVideoBubblesOverlay(
+            gameKey = "dots",
+            participants = remember(voicePlayers) {
+                voicePlayers.map { vp ->
+                    com.example.video.GameVideoParticipantMeta(
+                        uid = vp.uid,
+                        displayName = vp.name,
+                        ringColor = vp.accentColor
+                    )
+                }
+            },
+            onToggleRemoteMute = { targetUid -> VoiceCallManager.toggleLocalMute(targetUid) }
+        )
 
         if (showRoomDjSheet) {
             RoomDjSheet(
@@ -1153,13 +1207,36 @@ fun DotsGameScreen(
             )
         }
 
-        // Isolated In-Game Chat Scrim Drawer
+        // Modern Compact Floating Room Chat Sheet with live Typing & In Chat presence
         if (showChatDrawer) {
-            DotsInGameChatOverlay(
-                messages = room.chat,
+            val modernMessages = remember(room.chat, room.players) {
+                room.chat.map { m ->
+                    val sender = room.players[m.senderUid]
+                    ModernRoomChatMessage(
+                        id = m.id,
+                        senderUid = m.senderUid,
+                        senderName = m.senderName.ifBlank { sender?.bestName ?: "Player" },
+                        text = m.text,
+                        stickerId = m.stickerId,
+                        timestampMs = m.timestamp,
+                        isSystem = m.isSystem,
+                        accentColorHex = sender?.colorHex.orEmpty(),
+                        photoUrl = sender?.avatarUrl.orEmpty()
+                    )
+                }
+            }
+            ModernRoomChatSheet(
+                messages = modernMessages,
                 currentUserId = currentUserId,
-                onSendMessage = onSendChatMessage,
-                onDismiss = { showChatDrawer = false }
+                quickTaunts = DOTS_QUICK_BANTER,
+                presenceSnapshot = chatPresence,
+                playerCount = room.players.size,
+                onDraftChanged = { chatPresenceManager?.onDraftChanged(it) },
+                onClearTyping = { chatPresenceManager?.clearTyping() },
+                onSetInChat = { chatPresenceManager?.setInChat(it) },
+                onSendMessage = { text -> onSendChatMessage(text, "") },
+                onDismiss = { showChatDrawer = false },
+                sheetTestTag = "dots_chat_overlay"
             )
         }
     }
@@ -2342,6 +2419,8 @@ private fun DotsPlayerScorePod(
     isInVoice: Boolean,
     score: Int,
     turnProgress: Float,
+    isTypingInChat: Boolean = false,
+    isInChat: Boolean = false,
     onTapOpponent: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
@@ -2410,10 +2489,24 @@ private fun DotsPlayerScorePod(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val presenceText = when {
+                        isTypingInChat -> "Typing..."
+                        isInChat -> "In chat"
+                        isSelf -> "You"
+                        else -> "P${player.seatIndex + 1}"
+                    }
                     Text(
-                        text = if (isSelf) "You" else "P${player.seatIndex + 1}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                        color = player.color
+                        text = presenceText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            fontWeight = if (isTypingInChat) FontWeight.Bold else FontWeight.Normal
+                        ),
+                        color = when {
+                            isTypingInChat -> Color(0xFF34D399)
+                            isInChat -> Color(0xFF34D399).copy(alpha = 0.85f)
+                            else -> player.color
+                        },
+                        maxLines = 1
                     )
                 }
                 Text(

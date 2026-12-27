@@ -57,6 +57,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -71,6 +72,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -251,10 +254,25 @@ class ChatWorkspaceViewModel(
         if (chatId == _selectedChatId.value) visibleLatest.value = messageId?.let { chatId to it }
     }
     private val _isChatForegroundResumed = MutableStateFlow(false)
+    private val _postReadSuppressedChatIds = MutableStateFlow<Set<String>>(emptySet())
+    private val postReadSuppressionJobs = mutableMapOf<String, Job>()
     private val syncedDeliveryCursors = mutableMapOf<String, Long>()
     private val syncedReadCursors = mutableMapOf<String, Long>()
     private val markedDeliveredMsgIds = mutableSetOf<String>()
     private val markedReadMsgIds = mutableSetOf<String>()
+    private var lastPinnedActiveChat: ChatRoom? = null
+
+    private fun suppressUnreadBriefly(chatId: String, durationMs: Long = 1_500L) {
+        val clean = chatId.trim()
+        if (clean.isEmpty()) return
+        postReadSuppressionJobs[clean]?.cancel()
+        _postReadSuppressedChatIds.update { it + clean }
+        postReadSuppressionJobs[clean] = viewModelScope.launch {
+            delay(durationMs)
+            _postReadSuppressedChatIds.update { it - clean }
+            postReadSuppressionJobs.remove(clean)
+        }
+    }
 
     private val _isUploadingGroupIcon = MutableStateFlow(false)
     val isUploadingGroupIcon: StateFlow<Boolean> = _isUploadingGroupIcon.asStateFlow()
@@ -1092,8 +1110,17 @@ class ChatWorkspaceViewModel(
     }
 
     val activeChat: StateFlow<ChatRoom?> = combine(chatsState, selectedChatId) { state, chatId ->
-        if (chatId == null) return@combine null
-        (state as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+        if (chatId == null) {
+            lastPinnedActiveChat = null
+            return@combine null
+        }
+        val matched = (state as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+        if (matched != null) {
+            lastPinnedActiveChat = matched
+            matched
+        } else {
+            lastPinnedActiveChat?.takeIf { it.id == chatId }
+        }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -1105,6 +1132,7 @@ class ChatWorkspaceViewModel(
             if (chatId == null) flowOf(emptyList())
             else repository.observeTypingMembers(chatId, currentUserId).catch { emit(emptyList()) }
         }
+        .distinctUntilChanged()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -1118,8 +1146,12 @@ class ChatWorkspaceViewModel(
         .distinctUntilChanged()
         .flatMapLatest { chatIds ->
             if (chatIds.isEmpty()) flowOf(emptyMap())
-            else repository.observeTypingForChats(chatIds, currentUserId).catch { emit(emptyMap()) }
+            else repository.observeTypingForChats(chatIds, currentUserId)
+                .conflate()
+                .distinctUntilChanged()
+                .catch { emit(emptyMap()) }
         }
+        .distinctUntilChanged()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -1378,28 +1410,51 @@ class ChatWorkspaceViewModel(
             )
 
     /**
-     * Off-main-thread pre-computed slices for all 4 Home filter pills (`All`, `Unread`, `Groups`,
-     * `Voice Live`) plus the Live Voice / Online Now rail so filter switching takes 0ms on UI thread.
+     * Suppressed unread chat IDs = actively foreground-resumed open chat + 1500ms post-read window.
+     * Prevents stale in-flight snapshots from flashing `Unread (1) ↔ Unread` while reading a chat.
+     */
+    private val suppressedUnreadChatIds: Flow<Set<String>> = combine(
+        _selectedChatId,
+        _isChatForegroundResumed,
+        _postReadSuppressedChatIds
+    ) { activeId, resumed, postRead ->
+        if (resumed && !activeId.isNullOrBlank()) postRead + activeId else postRead
+    }.distinctUntilChanged()
+
+    /**
+     * Off-main-thread pre-computed slices for all Home filter pills (`All`, `Unread`, `Groups`,
+     * `Voice Live`, `Locked`) plus the Live Voice / Online Now rail.
+     * Strictly decoupled from `homeTypingByChatId` so typing heartbeats NEVER rebuild or re-sort lists.
      */
     val homeFilteredLists: StateFlow<HomeFilteredLists> = combine(
-        combine(chatsState, onlineUserIds, homeTypingByChatId) { state, onlineIds, typingMap ->
-            Triple(state, onlineIds, typingMap)
+        combine(
+            chatsState,
+            onlineUserIds,
+            suppressedUnreadChatIds
+        ) { state, onlineIds, suppressedIds ->
+            Triple(state, onlineIds, suppressedIds)
         },
-        combine(activeVoiceByChannel, draftIds, com.example.data.ChatLockManager.lockedChatIds) { voiceMap, draftsInHome, lockedIds ->
+        combine(
+            activeVoiceByChannel,
+            draftIds,
+            com.example.data.ChatLockManager.lockedChatIds
+        ) { voiceMap, draftsInHome, lockedIds ->
             Triple(voiceMap, draftsInHome, lockedIds)
         }
-    ) { (state, onlineIds, typingMap), (voiceMap, draftsInHome, lockedIds) ->
+    ) { (state, onlineIds, suppressedIds), (voiceMap, draftsInHome, lockedIds) ->
         val rooms = (state as? UiState.Success)?.data ?: return@combine HomeFilteredLists()
         UiDisplayModelMapper.buildHomeFilteredLists(
             chats = rooms,
             currentUserId = currentUserId,
             onlineUserIds = onlineIds,
-            typingByChatId = typingMap,
+            typingByChatId = emptyMap(),
             activeVoiceByChannel = voiceMap,
             draftIds = draftsInHome,
-            lockedChatIds = lockedIds
+            lockedChatIds = lockedIds,
+            suppressedUnreadChatIds = suppressedIds
         )
     }
+        .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
@@ -1415,10 +1470,26 @@ class ChatWorkspaceViewModel(
         )
 
     /**
+     * Debounced unread filter pill count (180ms settle window) so transient snapshots never oscillate `0 ↔ 1`.
+     */
+    @OptIn(FlowPreview::class)
+    val stableUnreadFilterCount: StateFlow<Int> = homeFilteredLists
+        .map { it.unreadCount }
+        .distinctUntilChanged()
+        .debounce(180L)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = homeFilteredLists.value.unreadCount
+        )
+
+    /**
      * Off-main-thread pre-computed chat list rows (formatted timestamps, previews, online/unread/tick state).
      */
     val uiChatRows: StateFlow<List<UiChatRow>> = homeFilteredLists
         .map { it.all }
+        .distinctUntilChanged()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -1596,6 +1667,8 @@ class ChatWorkspaceViewModel(
                                 MessageType.POLL -> latestNonPending.poll?.question?.let { "Poll: $it" } ?: "Poll"
                                 MessageType.GIF -> "GIF"
                                 MessageType.GAME_INVITE -> "Game invite"
+                                MessageType.VIDEO_NOTE -> "Video note"
+                                MessageType.CALL_EVENT -> latestNonPending.previewSnippet()
                                 else -> "New message"
                             }
                         }
@@ -1708,6 +1781,7 @@ class ChatWorkspaceViewModel(
                 if (targetTs > (syncedDeliveryCursors[chat.id] ?: 0L)) {
                     syncedDeliveryCursors[chat.id] = targetTs
                 }
+                suppressUnreadBriefly(chat.id)
                 com.example.data.ActiveChatTracker.markChatRead(
                     context = null,
                     chatId = chat.id,
@@ -1734,6 +1808,7 @@ class ChatWorkspaceViewModel(
             }
         } else if (chat.unreadCountFor(currentUserId) > 0 && targetTs == 0L) {
             val fallbackTs = System.currentTimeMillis()
+            suppressUnreadBriefly(chat.id)
             com.example.data.ActiveChatTracker.markChatRead(
                 context = null,
                 chatId = chat.id,
@@ -2056,11 +2131,16 @@ class ChatWorkspaceViewModel(
         repository.stopUserPresence(currentUserId)
     }
 
-    fun updateComposerText(newText: String) {
+    fun updateComposerText(newText: String, targetChatId: String? = _selectedChatId.value) {
         if (newText.length <= ChatSchemaConstants.MAX_MESSAGE_LENGTH) {
+            val chatId = targetChatId?.takeIf { it.isNotBlank() } ?: _selectedChatId.value
+            if (chatId != null && _selectedChatId.value != null && chatId != _selectedChatId.value) {
+                return
+            }
             _composerText.value = newText
-            val chatId = _selectedChatId.value ?: return
-            val room = activeChat.value
+            if (chatId.isNullOrBlank()) return
+            val room = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+                ?: activeChat.value?.takeIf { it.id == chatId }
             if (room != null && !room.isGroup && !room.isDemoChat) {
                 val otherUid = room.participantIds.firstOrNull { it != currentUserId }.orEmpty()
                 if (otherUid.isNotBlank() && isBlockedWith(otherUid)) {
@@ -2079,7 +2159,7 @@ class ChatWorkspaceViewModel(
                 )
             } else {
                 val now = System.currentTimeMillis()
-                val shouldPublish = lastTypingWriteChatId != chatId || (now - lastTypingWriteAtMs) >= 1_500L
+                val shouldPublish = lastTypingWriteChatId != chatId || (now - lastTypingWriteAtMs) >= 2_500L
                 if (shouldPublish) {
                     lastTypingWriteAtMs = now
                     lastTypingWriteChatId = chatId
@@ -2094,7 +2174,7 @@ class ChatWorkspaceViewModel(
                     )
                 }
                 typingClearJob = viewModelScope.launch {
-                    delay(3_500L)
+                    delay(2_800L)
                     lastTypingWriteAtMs = 0L
                     lastTypingWriteChatId = null
                     repository.setTypingStatus(
@@ -2402,9 +2482,11 @@ class ChatWorkspaceViewModel(
         }
     }
 
-    fun sendMessage() {
-        val chatId = _selectedChatId.value ?: return
-        val currentRoom = activeChat.value
+    fun sendMessage(targetChatId: String? = _selectedChatId.value) {
+        val chatId = targetChatId?.takeIf { it.isNotBlank() } ?: _selectedChatId.value ?: return
+        if (_selectedChatId.value != null && chatId != _selectedChatId.value) return
+        val currentRoom = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+            ?: activeChat.value?.takeIf { it.id == chatId }
         val isSuperAdmin = com.example.admin.SuperAdminIdentity.isSuperAdminUser(currentUserProfile.value)
         if (currentRoom != null && !currentRoom.canSendMessages(currentUserId, isSuperAdmin)) {
             FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.UI_VALIDATION_FAIL, id = "send_perm_denied")
@@ -2594,9 +2676,12 @@ class ChatWorkspaceViewModel(
         }
     }
 
-    fun retryFailedMessage(messageId: String) {
-        val chatId = _selectedChatId.value ?: return
+    fun retryFailedMessage(messageId: String, targetChatId: String? = _selectedChatId.value) {
+        val chatId = targetChatId?.takeIf { it.isNotBlank() } ?: _selectedChatId.value ?: return
+        if (_selectedChatId.value != null && chatId != _selectedChatId.value) return
         val failed = _pendingMessages.value.firstOrNull { it.id == messageId && it.isFailedLocal } ?: return
+        val room = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+            ?: activeChat.value?.takeIf { it.id == chatId }
         _pendingMessages.update { list -> OptimisticMessageMerger.markSending(list, messageId) }
         commitOptimisticMessage(
             chatId = chatId,
@@ -2604,7 +2689,7 @@ class ChatWorkspaceViewModel(
                 isPendingLocal = true,
                 deliveryStatus = MessageDeliveryStatus.SENDING
             ),
-            otherParticipantIds = activeChat.value?.participantIds.orEmpty()
+            otherParticipantIds = room?.participantIds.orEmpty()
         )
     }
 
@@ -3249,6 +3334,156 @@ class ChatWorkspaceViewModel(
                 reportExactError("Voice note failed", err)
             } finally {
                 runCatching { audioFile.delete() }
+            }
+        }
+    }
+
+    // Isolated upload state for Video Notes so HomeScreen never re-renders on progress ticks.
+    private val _videoNoteUploadProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val videoNoteUploadProgress: StateFlow<Map<String, Float>> = _videoNoteUploadProgress.asStateFlow()
+
+    private val _videoNoteUploadFailed = MutableStateFlow<Set<String>>(emptySet())
+    val videoNoteUploadFailed: StateFlow<Set<String>> = _videoNoteUploadFailed.asStateFlow()
+
+    private val _pendingVideoNoteMessages = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
+    val pendingVideoNoteMessages: StateFlow<Map<String, List<ChatMessage>>> = _pendingVideoNoteMessages.asStateFlow()
+
+    private data class LocalVideoNotePayload(
+        val chatId: String,
+        val result: com.example.video.VideoNoteCaptureResult,
+        val reply: ReplyPreview?
+    )
+    private val localVideoNoteCache = java.util.concurrent.ConcurrentHashMap<String, LocalVideoNotePayload>()
+
+    fun sendVideoNote(result: com.example.video.VideoNoteCaptureResult) {
+        val chatId = _selectedChatId.value ?: return
+        val reply = buildCurrentReplyPreview()
+        _replyTarget.value = null
+        val payload = LocalVideoNotePayload(chatId = chatId, result = result, reply = reply)
+        localVideoNoteCache[result.clientTempId] = payload
+
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val optimisticMsg = ChatMessage(
+            id = result.clientTempId,
+            senderId = sender.uid,
+            senderName = sender.displayName,
+            type = MessageType.VIDEO_NOTE.wireValue,
+            mediaUrl = result.videoFile.toURI().toString(),
+            thumbnailUrl = result.posterFile?.toURI()?.toString(),
+            mediaThumbnailUrl = result.posterFile?.toURI()?.toString().orEmpty(),
+            mediaDurationMs = result.durationMs,
+            durationSec = (result.durationMs + 500L) / 1000L,
+            facing = result.facing.wireValue,
+            clientTempId = result.clientTempId,
+            createdAt = com.google.firebase.Timestamp.now(),
+            replyTo = reply,
+            isPendingLocal = true,
+            deliveryStatus = MessageDeliveryStatus.SENDING
+        )
+        val currentForChat = _pendingVideoNoteMessages.value[chatId].orEmpty()
+        _pendingVideoNoteMessages.value = _pendingVideoNoteMessages.value + (chatId to (currentForChat + optimisticMsg))
+        launchVideoNoteUpload(payload)
+    }
+
+    fun retryVideoNoteUpload(clientTempId: String) {
+        val payload = localVideoNoteCache[clientTempId] ?: return
+        _videoNoteUploadFailed.value = _videoNoteUploadFailed.value - clientTempId
+        launchVideoNoteUpload(payload)
+    }
+
+    private fun launchVideoNoteUpload(payload: LocalVideoNotePayload) {
+        val result = payload.result
+        val chatId = payload.chatId
+        val tempId = result.clientTempId
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+
+        viewModelScope.launch {
+            _videoNoteUploadProgress.value = _videoNoteUploadProgress.value + (tempId to 0.05f)
+            _videoNoteUploadFailed.value = _videoNoteUploadFailed.value - tempId
+            try {
+                val basePath = "chats/$chatId/video_notes/$tempId"
+                var posterUrl: String? = null
+                var posterKey: String? = null
+                val poster = result.posterFile
+                if (poster != null && poster.exists() && poster.length() > 0L) {
+                    val pPath = "${basePath}_poster.jpg"
+                    storageService.uploadFileStream(
+                        chatId = chatId,
+                        objectPath = pPath,
+                        file = poster,
+                        contentType = "image/jpeg",
+                        onProgress = { p ->
+                            _videoNoteUploadProgress.value = _videoNoteUploadProgress.value + (tempId to (0.05f + p * 0.12f))
+                        }
+                    ).onSuccess {
+                        posterUrl = it.publicUrl
+                        posterKey = it.storagePath
+                    }
+                }
+
+                val videoPath = "$basePath.mp4"
+                val videoUpload = storageService.uploadFileStream(
+                    chatId = chatId,
+                    objectPath = videoPath,
+                    file = result.videoFile,
+                    contentType = "video/mp4",
+                    onProgress = { p ->
+                        _videoNoteUploadProgress.value = _videoNoteUploadProgress.value + (tempId to (0.17f + p * 0.78f))
+                    }
+                ).getOrElse { err ->
+                    _videoNoteUploadFailed.value = _videoNoteUploadFailed.value + tempId
+                    _videoNoteUploadProgress.value = _videoNoteUploadProgress.value - tempId
+                    reportExactError("Video note upload failed", err)
+                    return@launch
+                }
+
+                val sendRes = repository.sendRichMessage(
+                    chatId = chatId,
+                    senderId = sender.uid,
+                    senderName = sender.displayName,
+                    type = MessageType.VIDEO_NOTE,
+                    text = "",
+                    mediaUrl = videoUpload.publicUrl,
+                    thumbnailUrl = posterUrl,
+                    mediaDurationMs = result.durationMs,
+                    durationSec = (result.durationMs + 500L) / 1000L,
+                    fileName = result.videoFile.name,
+                    fileSize = result.videoFile.length(),
+                    replyTo = payload.reply,
+                    storageKey = videoUpload.storagePath,
+                    thumbStorageKey = posterKey,
+                    facing = result.facing.wireValue,
+                    clientTempId = tempId
+                )
+                sendRes.onSuccess {
+                    _videoNoteUploadProgress.value = _videoNoteUploadProgress.value - tempId
+                    _videoNoteUploadFailed.value = _videoNoteUploadFailed.value - tempId
+                    val updatedList = _pendingVideoNoteMessages.value[chatId].orEmpty().filterNot { it.id == tempId }
+                    _pendingVideoNoteMessages.value = if (updatedList.isEmpty()) {
+                        _pendingVideoNoteMessages.value - chatId
+                    } else {
+                        _pendingVideoNoteMessages.value + (chatId to updatedList)
+                    }
+                    localVideoNoteCache.remove(tempId)
+                    runCatching { result.videoFile.delete() }
+                    runCatching { result.posterFile?.delete() }
+                    val sec = ((result.durationMs + 500L) / 1000L).toInt()
+                    bumpChatOptimistically(
+                        chatId = chatId,
+                        previewText = "🎥 Video note • ${ChatSchemaConstants.formatDuration(sec)}",
+                        senderId = sender.uid
+                    )
+                }.onFailure { err ->
+                    _videoNoteUploadFailed.value = _videoNoteUploadFailed.value + tempId
+                    _videoNoteUploadProgress.value = _videoNoteUploadProgress.value - tempId
+                    reportExactError("Save video note failed", err)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                _videoNoteUploadFailed.value = _videoNoteUploadFailed.value + tempId
+                _videoNoteUploadProgress.value = _videoNoteUploadProgress.value - tempId
+                reportExactError("Video note failed", err)
             }
         }
     }
@@ -4038,7 +4273,9 @@ class ChatWorkspaceViewModel(
                     "Haha, great reaction! $sentText ✨"
                 MessageType.SYSTEM,
                 MessageType.TD_LEADERBOARD,
-                MessageType.GAME_INVITE -> return@launch
+                MessageType.GAME_INVITE,
+                MessageType.VIDEO_NOTE,
+                MessageType.CALL_EVENT -> return@launch
                 MessageType.TEXT -> when {
                     lower.contains("http://") || lower.contains("https://") ->
                         "Nice link! Notice the domain preview card rendered right below your bubble."

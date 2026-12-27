@@ -155,8 +155,12 @@ import com.example.data.VoiceConnectionState
 import com.example.data.feedback.FeedbackEvent
 import com.example.data.feedback.FeedbackEventKind
 import com.example.data.feedback.FeedbackOrigin
+import com.example.games.GameChatPresenceManager
+import com.example.games.GameChatPresenceSnapshot
 import com.example.games.GameHaptics
 import com.example.games.GameSoundEngine
+import com.example.games.ModernRoomChatMessage
+import com.example.games.ModernRoomChatSheet
 import com.example.games.tokenFResultReveal
 import androidx.compose.ui.platform.LocalView
 import com.example.ui.components.CopyableErrorBanner
@@ -257,6 +261,51 @@ fun LudoGameScreen(
             imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
         }
     }
+
+    val ludoRoomCodeForPresence = boardState.meta?.roomCode.orEmpty()
+    val ludoMyPlayer = boardState.playerByUid(currentUserId)
+    val ludoMySeatColorHex = remember(ludoMyPlayer?.seat) {
+        when (ludoMyPlayer?.seat) {
+            0 -> "#EF4444"
+            1 -> "#22C55E"
+            2 -> "#EAB308"
+            3 -> "#3B82F6"
+            4 -> "#A855F7"
+            5 -> "#F97316"
+            else -> "#34D399"
+        }
+    }
+    val ludoPresenceScope = rememberCoroutineScope()
+    val chatPresenceManager = remember(ludoRoomCodeForPresence, currentUserId, isLocalTestMode) {
+        if (!isLocalTestMode && ludoRoomCodeForPresence.isNotBlank() && currentUserId.isNotBlank()) {
+            GameChatPresenceManager(
+                roomRoot = "ludoRooms",
+                roomKey = ludoRoomCodeForPresence.trim().uppercase(),
+                selfUid = currentUserId,
+                selfDisplayName = ludoMyPlayer?.displayName?.ifBlank { ludoMyPlayer.handle } ?: "Player",
+                selfColorHex = ludoMySeatColorHex,
+                selfPhotoUrl = ludoMyPlayer?.photoUrl.orEmpty(),
+                scope = ludoPresenceScope
+            )
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(chatPresenceManager, ludoMyPlayer?.displayName, ludoMyPlayer?.handle, ludoMySeatColorHex, ludoMyPlayer?.photoUrl) {
+        chatPresenceManager?.updateSelfProfile(
+            displayName = ludoMyPlayer?.displayName?.ifBlank { ludoMyPlayer.handle } ?: "Player",
+            colorHex = ludoMySeatColorHex,
+            photoUrl = ludoMyPlayer?.photoUrl.orEmpty()
+        )
+    }
+    DisposableEffect(chatPresenceManager) {
+        chatPresenceManager?.start()
+        onDispose { chatPresenceManager?.leave() }
+    }
+    val chatPresenceFlow = remember(chatPresenceManager) {
+        chatPresenceManager?.snapshot ?: flowOf(GameChatPresenceSnapshot())
+    }
+    val chatPresence by chatPresenceFlow.collectAsStateWithLifecycle(initialValue = GameChatPresenceSnapshot())
     val emptySoundboardFlow = remember { kotlinx.coroutines.flow.MutableStateFlow<LudoSoundboardEvent?>(null) }
     val activeSoundboardEvent by (activeSoundboardEventFlow ?: emptySoundboardFlow).collectAsStateWithLifecycle()
     var showLeaveConfirm by remember { mutableStateOf(false) }
@@ -900,6 +949,8 @@ fun LudoGameScreen(
                         soundEnabled = !isMuted,
                         hapticsEnabled = hapticsEnabled,
                         unreadChatCount = unreadChatCount,
+                        isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                        inChatCount = chatPresence.inChatCount,
                         onBack = handleRequestLeave,
                         onJoinVoice = handleJoinLudoVoice,
                         onOpenVoiceSheet = {
@@ -1022,6 +1073,7 @@ fun LudoGameScreen(
                             onTokenTapped = onTokenTapped,
                             onBubbleTapped = handleBubbleTapped,
                             onTapPlayer = handleTapLudoPlayer,
+                            chatPresence = chatPresence,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -1156,6 +1208,8 @@ fun LudoGameScreen(
                     soundEnabled = !isMuted,
                     hapticsEnabled = hapticsEnabled,
                     unreadChatCount = unreadChatCount,
+                    isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                    inChatCount = chatPresence.inChatCount,
                     onBack = handleRequestLeave,
                     onJoinVoice = handleJoinLudoVoice,
                     onOpenVoiceSheet = {
@@ -1271,22 +1325,69 @@ fun LudoGameScreen(
                 )
             }
 
-            // Dismissible Full In-Game Chat Drawer rendered as a decoupled top-level ModalBottomSheet
-            LudoInGameChatModalSheet(
-                chatMessagesFlow = chatMessagesFlow,
-                isChatExpandedFlow = isChatExpandedFlow,
-                roomBadgeText = if (isFullSandbox) "Sandbox" else if (isLocalTestMode) "Solo Arena" else "${boardState.orderedPlayers.size.coerceAtLeast(2)} Players",
-                currentUserUid = myPlayer?.uid.orEmpty(),
-                replyTarget = activeReplyTarget,
-                onClearReplyTarget = { activeReplyTarget = null },
-                onSelectReplyTarget = { activeReplyTarget = it },
-                onDismiss = {
-                    activeReplyTarget = null
-                    onToggleChatExpanded()
-                },
-                onSendQuickReaction = onSendQuickReaction,
-                onSendTextMessage = onSendChatMessageWithReply
-            )
+            // Modern Compact Floating Room Chat Sheet with live Typing & In Chat presence
+            if (isChatExpandedNow) {
+                val liveLudoMessages by chatMessagesFlow.collectAsStateWithLifecycle()
+                val modernMessages = remember(liveLudoMessages, boardState.orderedPlayers) {
+                    val playersByUid = boardState.orderedPlayers.associateBy { it.uid }
+                    liveLudoMessages.map { m ->
+                        val sender = playersByUid[m.senderUid]
+                        val accentHex = when (m.seat) {
+                            0 -> "#EF4444"
+                            1 -> "#22C55E"
+                            2 -> "#EAB308"
+                            3 -> "#3B82F6"
+                            4 -> "#A855F7"
+                            5 -> "#F97316"
+                            else -> "#34D399"
+                        }
+                        ModernRoomChatMessage(
+                            id = m.id,
+                            senderUid = m.senderUid,
+                            senderName = m.senderName.ifBlank { sender?.handle ?: "Player" },
+                            text = if (m.isStickerOrGif) "" else m.text,
+                            stickerId = if (m.isStickerOrGif) m.resolvedStickerOrMediaUrl.removePrefix("sticker://") else "",
+                            timestampMs = m.ts,
+                            isSystem = false,
+                            accentColorHex = accentHex,
+                            photoUrl = sender?.photoUrl.orEmpty(),
+                            replyToSenderName = m.replyToSender,
+                            replyToText = m.replyToPreview
+                        )
+                    }
+                }
+                ModernRoomChatSheet(
+                    messages = modernMessages,
+                    currentUserId = myPlayer?.uid ?: currentUserId,
+                    quickTaunts = listOf("Roll a 6! 🎲", "Safe zone!", "Gotcha! 💥", "So close!", "GG!"),
+                    presenceSnapshot = chatPresence,
+                    subtitleOverride = if (isFullSandbox) "Sandbox" else if (isLocalTestMode) "Solo Arena" else null,
+                    playerCount = boardState.orderedPlayers.size.coerceAtLeast(2),
+                    onDraftChanged = { chatPresenceManager?.onDraftChanged(it) },
+                    onClearTyping = { chatPresenceManager?.clearTyping() },
+                    onSetInChat = { chatPresenceManager?.setInChat(it) },
+                    replyTargetLabel = activeReplyTarget?.senderName,
+                    replyTargetSnippet = activeReplyTarget?.text?.ifBlank { if (activeReplyTarget?.isStickerOrGif == true) "Sticker" else "" },
+                    onCancelReply = { activeReplyTarget = null },
+                    onMessageTapForReply = { tapped ->
+                        activeReplyTarget = liveLudoMessages.firstOrNull { it.id == tapped.id }
+                    },
+                    onSendMessage = { txt ->
+                        val rt = activeReplyTarget
+                        onSendChatMessageWithReply(
+                            txt,
+                            rt?.senderName.orEmpty(),
+                            rt?.text.orEmpty()
+                        )
+                        activeReplyTarget = null
+                    },
+                    onDismiss = {
+                        activeReplyTarget = null
+                        onToggleChatExpanded()
+                    },
+                    sheetTestTag = "ludo_chat_sheet_tablet"
+                )
+            }
         } else {
             // Portrait / Compact Phone & Split-Window Mode (Royal Classic / Obsidian Neon / Emerald Parlor):
             // Strict non-overlapping Scaffold with NO imePadding() on bottomBar so opening the chat keyboard
@@ -1361,6 +1462,8 @@ fun LudoGameScreen(
                         soundEnabled = !isMuted,
                         hapticsEnabled = hapticsEnabled,
                         unreadChatCount = unreadChatCount,
+                        isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                        inChatCount = chatPresence.inChatCount,
                         onBack = handleRequestLeave,
                         onJoinVoice = handleJoinLudoVoice,
                         onOpenVoiceSheet = {
@@ -1536,6 +1639,7 @@ fun LudoGameScreen(
                         onTokenTapped = onTokenTapped,
                         onBubbleTapped = handleBubbleTapped,
                         onTapPlayer = handleTapLudoPlayer,
+                        chatPresence = chatPresence,
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
@@ -1544,22 +1648,69 @@ fun LudoGameScreen(
                 }
             }
 
-            // Dismissible Full In-Game Chat Drawer rendered as a proper ModalBottomSheet
-            LudoInGameChatModalSheet(
-                chatMessagesFlow = chatMessagesFlow,
-                isChatExpandedFlow = isChatExpandedFlow,
-                roomBadgeText = if (isFullSandbox) "Sandbox" else if (isLocalTestMode) "Solo Arena" else "${boardState.orderedPlayers.size.coerceAtLeast(2)} Players",
-                currentUserUid = myPlayer?.uid.orEmpty(),
-                replyTarget = activeReplyTarget,
-                onClearReplyTarget = { activeReplyTarget = null },
-                onSelectReplyTarget = { activeReplyTarget = it },
-                onDismiss = {
-                    activeReplyTarget = null
-                    onToggleChatExpanded()
-                },
-                onSendQuickReaction = onSendQuickReaction,
-                onSendTextMessage = onSendChatMessageWithReply
-            )
+            // Modern Compact Floating Room Chat Sheet with live Typing & In Chat presence
+            if (isChatExpandedNow) {
+                val liveLudoMessages by chatMessagesFlow.collectAsStateWithLifecycle()
+                val modernMessages = remember(liveLudoMessages, boardState.orderedPlayers) {
+                    val playersByUid = boardState.orderedPlayers.associateBy { it.uid }
+                    liveLudoMessages.map { m ->
+                        val sender = playersByUid[m.senderUid]
+                        val accentHex = when (m.seat) {
+                            0 -> "#EF4444"
+                            1 -> "#22C55E"
+                            2 -> "#EAB308"
+                            3 -> "#3B82F6"
+                            4 -> "#A855F7"
+                            5 -> "#F97316"
+                            else -> "#34D399"
+                        }
+                        ModernRoomChatMessage(
+                            id = m.id,
+                            senderUid = m.senderUid,
+                            senderName = m.senderName.ifBlank { sender?.handle ?: "Player" },
+                            text = if (m.isStickerOrGif) "" else m.text,
+                            stickerId = if (m.isStickerOrGif) m.resolvedStickerOrMediaUrl.removePrefix("sticker://") else "",
+                            timestampMs = m.ts,
+                            isSystem = false,
+                            accentColorHex = accentHex,
+                            photoUrl = sender?.photoUrl.orEmpty(),
+                            replyToSenderName = m.replyToSender,
+                            replyToText = m.replyToPreview
+                        )
+                    }
+                }
+                ModernRoomChatSheet(
+                    messages = modernMessages,
+                    currentUserId = myPlayer?.uid ?: currentUserId,
+                    quickTaunts = listOf("Roll a 6! 🎲", "Safe zone!", "Gotcha! 💥", "So close!", "GG!"),
+                    presenceSnapshot = chatPresence,
+                    subtitleOverride = if (isFullSandbox) "Sandbox" else if (isLocalTestMode) "Solo Arena" else null,
+                    playerCount = boardState.orderedPlayers.size.coerceAtLeast(2),
+                    onDraftChanged = { chatPresenceManager?.onDraftChanged(it) },
+                    onClearTyping = { chatPresenceManager?.clearTyping() },
+                    onSetInChat = { chatPresenceManager?.setInChat(it) },
+                    replyTargetLabel = activeReplyTarget?.senderName,
+                    replyTargetSnippet = activeReplyTarget?.text?.ifBlank { if (activeReplyTarget?.isStickerOrGif == true) "Sticker" else "" },
+                    onCancelReply = { activeReplyTarget = null },
+                    onMessageTapForReply = { tapped ->
+                        activeReplyTarget = liveLudoMessages.firstOrNull { it.id == tapped.id }
+                    },
+                    onSendMessage = { txt ->
+                        val rt = activeReplyTarget
+                        onSendChatMessageWithReply(
+                            txt,
+                            rt?.senderName.orEmpty(),
+                            rt?.text.orEmpty()
+                        )
+                        activeReplyTarget = null
+                    },
+                    onDismiss = {
+                        activeReplyTarget = null
+                        onToggleChatExpanded()
+                    },
+                    sheetTestTag = "ludo_chat_sheet"
+                )
+            }
         }
 
         // Non-blocking slim Reconnecting pill on transient RTDB blips (keeps live board intact)
@@ -1620,6 +1771,21 @@ fun LudoGameScreen(
                 onDismiss = { showThemePicker = false }
             )
         }
+
+        // Floating opt-in Agora video bubbles overlay (renders nothing when nobody has camera ON)
+        com.example.video.GameVideoBubblesOverlay(
+            gameKey = "ludo",
+            participants = remember(voicePlayers) {
+                voicePlayers.map { vp ->
+                    com.example.video.GameVideoParticipantMeta(
+                        uid = vp.uid,
+                        displayName = vp.name,
+                        ringColor = vp.accentColor
+                    )
+                }
+            },
+            onToggleRemoteMute = { targetUid -> VoiceCallManager.toggleLocalMute(targetUid) }
+        )
 
         // Single-sheet modal hygiene: only one sheet active at a time
         if (showRoomDjSheet) {
@@ -2003,6 +2169,7 @@ private fun LudoArenaContent(
     onTokenTapped: (Int) -> Unit,
     onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     onTapPlayer: (LudoPlayer) -> Unit = {},
+    chatPresence: GameChatPresenceSnapshot = GameChatPresenceSnapshot(),
     modifier: Modifier = Modifier
 ) {
     val showAdminDot = isAdmin && adminSettings.masterEnabled && !isMatchFinished
@@ -2148,6 +2315,8 @@ private fun LudoArenaContent(
                 onBubbleTapped = onBubbleTapped,
                 canTapPlayer = topLeftPlayer != null && !topLeftPlayer.isLeft && topLeftPlayer.uid != effectiveUid,
                 onTapPlayer = { if (topLeftPlayer != null) onTapPlayer(topLeftPlayer) },
+                isTypingInChat = chatPresence.isMemberTyping(topLeftPlayer?.uid.orEmpty()),
+                isInChat = chatPresence.isMemberInChat(topLeftPlayer?.uid.orEmpty()),
                 modifier = Modifier.weight(1f)
             )
 
@@ -2191,6 +2360,8 @@ private fun LudoArenaContent(
                 onBubbleTapped = onBubbleTapped,
                 canTapPlayer = topRightPlayer != null && !topRightPlayer.isLeft && topRightPlayer.uid != effectiveUid,
                 onTapPlayer = { if (topRightPlayer != null) onTapPlayer(topRightPlayer) },
+                isTypingInChat = chatPresence.isMemberTyping(topRightPlayer?.uid.orEmpty()),
+                isInChat = chatPresence.isMemberInChat(topRightPlayer?.uid.orEmpty()),
                 modifier = Modifier.weight(1f)
             )
         }
@@ -2276,6 +2447,8 @@ private fun LudoArenaContent(
                 onToggleAdminDock = onToggleAdminDock,
                 onRollDice = onRollDice,
                 onBubbleTapped = onBubbleTapped,
+                isTypingInChat = chatPresence.isMemberTyping(bottomLeftPlayer?.uid.orEmpty()),
+                isInChat = chatPresence.isMemberInChat(bottomLeftPlayer?.uid.orEmpty()),
                 modifier = Modifier.weight(1f)
             )
 
@@ -2319,6 +2492,8 @@ private fun LudoArenaContent(
                 onBubbleTapped = onBubbleTapped,
                 canTapPlayer = bottomRightPlayer != null && !bottomRightPlayer.isLeft && bottomRightPlayer.uid != effectiveUid,
                 onTapPlayer = { if (bottomRightPlayer != null) onTapPlayer(bottomRightPlayer) },
+                isTypingInChat = chatPresence.isMemberTyping(bottomRightPlayer?.uid.orEmpty()),
+                isInChat = chatPresence.isMemberInChat(bottomRightPlayer?.uid.orEmpty()),
                 modifier = Modifier.weight(1f)
             )
         }
@@ -2634,6 +2809,8 @@ private fun PlayerCornerHudCard(
     onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     canTapPlayer: Boolean = false,
     onTapPlayer: () -> Unit = {},
+    isTypingInChat: Boolean = false,
+    isInChat: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (player == null) {
@@ -2731,6 +2908,8 @@ private fun PlayerCornerHudCard(
                             timerSeconds = timerSeconds,
                             finishRank = finishRank,
                             alignEnd = true,
+                            isTypingInChat = isTypingInChat,
+                            isInChat = isInChat,
                             modifier = Modifier.weight(1f)
                         )
                         PlayerAvatarWithTimerRing(
@@ -2763,6 +2942,8 @@ private fun PlayerCornerHudCard(
                             timerSeconds = timerSeconds,
                             finishRank = finishRank,
                             alignEnd = false,
+                            isTypingInChat = isTypingInChat,
+                            isInChat = isInChat,
                             modifier = Modifier.weight(1f)
                         )
                         TumblingDiceBox(
@@ -3146,6 +3327,8 @@ private fun PlayerHudMetaText(
     timerSeconds: Int,
     finishRank: Int?,
     alignEnd: Boolean,
+    isTypingInChat: Boolean = false,
+    isInChat: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -3173,6 +3356,42 @@ private fun PlayerHudMetaText(
                 )
             }
             when {
+                isTypingInChat -> {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF34D399).copy(alpha = 0.2f),
+                        border = BorderStroke(0.7.dp, Color(0xFF34D399).copy(alpha = 0.65f))
+                    ) {
+                        Text(
+                            text = "Typing...",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 8.5.sp
+                            ),
+                            color = Color(0xFF34D399),
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                isInChat -> {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF34D399).copy(alpha = 0.14f),
+                        border = BorderStroke(0.7.dp, Color(0xFF34D399).copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "In chat",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 8.5.sp
+                            ),
+                            color = Color(0xFF34D399),
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
                 player.isLeft -> {
                     Surface(
                         shape = CircleShape,

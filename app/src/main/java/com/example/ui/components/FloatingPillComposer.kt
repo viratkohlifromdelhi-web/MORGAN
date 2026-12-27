@@ -71,6 +71,7 @@ import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Poll
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -167,6 +168,11 @@ fun FloatingPillComposer(
     onLockVoiceRecording: () -> Unit,
     onCancelVoiceRecording: () -> Unit,
     onSendVoiceRecording: () -> Unit,
+    isVideoNoteMode: Boolean = false,
+    onToggleVideoNoteMode: () -> Unit = {},
+    onStartVideoNoteHold: () -> Unit = {},
+    onVideoNoteDrag: (Float, Float) -> Unit = { _, _ -> },
+    onVideoNoteRelease: () -> Unit = {},
     applyBottomInsets: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -758,7 +764,7 @@ fun FloatingPillComposer(
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(dragX.coerceIn(-120f, 0f).roundToInt(), dragY.coerceIn(-80f, 0f).roundToInt()) }
-                        .pointerInput(composerText.isBlank(), isUploading) {
+                        .pointerInput(composerText.isBlank(), isUploading, isVideoNoteMode) {
                             var lockedDuringDrag = false
                             if (composerText.isBlank() && !isUploading) {
                                 detectDragGesturesAfterLongPress(
@@ -767,18 +773,23 @@ fun FloatingPillComposer(
                                         dragY = 0f
                                         gestureCancelled = false
                                         lockedDuringDrag = false
-                                        onStartVoiceHold()
+                                        if (isVideoNoteMode) onStartVideoNoteHold()
+                                        else onStartVoiceHold()
                                     },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
-                                        dragX = (dragX + dragAmount.x).coerceAtMost(0f)
-                                        dragY = (dragY + dragAmount.y).coerceAtMost(0f)
-                                        if (dragX < -60.dp.toPx() && !gestureCancelled && !lockedDuringDrag) {
-                                            gestureCancelled = true
-                                            onCancelVoiceRecording()
-                                        } else if (dragY < -44.dp.toPx() && !lockedDuringDrag && !gestureCancelled) {
-                                            lockedDuringDrag = true
-                                            onLockVoiceRecording()
+                                        if (isVideoNoteMode) {
+                                            onVideoNoteDrag(dragAmount.x / density, dragAmount.y / density)
+                                        } else {
+                                            dragX = (dragX + dragAmount.x).coerceAtMost(0f)
+                                            dragY = (dragY + dragAmount.y).coerceAtMost(0f)
+                                            if (dragX < -60.dp.toPx() && !gestureCancelled && !lockedDuringDrag) {
+                                                gestureCancelled = true
+                                                onCancelVoiceRecording()
+                                            } else if (dragY < -44.dp.toPx() && !lockedDuringDrag && !gestureCancelled) {
+                                                lockedDuringDrag = true
+                                                onLockVoiceRecording()
+                                            }
                                         }
                                     },
                                     onDragEnd = {
@@ -786,14 +797,18 @@ fun FloatingPillComposer(
                                         val wasCancelled = gestureCancelled
                                         dragX = 0f
                                         dragY = 0f
-                                        if (!wasLocked && !wasCancelled) {
+                                        if (isVideoNoteMode) {
+                                            onVideoNoteRelease()
+                                        } else if (!wasLocked && !wasCancelled) {
                                             onSendVoiceRecording()
                                         }
                                     },
                                     onDragCancel = {
                                         dragX = 0f
                                         dragY = 0f
-                                        if (!lockedDuringDrag && !gestureCancelled) {
+                                        if (isVideoNoteMode) {
+                                            onVideoNoteRelease()
+                                        } else if (!lockedDuringDrag && !gestureCancelled) {
                                             onCancelVoiceRecording()
                                         }
                                     }
@@ -822,7 +837,7 @@ fun FloatingPillComposer(
                                 isRecordingVoice -> onSendVoiceRecording()
                                 editingTarget != null -> dispatchSend()
                                 composerText.isNotBlank() -> dispatchSend()
-                                else -> onStartVoiceTap()
+                                else -> onToggleVideoNoteMode()
                             }
                         }
                         .testTag(
@@ -830,6 +845,7 @@ fun FloatingPillComposer(
                                 isRecordingVoice -> "voice_send_button"
                                 editingTarget != null -> "confirm_edit_button"
                                 composerText.isNotBlank() -> "send_message_button"
+                                isVideoNoteMode -> "video_note_record_button"
                                 else -> "voice_record_button"
                             }
                         ),
@@ -876,8 +892,8 @@ fun FloatingPillComposer(
                                         }
                                 )
                                 else -> Icon(
-                                    imageVector = Icons.Rounded.Mic,
-                                    contentDescription = stringResource(R.string.chats_voice_desc),
+                                    imageVector = if (isVideoNoteMode) Icons.Rounded.Videocam else Icons.Rounded.Mic,
+                                    contentDescription = if (isVideoNoteMode) "Hold to record video note, tap to switch to voice" else "Hold to record voice note, tap to switch to video",
                                     tint = fabTint,
                                     modifier = Modifier.size(21.dp)
                                 )

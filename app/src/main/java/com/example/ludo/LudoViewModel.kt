@@ -648,6 +648,60 @@ class LudoViewModel(
         }
     }
 
+    /**
+     * Room Creator (Host) ONLY: assign a player to a Ludo color/corner while waiting.
+     * Swaps atomically if occupied.
+     */
+    fun assignPlayerColor(targetUid: String, targetSeat: Int) {
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val actorUid = effectiveUserId()
+        if (state.meta?.hostUid != actorUid) {
+            _toastEvents.tryEmit(com.example.games.RoomSeatPlanner.ERR_HOST_ONLY)
+            return
+        }
+        viewModelScope.launch {
+            repository.assignPlayerColor(code, actorUid, targetUid, targetSeat)
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Couldn't change color")
+                }
+        }
+    }
+
+    /**
+     * Room Creator (Host) ONLY: atomically swap two players' colors and board corners.
+     */
+    fun swapPlayersPositionAndColor(uidA: String, uidB: String) {
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val actorUid = effectiveUserId()
+        if (state.meta?.hostUid != actorUid) {
+            _toastEvents.tryEmit(com.example.games.RoomSeatPlanner.ERR_HOST_ONLY)
+            return
+        }
+        viewModelScope.launch {
+            repository.swapPlayersPositionAndColor(code, actorUid, uidA, uidB)
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Couldn't swap players")
+                }
+        }
+    }
+
+    fun toggleFirstTurnMode() {
+        val state = _boardState.value
+        val meta = state.meta ?: return
+        val code = state.activeRoomCode ?: return
+        val actorUid = effectiveUserId()
+        if (meta.hostUid != actorUid) return
+        val nextMode = meta.firstTurnModeEnum.toggled()
+        viewModelScope.launch {
+            repository.updateFirstTurnMode(code, actorUid, nextMode)
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Couldn't update first turn mode")
+                }
+        }
+    }
+
     fun retryActiveRoom() {
         val code = _boardState.value.activeRoomCode?.trim()?.uppercase() ?: return
         ensureRealtimeConnected()

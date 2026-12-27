@@ -40,8 +40,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -876,6 +878,21 @@ fun RoomDjSheet(
                 onSeekSolo = { targetMs ->
                     SoloMusicPlayer.seekTo(targetMs)
                 },
+                onSeekRoom = { targetMs ->
+                    VoiceCallManager.seekRoomDj(targetMs, roomDjState)
+                },
+                onToggleLocalMute = {
+                    FeedbackManager.playUiTap()
+                    if (isInActiveVoice) {
+                        VoiceCallManager.toggleLocalMusicMute()
+                    } else {
+                        SoloMusicPlayer.toggleLocalMute()
+                    }
+                },
+                onRetry = {
+                    FeedbackManager.playUiTap()
+                    SoloMusicPlayer.retryActiveTrack()
+                },
                 onJoinGroupVoice = if (!isInActiveVoice) onJoinGroupVoice else null,
                 joinVoiceLabel = joinVoiceLabel
             )
@@ -1358,10 +1375,13 @@ private fun DjDeckBar(
     onVolumeChange: (Int) -> Unit,
     onVolumeChangeFinished: (Int) -> Unit,
     onSeekSolo: (Long) -> Unit,
+    onSeekRoom: (Long) -> Unit,
+    onToggleLocalMute: () -> Unit,
+    onRetry: () -> Unit,
     onJoinGroupVoice: (() -> Unit)?,
     joinVoiceLabel: String
 ) {
-    val showLocalVoiceDeck = isInActiveVoice && localDj.isBroadcasting && localDj.activeTrack != null
+    val showLocalVoiceDeck = isInActiveVoice && localDj.activeTrack != null && (localDj.isBroadcasting || localDj.status == DjPlaybackStatus.FAILED)
     val showRemoteVoiceDeck = isInActiveVoice && !showLocalVoiceDeck && roomDjState != null && roomDjState.isActive
     val showSoloDeck = !showLocalVoiceDeck && !showRemoteVoiceDeck && soloState.isActive && soloState.activeTrack != null
     val isVoiceDeck = showLocalVoiceDeck || showRemoteVoiceDeck
@@ -1542,48 +1562,124 @@ private fun DjDeckBar(
                     }
                 }
 
-                // Isolated Interactive Seek Bar for Vault MP3 & Audius tracks in Solo Mode
-                if (showSoloDeck && soloState.isSeekable) {
+                val isFailed = (showLocalVoiceDeck && localDj.status == DjPlaybackStatus.FAILED) ||
+                    (showSoloDeck && soloState.isFailed)
+                if (isFailed) {
+                    val failText = (if (isVoiceDeck) localDj.errorMessage else soloState.errorMessage)
+                        ?.takeIf { it.isNotBlank() } ?: "Couldn't load track • Tap to retry"
+                    Surface(
+                        onClick = onRetry,
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFFF4D6D).copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Color(0xFFFF4D6D).copy(alpha = 0.42f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("room_dj_error_retry_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = Color(0xFFFF6B7A),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = failText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Retry",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = palette.accent
+                            )
+                        }
+                    }
+                }
+
+                // Isolated Interactive Seek Bar for BOTH Room DJ & Solo modes (finite tracks)
+                val isFiniteTrack = sourceType != DjSourceType.RADIO
+                val fallbackDurMs = when {
+                    soloState.durationMs > 0L -> soloState.durationMs
+                    (roomDjState?.durationMs ?: 0L) > 0L -> roomDjState?.durationMs ?: 0L
+                    else -> 0L
+                }
+                if (isFiniteTrack && (fallbackDurMs > 0L || isBuffering)) {
                     IsolatedSoloSeekRow(
-                        fallbackDurationMs = soloState.durationMs,
+                        fallbackDurationMs = fallbackDurMs,
+                        isBufferingIndeterminate = isBuffering && fallbackDurMs <= 0L,
                         palette = palette,
-                        onSeekSolo = onSeekSolo
+                        onSeekCommit = if (isVoiceDeck) onSeekRoom else onSeekSolo
                     )
                 }
 
-                // Slim Volume Slider (0% - 100%) — collaborative across all room members
+                // Shared Room Volume Slider (0% - 100%) + Personal Local Mute Toggle
+                val isLocalMuted = if (isVoiceDeck) localDj.localMuted else soloState.localMuted
+                var isVolDragging by remember { mutableStateOf(false) }
+                var dragVol by remember { mutableIntStateOf(volumePercent) }
+                val shownVol = if (isVolDragging) dragVol else volumePercent
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = "Music volume",
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(15.dp)
-                    )
+                    IconButton(
+                        onClick = onToggleLocalMute,
+                        modifier = Modifier.testTag("room_dj_local_mute_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isLocalMuted || shownVol == 0) {
+                                Icons.AutoMirrored.Rounded.VolumeOff
+                            } else {
+                                Icons.AutoMirrored.Rounded.VolumeUp
+                            },
+                            contentDescription = if (isLocalMuted) "Unmute music for me" else "Mute music for me",
+                            tint = if (isLocalMuted) Color(0xFFFF6B7A) else palette.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     SlimDjSlider(
-                        value = volumePercent.toFloat(),
+                        value = shownVol.toFloat(),
                         valueRange = 0f..100f,
-                        onValueChange = { onVolumeChange(it.roundToInt()) },
-                        onValueChangeFinished = { onVolumeChangeFinished(volumePercent) },
-                        activeColor = palette.accent,
+                        onValueChange = {
+                            isVolDragging = true
+                            val next = it.roundToInt().coerceIn(0, 100)
+                            dragVol = next
+                            onVolumeChange(next)
+                        },
+                        onValueChangeFinished = {
+                            val committed = dragVol
+                            isVolDragging = false
+                            onVolumeChangeFinished(committed)
+                        },
+                        activeColor = if (isLocalMuted) palette.textSecondary.copy(alpha = 0.45f) else palette.accent,
                         inactiveColor = palette.surfaceInput,
-                        thumbColor = palette.accent,
+                        thumbColor = if (isLocalMuted) palette.textSecondary else palette.accent,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("room_dj_volume_slider")
                     )
                     Text(
-                        text = "${volumePercent}%",
+                        text = if (isLocalMuted) "MUTE" else "${shownVol}%",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 10.5.sp
+                            fontSize = 10.sp,
+                            fontFeatureSettings = "tnum"
                         ),
-                        color = palette.accent,
-                        modifier = Modifier.width(34.dp)
+                        color = if (isLocalMuted) Color(0xFFFF6B7A) else palette.accent,
+                        modifier = Modifier
+                            .padding(start = 4.dp)
+                            .width(36.dp)
                     )
                 }
 
@@ -1639,8 +1735,9 @@ private fun DjDeckBar(
 @Composable
 private fun IsolatedSoloSeekRow(
     fallbackDurationMs: Long,
+    isBufferingIndeterminate: Boolean = false,
     palette: RoomDjPalette,
-    onSeekSolo: (Long) -> Unit
+    onSeekCommit: (Long) -> Unit
 ) {
     val progress by SoloMusicPlayer.progress.collectAsStateWithLifecycle()
     val effectiveDuration = progress.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
@@ -1659,35 +1756,48 @@ private fun IsolatedSoloSeekRow(
             text = SoloMusicPlayer.formatMillis(shownPositionMs),
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp
+                fontSize = 10.sp,
+                fontFeatureSettings = "tnum"
             ),
             color = palette.textSecondary,
             modifier = Modifier.width(34.dp)
         )
-        SlimDjSlider(
-            value = positionFloat,
-            valueRange = 0f..durationFloat,
-            onValueChange = {
-                isDragging = true
-                dragPositionMs = it.toLong()
-            },
-            onValueChangeFinished = {
-                val commitMs = dragPositionMs
-                isDragging = false
-                onSeekSolo(commitMs)
-            },
-            activeColor = palette.accent,
-            inactiveColor = palette.surfaceInput,
-            thumbColor = palette.accent,
-            modifier = Modifier
-                .weight(1f)
-                .testTag("room_dj_seek_slider")
-        )
+        if (isBufferingIndeterminate || effectiveDuration <= 0L) {
+            androidx.compose.material3.LinearProgressIndicator(
+                color = palette.accent,
+                trackColor = palette.surfaceInput,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(4.dp)
+                    .clip(CircleShape)
+            )
+        } else {
+            SlimDjSlider(
+                value = positionFloat,
+                valueRange = 0f..durationFloat,
+                onValueChange = {
+                    isDragging = true
+                    dragPositionMs = it.toLong()
+                },
+                onValueChangeFinished = {
+                    val commitMs = dragPositionMs
+                    isDragging = false
+                    onSeekCommit(commitMs)
+                },
+                activeColor = palette.accent,
+                inactiveColor = palette.surfaceInput,
+                thumbColor = palette.accent,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("room_dj_seek_slider")
+            )
+        }
         Text(
-            text = SoloMusicPlayer.formatMillis(effectiveDuration),
+            text = if (effectiveDuration > 0L) SoloMusicPlayer.formatMillis(effectiveDuration) else "--:--",
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp
+                fontSize = 10.sp,
+                fontFeatureSettings = "tnum"
             ),
             color = palette.textSecondary,
             modifier = Modifier.width(34.dp)

@@ -298,7 +298,10 @@ data class ChessRoomMeta(
     val lastActivityAt: Long = 0L,
     val closedReason: String = "",
     val isLocalPassAndPlay: Boolean = false,
-    val autoFlipLocal: Boolean = true
+    val autoFlipLocal: Boolean = true,
+    val hasCustomSeatOrder: Boolean = false,
+    val firstTurnMode: String = "SEAT_ORDER",
+    val lastSeatChange: com.example.games.RoomSeatChangeEvent? = null
 ) {
     val statusEnum: ChessRoomStatus get() = ChessRoomStatus.fromWire(status)
     val timeControlEnum: ChessTimeControl get() = ChessTimeControl.fromWire(timeControl)

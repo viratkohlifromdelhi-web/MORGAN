@@ -158,7 +158,8 @@ object UiDisplayModelMapper {
         typingByChatId: Map<String, List<TypingMemberInfo>>,
         activeVoiceByChannel: Map<String, List<VoiceParticipant>> = emptyMap(),
         nowMillis: Long = System.currentTimeMillis(),
-        lockedChatIds: Set<String> = emptySet()
+        lockedChatIds: Set<String> = emptySet(),
+        suppressedUnreadChatIds: Set<String> = emptySet()
     ): List<UiChatRow> {
         if (chats.isEmpty()) return emptyList()
         val orderedChats = chats.sortedWith(
@@ -217,6 +218,11 @@ object UiDisplayModelMapper {
                 } else {
                     MessageDeliveryStatus.SENT
                 }
+                val effectiveUnreadCount = if (chatId in suppressedUnreadChatIds) {
+                    0
+                } else {
+                    chat.unreadCountFor(currentUserId)
+                }
                 UiChatRow(
                     chatId = chatId,
                     chat = chat,
@@ -233,7 +239,7 @@ object UiDisplayModelMapper {
                     isMuted = chat.isMutedBy(currentUserId),
                     isOnline = isOnline,
                     liveVoiceCount = liveVoiceCount,
-                    unreadCount = chat.unreadCountFor(currentUserId),
+                    unreadCount = effectiveUnreadCount,
                     isLastMessageOutgoing = isLastMessageOutgoing,
                     lastReceiptStatus = lastReceiptStatus,
                     contentType = if (chat.isGroup) "group_thread" else "dm_thread",
@@ -252,11 +258,12 @@ object UiDisplayModelMapper {
         chats: List<ChatRoom>,
         currentUserId: String,
         onlineUserIds: Set<String>,
-        typingByChatId: Map<String, List<TypingMemberInfo>>,
+        typingByChatId: Map<String, List<TypingMemberInfo>> = emptyMap(),
         activeVoiceByChannel: Map<String, List<VoiceParticipant>>,
         nowMillis: Long = System.currentTimeMillis(),
         draftIds: Set<String> = emptySet(),
-        lockedChatIds: Set<String> = emptySet()
+        lockedChatIds: Set<String> = emptySet(),
+        suppressedUnreadChatIds: Set<String> = emptySet()
     ): HomeFilteredLists {
         if (chats.isEmpty()) return HomeFilteredLists()
         val rows = buildUiChatRows(
@@ -266,7 +273,8 @@ object UiDisplayModelMapper {
             typingByChatId = typingByChatId,
             activeVoiceByChannel = activeVoiceByChannel,
             nowMillis = nowMillis,
-            lockedChatIds = lockedChatIds
+            lockedChatIds = lockedChatIds,
+            suppressedUnreadChatIds = suppressedUnreadChatIds
         )
         val allRows = if (draftIds.isEmpty()) rows else rows.map { row ->
             if (row.chatId in draftIds) row.copy(hasDraft = true) else row

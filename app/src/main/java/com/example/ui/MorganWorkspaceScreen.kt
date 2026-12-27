@@ -223,7 +223,6 @@ fun MorganWorkspaceScreen(
     val activeErrorBanner by viewModel.activeErrorBanner.collectAsStateWithLifecycle()
     val inAppNotificationBanner by com.example.data.AppNotificationManager.inAppBannerFlow.collectAsStateWithLifecycle()
     val activeChatTypingMembers by viewModel.activeChatTypingMembers.collectAsStateWithLifecycle()
-    val homeTypingByChatId by viewModel.homeTypingByChatId.collectAsStateWithLifecycle()
     val activeDmPresence by viewModel.activeDmPresence.collectAsStateWithLifecycle()
     val activeDmOtherProfile by viewModel.activeDmOtherProfile.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
@@ -1053,7 +1052,7 @@ fun MorganWorkspaceScreen(
                                     chatsState = chatsState,
                                     selectedChatId = selectedChatId,
                                     homeFilteredListsFlow = viewModel.homeFilteredLists,
-                                    typingByChatId = homeTypingByChatId,
+                                    typingByChatIdFlow = viewModel.homeTypingByChatId,
                                     onSelectChat = openChatWithLockGate,
                                     onLongPressChat = { chat -> contextMenuChat = chat },
                                     onOpenCreateGroup = {
@@ -1088,7 +1087,8 @@ fun MorganWorkspaceScreen(
                                     onOpenAdminPanel = handleOpenAdminPanel,
                                     onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
                                     onlineUserIds = onlineUserIds,
-                                    typingByChatId = homeTypingByChatId,
+                                    typingByChatIdFlow = viewModel.homeTypingByChatId,
+                                    stableUnreadCountFlow = viewModel.stableUnreadFilterCount,
                                     activeVoiceByChannel = activeVoiceByChannel,
                                     incomingRequestsCount = incomingChatRequests.size,
                                     onOpenRequestsSheet = { isRequestsSheetOpen = true },
@@ -1127,6 +1127,7 @@ fun MorganWorkspaceScreen(
                                         viewModel.currentUserId in activeDmOtherProfile?.blockedUids.orEmpty() ||
                                             dmOtherUidExp in currentUser?.blockedBy.orEmpty()
                                         )
+                                    key(selectedRoom.id) {
                                     ConversationPane(
                                         chat = selectedRoom,
                                         currentUserId = viewModel.currentUserId,
@@ -1139,8 +1140,8 @@ fun MorganWorkspaceScreen(
                                         onSelectChatTheme = handleSelectChatTheme,
                                         showBackButton = false,
                                         onBack = { viewModel.selectChat(null) },
-                                        onComposerTextChanged = viewModel::updateComposerText,
-                                        onSendMessage = viewModel::sendMessage,
+                                        onComposerTextChanged = { viewModel.updateComposerText(it, targetChatId = selectedRoom.id) },
+                                        onSendMessage = { viewModel.sendMessage(targetChatId = selectedRoom.id) },
                                         onLoadOlderMessages = viewModel::loadOlderMessages,
                                         onStartReply = viewModel::startReply,
                                         onCancelReply = viewModel::cancelReply,
@@ -1159,6 +1160,11 @@ fun MorganWorkspaceScreen(
                                         onCancelUpload = viewModel::cancelUpload,
                                         onRetryUpload = { viewModel.retryLastFailedMediaUpload(context) },
                                         onSendVoiceNote = viewModel::sendVoiceNoteFile,
+                                        onSendVideoNote = viewModel::sendVideoNote,
+                                        onRetryVideoNote = viewModel::retryVideoNoteUpload,
+                                        pendingVideoNotes = viewModel.pendingVideoNoteMessages.collectAsStateWithLifecycle().value[selectedRoom.id].orEmpty(),
+                                        videoNoteUploadProgress = viewModel.videoNoteUploadProgress.collectAsStateWithLifecycle().value,
+                                        videoNoteUploadFailed = viewModel.videoNoteUploadFailed.collectAsStateWithLifecycle().value,
                                         onOpenPollModal = viewModel::openPollModal,
                                         onOpenDoodleModal = viewModel::openDoodleModal,
                                         onOpenGifPicker = viewModel::openGifPicker,
@@ -1172,7 +1178,7 @@ fun MorganWorkspaceScreen(
                                         onLifecycleResumedChanged = viewModel::setChatScreenResumed,
                                         onVisibleLatest = viewModel::setVisibleLatest,
                                         onClearTypingOnLeave = { viewModel.clearTypingStatus(selectedRoom.id) },
-                                        onRetryFailedMessage = viewModel::retryFailedMessage,
+                                        onRetryFailedMessage = { viewModel.retryFailedMessage(it, targetChatId = selectedRoom.id) },
                                         onInviteToLudo = handleInviteActiveChatToLudo,
                                         currentUserDisplayName = currentUserDisplayName,
                                         isSuperAdmin = isCurrentUserAdmin,
@@ -1234,6 +1240,7 @@ fun MorganWorkspaceScreen(
                                         onMediaPreviewStateChanged = { activeMediaPreviewRequest = it },
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                    }
                                 }
                             }
                         } else {
@@ -1328,7 +1335,9 @@ fun MorganWorkspaceScreen(
                                         onOpenAdminPanel = handleOpenAdminPanel,
                                         onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
                                         onlineUserIds = onlineUserIds,
-                                        typingByChatId = homeTypingByChatId,
+                                        typingByChatIdFlow = viewModel.homeTypingByChatId,
+                                        stableUnreadCountFlow = viewModel.stableUnreadFilterCount,
+                                        isInteractionEnabled = selectedRoom == null,
                                         activeVoiceByChannel = activeVoiceByChannel,
                                         incomingRequestsCount = incomingChatRequests.size,
                                         onOpenRequestsSheet = { isRequestsSheetOpen = true },
@@ -1383,7 +1392,8 @@ fun MorganWorkspaceScreen(
                                         chatsState = chatsState,
                                         selectedChatId = selectedChatId,
                                         homeFilteredListsFlow = viewModel.homeFilteredLists,
-                                        typingByChatId = homeTypingByChatId,
+                                        typingByChatIdFlow = viewModel.homeTypingByChatId,
+                                        isInteractionEnabled = selectedRoom == null,
                                         onSelectChat = { id -> handleSelectChatDebounced(id) },
                                         onLongPressChat = { chat -> contextMenuChat = chat },
                                         onOpenCreateGroup = {
@@ -1540,11 +1550,19 @@ fun MorganWorkspaceScreen(
                         onProgressChanged = { chatOverlayProgress = it },
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        val roomToShow = selectedRoom ?: lastRenderedRoom ?: allChats.firstOrNull() ?: WARM_PLACEHOLDER_CHAT_ROOM
+                        // Strictly pinned by active selectedRoom / matching selectedChatId — NEVER falls back to another chat
+                        val roomToShow = selectedRoom
+                            ?: if (selectedChatId == null) {
+                                lastRenderedRoom ?: WARM_PLACEHOLDER_CHAT_ROOM
+                            } else {
+                                lastRenderedRoom?.takeIf { it.id == selectedChatId } ?: WARM_PLACEHOLDER_CHAT_ROOM
+                            }
+                        val pinnedChatId = roomToShow.id
                         MorganChatWindowTheme(
                             chatTheme = themeSettings.chatTheme,
                             updateSystemBars = selectedRoom != null
                         ) {
+                                key(pinnedChatId) {
                                 val dmOtherUidCompact = if (!roomToShow.isGroup && !roomToShow.isDemoChat) {
                                     roomToShow.participantIds.firstOrNull { it != viewModel.currentUserId }.orEmpty()
                                 } else {
@@ -1568,8 +1586,16 @@ fun MorganWorkspaceScreen(
                                     onSelectChatTheme = handleSelectChatTheme,
                                     showBackButton = true,
                                     onBack = { handleSelectChatDebounced(null) },
-                                    onComposerTextChanged = viewModel::updateComposerText,
-                                    onSendMessage = viewModel::sendMessage,
+                                    onComposerTextChanged = { text ->
+                                        if (pinnedChatId != WARM_PLACEHOLDER_CHAT_ROOM.id) {
+                                            viewModel.updateComposerText(text, targetChatId = pinnedChatId)
+                                        }
+                                    },
+                                    onSendMessage = {
+                                        if (pinnedChatId != WARM_PLACEHOLDER_CHAT_ROOM.id) {
+                                            viewModel.sendMessage(targetChatId = pinnedChatId)
+                                        }
+                                    },
                                     onLoadOlderMessages = viewModel::loadOlderMessages,
                                     onStartReply = viewModel::startReply,
                                     onCancelReply = viewModel::cancelReply,
@@ -1588,6 +1614,11 @@ fun MorganWorkspaceScreen(
                                     onCancelUpload = viewModel::cancelUpload,
                                     onRetryUpload = { viewModel.retryLastFailedMediaUpload(context) },
                                     onSendVoiceNote = viewModel::sendVoiceNoteFile,
+                                    onSendVideoNote = viewModel::sendVideoNote,
+                                    onRetryVideoNote = viewModel::retryVideoNoteUpload,
+                                    pendingVideoNotes = viewModel.pendingVideoNoteMessages.collectAsStateWithLifecycle().value[pinnedChatId].orEmpty(),
+                                    videoNoteUploadProgress = viewModel.videoNoteUploadProgress.collectAsStateWithLifecycle().value,
+                                    videoNoteUploadFailed = viewModel.videoNoteUploadFailed.collectAsStateWithLifecycle().value,
                                     onOpenPollModal = viewModel::openPollModal,
                                     onOpenDoodleModal = viewModel::openDoodleModal,
                                     onOpenGifPicker = viewModel::openGifPicker,
@@ -1600,8 +1631,12 @@ fun MorganWorkspaceScreen(
                                     typingMembers = activeChatTypingMembers,
                                     onLifecycleResumedChanged = viewModel::setChatScreenResumed,
                                     onVisibleLatest = viewModel::setVisibleLatest,
-                                    onClearTypingOnLeave = { viewModel.clearTypingStatus(roomToShow.id) },
-                                    onRetryFailedMessage = viewModel::retryFailedMessage,
+                                    onClearTypingOnLeave = { viewModel.clearTypingStatus(pinnedChatId) },
+                                    onRetryFailedMessage = { msgId ->
+                                        if (pinnedChatId != WARM_PLACEHOLDER_CHAT_ROOM.id) {
+                                            viewModel.retryFailedMessage(msgId, targetChatId = pinnedChatId)
+                                        }
+                                    },
                                     onInviteToLudo = handleInviteActiveChatToLudo,
                                     currentUserDisplayName = currentUserDisplayName,
                                     isSuperAdmin = isCurrentUserAdmin,
@@ -1663,6 +1698,7 @@ fun MorganWorkspaceScreen(
                                     onMediaPreviewStateChanged = { activeMediaPreviewRequest = it },
                                     modifier = Modifier.fillMaxSize()
                                 )
+                                }
                         }
                     }
                 }
@@ -1849,6 +1885,15 @@ fun MorganWorkspaceScreen(
                 },
                 onStartMatch = ludoViewModel::startMatch,
                 onLeaveRoom = ludoViewModel::leaveRoom,
+                onLudoAssignColor = ludoViewModel::assignPlayerColor,
+                onLudoSwapPlayers = ludoViewModel::swapPlayersPositionAndColor,
+                onLudoToggleFirstTurnMode = ludoViewModel::toggleFirstTurnMode,
+                onLudoRemovePlayer = ludoViewModel::removePlayerByHost,
+                onSnakesAssignColor = snakesViewModel::assignPlayerColor,
+                onSnakesMoveSeat = snakesViewModel::movePlayerToSeat,
+                onSnakesSwapPlayers = { a, b -> snakesViewModel.swapPlayersPositionAndColor(a, b, swapColors = true) },
+                onSnakesToggleFirstTurnMode = snakesViewModel::toggleFirstTurnMode,
+                onSnakesRemovePlayer = snakesViewModel::removePlayerByHost,
                 onSendInviteToChat = { chatId, roomCode ->
                     val normalized = roomCode.trim().uppercase()
                     val ludoMeta = ludoBoardState.meta?.let { "${it.maxPlayers}P" }.orEmpty()
@@ -1971,6 +2016,8 @@ fun MorganWorkspaceScreen(
                     onRequestRematch = chessViewModel::requestRematch,
                     onSendReaction = chessViewModel::sendReaction,
                     onUpdateWaitingTimeControl = chessViewModel::updateWaitingTimeControl,
+                    onSwapWaitingSides = chessViewModel::swapSides,
+                    onStartWaitingMatch = chessViewModel::startMatch,
                     onSendChatMessage = { text, stickerId, replyTo ->
                         chessViewModel.sendChatMessage(
                             text = text,

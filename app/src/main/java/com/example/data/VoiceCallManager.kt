@@ -12,11 +12,14 @@ import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
+import android.view.TextureView
 import io.agora.rtc2.ChannelMediaOptions
 import io.agora.rtc2.Constants
 import io.agora.rtc2.IRtcEngineEventHandler
 import io.agora.rtc2.RtcEngine
 import io.agora.rtc2.RtcEngineConfig
+import io.agora.rtc2.video.VideoCanvas
+import io.agora.rtc2.video.VideoEncoderConfiguration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,6 +48,11 @@ enum class AudioQualityMode(val label: String) {
     AUTO("Auto"),
     HIGH("HD"),
     STANDARD("Low-Lag")
+}
+
+enum class VideoEncoderProfile {
+    GAME_BUBBLE,
+    DM_CALL
 }
 
 internal enum class AppliedAudioTier {
@@ -147,6 +155,12 @@ data class VoiceCallUiState(
     val activeAudioRoute: Int = Constants.AUDIO_ROUTE_DEFAULT,
     val speakingAgoraUids: Set<Int> = emptySet(),
     val remoteAgoraUids: Set<Int> = emptySet(),
+    val isLocalVideoEnabled: Boolean = false,
+    val isFrontCamera: Boolean = true,
+    val isCallPaused: Boolean = false,
+    val hideAllRemoteVideo: Boolean = false,
+    val remoteVideoEnabledUids: Set<Int> = emptySet(),
+    val networkQualityLevel: Int = Constants.QUALITY_UNKNOWN,
     val errorMessage: String? = null
 ) {
     val isInVoice: Boolean
@@ -215,9 +229,10 @@ object VoiceCallManager {
     private const val TOKEN_EXPIRE_SECONDS = 86_400
     private const val DEFAULT_DJ_VOLUME = 40
     private const val DJ_STREAM_UNAVAILABLE_MSG = "Stream unavailable — try another station or track"
-    private const val DJ_VOLUME_RTDB_THROTTLE_MS = 120L
+    private const val DJ_VOLUME_RTDB_THROTTLE_MS = 80L
     private const val DJ_REMOTE_VOLUME_GUARD_MS = 650L
     private const val SPEECH_DUCK_HOLD_MS = 700L
+    private const val DJ_DUCK_FACTOR = 0.28f
 
     /**
      * Agora SDK 4.x `setAINSMode(enabled, mode)` AI Noise Suppression mode constants:
@@ -250,6 +265,27 @@ object VoiceCallManager {
 
     @Volatile
     private var activeDjObserverListener: ValueEventListener? = null
+
+    @Volatile
+    private var serverTimeOffsetMs: Long = 0L
+
+    @Volatile
+    private var serverOffsetRef: DatabaseReference? = null
+
+    @Volatile
+    private var serverOffsetListener: ValueEventListener? = null
+
+    @Volatile
+    private var lastSyncedTrackId: String = ""
+
+    @Volatile
+    private var lastSyncedSeekSeq: Long = -1L
+
+    @Volatile
+    private var lastSyncedIsPlaying: Boolean? = null
+
+    @Volatile
+    private var activeSpeechDuckMultiplier: Float = 1.0f
 
     @Volatile
     private var lastLocalVolumeTouchMs: Long = 0L
@@ -353,6 +389,53 @@ object VoiceCallManager {
     fun init(context: Context) {
         if (appContext == null) {
             appContext = context.applicationContext
+            CameraHardwareArbiter.registerAgoraBridge(agoraCaptureBridge)
+        }
+    }
+
+    @Volatile
+    private var activeRoomVoiceStateRef: DatabaseReference? = null
+
+    @Volatile
+    private var activeVideoProfile: VideoEncoderProfile = VideoEncoderProfile.GAME_BUBBLE
+
+    @Volatile
+    private var isVideoSubsystemEnabled: Boolean = false
+
+    fun isLocalVideoEnabled(): Boolean = _state.value.isLocalVideoEnabled
+
+    fun isMicLive(): Boolean =
+        _state.value.isInVoice && !_state.value.isCallPaused && !_state.value.isMuted && !_state.value.isHostMutedMe
+
+    private val agoraCaptureBridge = object : AgoraCaptureBridge {
+        override fun isCallActiveAndUnpaused(): Boolean = _state.value.isInVoice && !_state.value.isCallPaused
+        override fun isLocalVideoEnabled(): Boolean = _state.value.isLocalVideoEnabled
+        override fun isMicLive(): Boolean = this@VoiceCallManager.isMicLive()
+        override suspend fun suspendLocalVideoForNote() {
+            synchronized(engineLock) {
+                disableLocalVideoHardwareLocked()
+            }
+            _state.update { it.copy(isLocalVideoEnabled = false) }
+            updateVideoPresenceFlag(false)
+        }
+        override suspend fun suspendLocalMicForNote() {
+            synchronized(engineLock) {
+                val engine = rtcEngine ?: return
+                runCatching { engine.muteLocalAudioStream(true) }
+                runCatching { engine.enableLocalAudio(false) }
+            }
+        }
+        override suspend fun restoreLocalMicAfterNote() {
+            if (_state.value.isMuted || _state.value.isHostMutedMe || _state.value.isCallPaused) return
+            synchronized(engineLock) {
+                val engine = rtcEngine ?: return
+                runCatching { engine.enableLocalAudio(true) }
+                runCatching { engine.muteLocalAudioStream(false) }
+            }
+        }
+        override suspend fun restoreLocalVideoAfterNote() {
+            if (_state.value.isCallPaused || !_state.value.isInVoice) return
+            setLocalCameraEnabled(enabled = true, profile = activeVideoProfile)
         }
     }
 
@@ -602,9 +685,27 @@ object VoiceCallManager {
 
     private fun toAgoraAudioProfile(tier: AppliedAudioTier): Int {
         return if (tier == AppliedAudioTier.HIGH) {
-            Constants.AUDIO_PROFILE_MUSIC_HIGH_QUALITY
+            Constants.AUDIO_PROFILE_MUSIC_HIGH_QUALITY_STEREO
         } else {
-            Constants.AUDIO_PROFILE_MUSIC_STANDARD
+            Constants.AUDIO_PROFILE_MUSIC_STANDARD_STEREO
+        }
+    }
+
+    private fun serverNowMs(): Long = System.currentTimeMillis() + serverTimeOffsetMs
+
+    private fun ensureServerTimeOffsetObserver() {
+        if (serverOffsetListener != null) return
+        runCatching {
+            val ref = FirebaseProvider.rtdb().getReference(".info/serverTimeOffset")
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    serverTimeOffsetMs = (snapshot.value as? Number)?.toLong() ?: 0L
+                }
+                override fun onCancelled(error: DatabaseError) = Unit
+            }
+            serverOffsetRef = ref
+            serverOffsetListener = listener
+            ref.addValueEventListener(listener)
         }
     }
 
@@ -846,8 +947,12 @@ object VoiceCallManager {
         }
 
         val ctx = appContext
-        val cacheName = SharedMusicRepository.cacheFileName(track.id)
-        val cachedFile = ctx?.let { MediaFileCache.getNamedFile(it, cacheName) }
+        val cacheName = SharedMusicRepository.cacheFileName(track.id, track.fileExtension)
+        val cachedFile = ctx?.let {
+            MediaFileCache.getNamedFile(it, cacheName)?.takeIf { f -> f.length() > 0L }
+                ?: MediaFileCache.getNamedFile(it, SharedMusicRepository.cacheFileName(track.id, "mp3"))
+                    ?.takeIf { f -> f.length() > 0L }
+        }
         if (cachedFile == null && ctx != null && track.audioUrl.isNotBlank()) {
             MediaFileCache.prefetchNamedFileInBackground(
                 context = ctx,
@@ -868,8 +973,9 @@ object VoiceCallManager {
     }
 
     /**
-     * Broadcasts an online radio station, Audius track, or cached Vault MP3 directly through the
-     * active Agora voice channel (`loopback = false`) so every participant hears zero-drift audio.
+     * Broadcasts synchronized **direct HQ stereo playback** to every room member via RTDB `djState`
+     * + local `ExoPlayer` (`SoloMusicPlayer`), keeping Agora strictly for Voice Chat + Smart Auto-Ducking.
+     * Legacy Agora `startAudioMixing` is explicitly stopped so zero duplicate/echo audio plays.
      */
     fun playTrack(
         track: DjTrack,
@@ -882,41 +988,48 @@ object VoiceCallManager {
             _djState.update { it.copy(toastMessage = "Join a game or voice chat to play as Room DJ") }
             return
         }
+        val ctx = appContext
+        if (ctx != null) {
+            SoloMusicPlayer.init(ctx)
+        }
+        ensureServerTimeOffsetObserver()
 
         val volume = _djState.value.musicVolume.coerceIn(0, 100)
-        val cycle = audioMixingCycleFor(track.sourceType)
         val safeDjName = djUsername.trim().ifBlank { "DJ" }
         val djUid = voice.localFirebaseUid.orEmpty()
-        val rawMixSource = mixSourcePathOverride?.takeIf { it.isNotBlank() } ?: track.streamUrl.trim()
-        if (rawMixSource.isBlank()) {
+        val rawSource = mixSourcePathOverride?.takeIf { it.isNotBlank() } ?: track.streamUrl.trim()
+        if (rawSource.isBlank()) {
             _djState.update { it.copy(toastMessage = DJ_STREAM_UNAVAILABLE_MSG) }
             return
         }
 
-        // Stop local Solo Music only when a Room DJ broadcast explicitly starts so tracks never duplicate.
-        SoloMusicPlayer.stop()
-
         val generation = djPlaybackGeneration.incrementAndGet()
         mixStartedGeneration = 0L
+        activeDjMixSource = ""
         activeDjRetryAttempted = false
         activeDjOriginalRetryAttempted = false
         activeDjUsername = safeDjName
+        val nextSeekSeq = (lastSyncedSeekSeq.coerceAtLeast(0L) + 1L)
+        lastSyncedTrackId = track.id
+        lastSyncedSeekSeq = nextSeekSeq
+        lastSyncedIsPlaying = true
 
+        // Stop any legacy Agora audio mixing so zero muffled/echo duplicate audio ever plays.
         synchronized(engineLock) {
-            val engine = rtcEngine
-            if (engine == null) {
-                _djState.update { it.copy(toastMessage = DJ_STREAM_UNAVAILABLE_MSG) }
-                return
-            }
-            // Stop any active stream cleanly before starting the next track.
-            runCatching { engine.stopAudioMixing() }
+            runCatching { rtcEngine?.stopAudioMixing() }
         }
+
+        val initialDurationMs = if (!track.isRadio && track.durationSec > 0) {
+            track.durationSec * 1000L
+        } else 0L
 
         _djState.value = LocalDjControlState(
             activeTrack = track,
             activeChannelId = channelId,
             status = DjPlaybackStatus.BUFFERING,
             musicVolume = volume,
+            localMuted = _djState.value.localMuted,
+            errorMessage = null,
             toastMessage = null
         )
 
@@ -925,103 +1038,77 @@ object VoiceCallManager {
             track = track,
             djUid = djUid,
             djUsername = safeDjName,
-            isPlaying = false,
+            isPlaying = true,
             isBuffering = true,
-            volume = volume
+            volume = volume,
+            durationMs = initialDurationMs,
+            positionMs = 0L,
+            seekSeq = nextSeekSeq
         )
 
-        djBgScope.launch {
-            // Wait briefly for Agora channel join to complete before calling startAudioMixing,
-            // since starting audio mixing while JOINING/RECONNECTING fails silently on SDK 4.x.
-            if (_state.value.connectionState == VoiceConnectionState.JOINING ||
-                _state.value.connectionState == VoiceConnectionState.RECONNECTING
-            ) {
-                val settled = withTimeoutOrNull(6_000L) {
-                    _state.first {
-                        it.connectionState == VoiceConnectionState.CONNECTED || !it.isInVoice
+        SoloMusicPlayer.playSyncedRoomTrack(
+            track = track,
+            startPositionMs = 0L,
+            shouldPlay = true,
+            volumePercent = volume,
+            sourcePathOverride = mixSourcePathOverride,
+            onStatusChanged = { status, durationMs, errorMsg ->
+                if (djPlaybackGeneration.get() != generation) return@playSyncedRoomTrack
+                _djState.update {
+                    it.copy(
+                        status = status,
+                        errorMessage = errorMsg,
+                        toastMessage = if (status == DjPlaybackStatus.FAILED) errorMsg else it.toastMessage
+                    )
+                }
+                when (status) {
+                    DjPlaybackStatus.PLAYING -> {
+                        updateRtdbDjPlaybackFlags(
+                            sanitizedChannel = channelId,
+                            isPlaying = true,
+                            isBuffering = false,
+                            durationMs = durationMs,
+                            positionMs = SoloMusicPlayer.getCurrentPositionMs()
+                        )
+                    }
+                    DjPlaybackStatus.PAUSED -> {
+                        updateRtdbDjPlaybackFlags(
+                            sanitizedChannel = channelId,
+                            isPlaying = false,
+                            isBuffering = false,
+                            durationMs = durationMs,
+                            positionMs = SoloMusicPlayer.getCurrentPositionMs()
+                        )
+                    }
+                    DjPlaybackStatus.BUFFERING -> {
+                        updateRtdbDjPlaybackFlags(
+                            sanitizedChannel = channelId,
+                            isPlaying = true,
+                            isBuffering = true,
+                            durationMs = durationMs,
+                            positionMs = SoloMusicPlayer.getCurrentPositionMs()
+                        )
+                    }
+                    DjPlaybackStatus.FAILED -> {
+                        updateRtdbDjPlaybackFlags(
+                            sanitizedChannel = channelId,
+                            isPlaying = false,
+                            isBuffering = false,
+                            durationMs = durationMs,
+                            positionMs = SoloMusicPlayer.getCurrentPositionMs()
+                        )
+                    }
+                    DjPlaybackStatus.IDLE -> {
+                        // Track finished naturally.
+                        clearDjStateFromRtdb(channelOverride = channelId)
+                        _djState.value = LocalDjControlState(
+                            musicVolume = _djState.value.musicVolume,
+                            localMuted = _djState.value.localMuted
+                        )
                     }
                 }
-                if (djPlaybackGeneration.get() != generation) return@launch
-                if (settled != null && !settled.isInVoice) return@launch
             }
-
-            val resolvedSource = if (
-                rawMixSource.startsWith("http://", ignoreCase = true) ||
-                rawMixSource.startsWith("https://", ignoreCase = true)
-            ) {
-                RoomDjRepository.resolvePlayableStreamUrl(rawMixSource, track.sourceType)
-            } else {
-                rawMixSource
-            }
-
-            if (djPlaybackGeneration.get() != generation) return@launch
-            activeDjMixSource = resolvedSource
-
-            val startCode = startAgoraMixIfCurrent(
-                source = resolvedSource,
-                cycle = cycle,
-                volume = _djState.value.musicVolume.coerceIn(0, 100),
-                generation = generation
-            )
-
-            if (startCode == 0 || djPlaybackGeneration.get() != generation) return@launch
-
-            // Automatic fallback #1: If pre-resolved URL differed from original streamUrl, retry original once.
-            if (!activeDjOriginalRetryAttempted &&
-                track.streamUrl.isNotBlank() &&
-                !resolvedSource.equals(track.streamUrl, ignoreCase = true)
-            ) {
-                activeDjOriginalRetryAttempted = true
-                activeDjMixSource = track.streamUrl
-                val retryCode = startAgoraMixIfCurrent(
-                    source = track.streamUrl,
-                    cycle = cycle,
-                    volume = _djState.value.musicVolume.coerceIn(0, 100),
-                    generation = generation
-                )
-                if (retryCode == 0 || djPlaybackGeneration.get() != generation) return@launch
-            }
-
-            // Automatic fallback #2: For finite MP3 tracks (Vault & Audius), download to local disk and mix
-            // directly from file — bypasses Agora native FFmpeg HTTPS/redirect/TLS 1.3 issues.
-            val ctx = appContext
-            val cacheName = RoomDjRepository.cacheFileNameForTrack(track)
-            if (cacheName.isNotBlank() && ctx != null && track.streamUrl.isNotBlank()) {
-                activeDjRetryAttempted = true
-                if (!resolvedSource.startsWith("http", ignoreCase = true)) {
-                    MediaFileCache.evictNamedFile(ctx, cacheName)
-                }
-                val localFile = MediaFileCache.getOrDownloadNamedFile(
-                    context = ctx,
-                    fileName = cacheName,
-                    rawUrl = track.streamUrl
-                )
-                if (djPlaybackGeneration.get() != generation) return@launch
-                if (localFile != null && localFile.exists() && localFile.length() > 0L) {
-                    activeDjMixSource = localFile.absolutePath
-                    val localCode = startAgoraMixIfCurrent(
-                        source = localFile.absolutePath,
-                        cycle = 1,
-                        volume = _djState.value.musicVolume.coerceIn(0, 100),
-                        generation = generation
-                    )
-                    if (localCode == 0 || djPlaybackGeneration.get() != generation) return@launch
-                }
-            }
-
-            Log.w(TAG, "Agora startAudioMixing failed with code=$startCode for ${track.title} ($resolvedSource)")
-            synchronized(engineLock) {
-                runCatching { rtcEngine?.stopAudioMixing() }
-            }
-            if (djPlaybackGeneration.get() == generation) {
-                mixStartedGeneration = 0L
-                clearDjStateFromRtdb()
-                _djState.value = LocalDjControlState(
-                    musicVolume = _djState.value.musicVolume,
-                    toastMessage = "$DJ_STREAM_UNAVAILABLE_MSG (code $startCode)"
-                )
-            }
-        }
+        )
     }
 
     internal fun audioMixingCycleFor(@Suppress("UNUSED_PARAMETER") sourceType: DjSourceType): Int = 1
@@ -1053,42 +1140,52 @@ object VoiceCallManager {
     }
 
     private fun applyMixingVolumeLocked(engine: RtcEngine, volume: Int) {
-        val clamped = volume.coerceIn(0, 100)
-        runCatching { engine.adjustAudioMixingVolume(clamped) }
-        runCatching { engine.adjustAudioMixingPlayoutVolume(clamped) }
-        runCatching { engine.adjustAudioMixingPublishVolume(clamped) }
+        val effective = if (_djState.value.localMuted) {
+            0
+        } else {
+            (volume.coerceIn(0, 100) * activeSpeechDuckMultiplier.coerceIn(0f, 1f)).toInt().coerceIn(0, 100)
+        }
+        runCatching { engine.adjustAudioMixingVolume(effective) }
+        runCatching { engine.adjustAudioMixingPlayoutVolume(effective) }
+        runCatching { engine.adjustAudioMixingPublishVolume(effective) }
+    }
+
+    fun toggleLocalMusicMute(): Boolean {
+        val next = !_djState.value.localMuted
+        _djState.update { it.copy(localMuted = next) }
+        SoloMusicPlayer.setLocalMuted(next)
+        synchronized(engineLock) {
+            rtcEngine?.let { applyMixingVolumeLocked(it, _djState.value.musicVolume) }
+        }
+        return next
     }
 
     fun togglePauseResume() {
         val currentDj = _djState.value
         val track = currentDj.activeTrack ?: return
         val channelId = currentDj.activeChannelId ?: _state.value.activeChannelId ?: return
+        val posMs = SoloMusicPlayer.getCurrentPositionMs()
+        val durMs = SoloMusicPlayer.getCurrentDurationMs()
         when (currentDj.status) {
             DjPlaybackStatus.PLAYING -> {
-                synchronized(engineLock) {
-                    runCatching { rtcEngine?.pauseAudioMixing() }
-                }
+                SoloMusicPlayer.togglePauseResume()
+                lastSyncedIsPlaying = false
                 _djState.update { it.copy(status = DjPlaybackStatus.PAUSED) }
-                updateRtdbDjPlaybackFlags(channelId, isPlaying = false, isBuffering = false)
+                updateRtdbDjPlaybackFlags(channelId, isPlaying = false, isBuffering = false, durationMs = durMs, positionMs = posMs)
             }
             DjPlaybackStatus.PAUSED -> {
-                synchronized(engineLock) {
-                    val engine = rtcEngine
-                    if (engine != null) {
-                        runCatching {
-                            engine.resumeAudioMixing()
-                            applyMixingVolumeLocked(engine, currentDj.musicVolume)
-                        }
-                    }
-                }
-                _djState.update { it.copy(status = DjPlaybackStatus.PLAYING) }
-                updateRtdbDjPlaybackFlags(channelId, isPlaying = true, isBuffering = false)
+                SoloMusicPlayer.togglePauseResume()
+                lastSyncedIsPlaying = true
+                _djState.update { it.copy(status = DjPlaybackStatus.PLAYING, errorMessage = null) }
+                updateRtdbDjPlaybackFlags(channelId, isPlaying = true, isBuffering = false, durationMs = durMs, positionMs = posMs)
+            }
+            DjPlaybackStatus.FAILED -> {
+                SoloMusicPlayer.retryActiveTrack()
+                _djState.update { it.copy(status = DjPlaybackStatus.BUFFERING, errorMessage = null) }
+                updateRtdbDjPlaybackFlags(channelId, isPlaying = true, isBuffering = true, durationMs = durMs, positionMs = posMs)
             }
             else -> {
-                // If user taps play on a failed/idle state with a loaded track, re-trigger play.
-                if (currentDj.status == DjPlaybackStatus.FAILED) {
-                    playTrack(track, djUsername = activeDjUsername)
-                }
+                playTrack(track, djUsername = activeDjUsername)
             }
         }
     }
@@ -1106,33 +1203,88 @@ object VoiceCallManager {
         val voice = _state.value
         val channelId = voice.activeChannelId ?: roomDjState?.channelId?.takeIf { it.isNotBlank() } ?: return
         if (!voice.isInVoice || roomDjState == null || !roomDjState.isActive || roomDjState.isBuffering) return
+        val nextPlay = !roomDjState.isPlaying
+        val posMs = if (SoloMusicPlayer.state.value.activeTrack?.id == roomDjState.trackId) {
+            SoloMusicPlayer.getCurrentPositionMs()
+        } else {
+            roomDjState.estimatedPositionMs(serverNowMs())
+        }
+        val durMs = SoloMusicPlayer.getCurrentDurationMs().takeIf { it > 0L } ?: roomDjState.durationMs
         updateRtdbDjPlaybackFlags(
             sanitizedChannel = channelId,
-            isPlaying = !roomDjState.isPlaying,
-            isBuffering = false
+            isPlaying = nextPlay,
+            isBuffering = false,
+            durationMs = durMs,
+            positionMs = posMs
         )
+    }
+
+    /**
+     * Collaborative timeline seek usable by ANY member in the active voice room.
+     * Seeks locally immediately and commits atomically (`positionMs`, `positionUpdatedAt`, `seekSeq`).
+     */
+    fun seekRoomDj(targetMs: Long, roomDjState: RoomDjState?) {
+        val voice = _state.value
+        val channelId = _djState.value.activeChannelId ?: voice.activeChannelId
+            ?: roomDjState?.channelId?.takeIf { it.isNotBlank() } ?: return
+        val maxDur = SoloMusicPlayer.getCurrentDurationMs().takeIf { it > 0L } ?: (roomDjState?.durationMs ?: 0L)
+        if (maxDur <= 0L) return
+        val clampedTarget = targetMs.coerceIn(0L, maxDur)
+        val nextSeekSeq = maxOf(lastSyncedSeekSeq.coerceAtLeast(0L), roomDjState?.seekSeq ?: 0L) + 1L
+        lastSyncedSeekSeq = nextSeekSeq
+
+        SoloMusicPlayer.seekTo(clampedTarget)
+
+        val cleanChannel = sanitizeChannelId(channelId)
+        val actorUid = voice.localFirebaseUid.orEmpty()
+        val actorName = activeDjUsername.ifBlank { "Member" }
+        runCatching {
+            FirebaseProvider.rtdb()
+                .getReference(VOICE_DJ_STATE_ROOT)
+                .child(cleanChannel)
+                .updateChildren(
+                    mapOf(
+                        "positionMs" to clampedTarget,
+                        "positionUpdatedAt" to ServerValue.TIMESTAMP,
+                        "durationMs" to maxDur,
+                        "seekSeq" to nextSeekSeq,
+                        "updatedByUid" to actorUid,
+                        "updatedByName" to actorName,
+                        "updatedAt" to ServerValue.TIMESTAMP
+                    )
+                )
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to sync RTDB djState seek", err)
+        }
     }
 
     fun stopDj() {
         djPlaybackGeneration.incrementAndGet()
         mixStartedGeneration = 0L
         activeDjMixSource = ""
+        lastSyncedTrackId = ""
+        lastSyncedSeekSeq = -1L
+        lastSyncedIsPlaying = null
         val currentVolume = _djState.value.musicVolume
+        val keepMuted = _djState.value.localMuted
         val activeChannel = _djState.value.activeChannelId ?: _state.value.activeChannelId
         synchronized(engineLock) {
             runCatching { rtcEngine?.stopAudioMixing() }
         }
+        SoloMusicPlayer.stop(onlyIfRoomSynced = true)
         clearDjStateFromRtdb(channelOverride = activeChannel)
-        _djState.value = LocalDjControlState(musicVolume = currentVolume)
+        _djState.value = LocalDjControlState(musicVolume = currentVolume, localMuted = keepMuted)
     }
 
     /**
      * Collaborative Volume control usable by ANY room member in the active voice channel.
+     * Applies immediately locally, throttles RTDB updates to 80ms, and commits on drag end.
      */
     fun setMusicVolume(volume: Int, forceRtdbSync: Boolean = false) {
         val clamped = volume.coerceIn(0, 100)
         lastLocalVolumeTouchMs = SystemClock.elapsedRealtime()
         _djState.update { it.copy(musicVolume = clamped) }
+        SoloMusicPlayer.setVolume(clamped)
         synchronized(engineLock) {
             if (_djState.value.isBroadcasting) {
                 rtcEngine?.let { applyMixingVolumeLocked(it, clamped) }
@@ -1143,7 +1295,7 @@ object VoiceCallManager {
         if (voice.isInVoice && !channelId.isNullOrBlank()) {
             val nowMs = SystemClock.elapsedRealtime()
             val delta = kotlin.math.abs(clamped - lastRtdbVolumeSentValue)
-            if (forceRtdbSync || (delta >= 4 && nowMs - lastRtdbVolumeSentMs >= DJ_VOLUME_RTDB_THROTTLE_MS)) {
+            if (forceRtdbSync || (delta >= 2 && nowMs - lastRtdbVolumeSentMs >= DJ_VOLUME_RTDB_THROTTLE_MS)) {
                 lastRtdbVolumeSentMs = nowMs
                 lastRtdbVolumeSentValue = clamped
                 updateRtdbDjVolume(channelId, clamped)
@@ -1191,29 +1343,60 @@ object VoiceCallManager {
         return runCatching {
             val title = (snapshot.child("title").value as? String)?.trim().orEmpty()
             if (title.isBlank()) return@runCatching null
+            val rawUrl = (snapshot.child("trackUrl").value as? String)?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: (snapshot.child("streamUrl").value as? String)?.trim().orEmpty()
+
+            // Support BOTH normalized float (0.0..1.0) and legacy integer (0..100) volume safely.
+            val rawVolNum = snapshot.child("volume").value as? Number
+            val parsedVolumePercent = if (rawVolNum == null) {
+                DEFAULT_DJ_VOLUME
+            } else {
+                val asDouble = rawVolNum.toDouble()
+                if (asDouble in 0.0..1.0 && rawVolNum !is Long && rawVolNum !is Int) {
+                    (asDouble * 100.0).toInt().coerceIn(0, 100)
+                } else {
+                    asDouble.toInt().coerceIn(0, 100)
+                }
+            }
+
             RoomDjState(
                 channelId = sanitizedChannel,
                 trackId = (snapshot.child("trackId").value as? String)?.trim().orEmpty(),
                 title = title,
                 subtitle = (snapshot.child("subtitle").value as? String)?.trim().orEmpty(),
                 artworkUrl = (snapshot.child("artworkUrl").value as? String)?.trim().orEmpty(),
-                streamUrl = (snapshot.child("streamUrl").value as? String)?.trim().orEmpty(),
+                streamUrl = rawUrl,
                 sourceType = DjSourceType.fromWire(snapshot.child("sourceType").value as? String),
                 djUid = (snapshot.child("djUid").value as? String)?.trim().orEmpty(),
                 djUsername = (snapshot.child("djUsername").value as? String)?.trim().orEmpty(),
                 isPlaying = snapshot.child("isPlaying").value as? Boolean ?: false,
                 isBuffering = snapshot.child("isBuffering").value as? Boolean ?: false,
-                volume = ((snapshot.child("volume").value as? Number)?.toInt() ?: DEFAULT_DJ_VOLUME).coerceIn(0, 100),
-                updatedAt = (snapshot.child("updatedAt").value as? Number)?.toLong() ?: 0L
+                volume = parsedVolumePercent,
+                updatedAt = (snapshot.child("updatedAt").value as? Number)?.toLong() ?: 0L,
+                durationMs = (snapshot.child("durationMs").value as? Number)?.toLong() ?: 0L,
+                positionMs = (snapshot.child("positionMs").value as? Number)?.toLong() ?: 0L,
+                positionUpdatedAt = (snapshot.child("positionUpdatedAt").value as? Number)?.toLong() ?: 0L,
+                seekSeq = (snapshot.child("seekSeq").value as? Number)?.toLong() ?: 0L,
+                volumeUpdatedBy = (snapshot.child("volumeUpdatedBy").value as? String)?.trim().orEmpty(),
+                volumeUpdatedAt = (snapshot.child("volumeUpdatedAt").value as? Number)?.toLong() ?: 0L,
+                updatedByUid = (snapshot.child("updatedByUid").value as? String)?.trim().orEmpty(),
+                updatedByName = (snapshot.child("updatedByName").value as? String)?.trim().orEmpty(),
+                isRoomSynced = snapshot.child("isRoomSynced").value as? Boolean ?: true,
+                fileExtension = (snapshot.child("fileExtension").value as? String)?.trim().orEmpty().ifBlank { "mp3" },
+                storageProvider = (snapshot.child("storageProvider").value as? String)?.trim().orEmpty(),
+                storagePath = (snapshot.child("storagePath").value as? String)?.trim().orEmpty()
             )
         }.getOrNull()
     }
 
     private fun attachDjStateObserver(sanitizedChannel: String) {
         detachDjStateObserver()
+        ensureServerTimeOffsetObserver()
         val authUser = FirebaseProvider.getAuth().getOrNull()?.currentUser ?: return
         val myUid = authUser.uid.trim()
         if (myUid.isBlank()) return
+        appContext?.let { SoloMusicPlayer.init(it) }
 
         runCatching {
             val ref = FirebaseProvider.rtdb()
@@ -1226,59 +1409,86 @@ object VoiceCallManager {
                     val nowMs = SystemClock.elapsedRealtime()
 
                     if (remoteState == null) {
-                        // Room DJ stopped by any member: abort local mixing cleanly.
+                        lastSyncedTrackId = ""
+                        lastSyncedSeekSeq = -1L
+                        lastSyncedIsPlaying = null
+                        SoloMusicPlayer.stop(onlyIfRoomSynced = true)
                         if (currentDj.isBroadcasting || mixStartedGeneration != 0L || activeDjStateRef != null) {
                             stopLocalMixingOnRemoteTakeoverOrStop(preserveVolume = currentDj.musicVolume)
                         }
                         return
                     }
 
-                    val remoteUid = remoteState.djUid.trim()
-                    if (remoteUid.isNotBlank() && remoteUid != myUid) {
-                        // Another room member took over DJ: yield immediately so two songs NEVER overlap.
-                        if (remoteState.isPlaying) {
-                            SoloMusicPlayer.stop()
-                        }
-                        if (currentDj.isBroadcasting || mixStartedGeneration != 0L || activeDjStateRef != null) {
-                            stopLocalMixingOnRemoteTakeoverOrStop(preserveVolume = remoteState.volume)
-                        } else if (nowMs - lastLocalVolumeTouchMs > DJ_REMOTE_VOLUME_GUARD_MS &&
-                            currentDj.musicVolume != remoteState.volume
-                        ) {
-                            _djState.update { it.copy(musicVolume = remoteState.volume) }
-                        }
-                        return
+                    val canAcceptRemoteVolume = nowMs - lastLocalVolumeTouchMs > DJ_REMOTE_VOLUME_GUARD_MS
+                    val effectiveVol = if (canAcceptRemoteVolume) remoteState.volume else currentDj.musicVolume
+
+                    if (canAcceptRemoteVolume && currentDj.musicVolume != remoteState.volume) {
+                        _djState.update { it.copy(musicVolume = remoteState.volume) }
+                        SoloMusicPlayer.setVolume(remoteState.volume)
                     }
 
-                    if (remoteUid == myUid && currentDj.isBroadcasting) {
-                        // React to remote Play/Pause/Volume changes pushed by any room member.
-                        if (!remoteState.isBuffering) {
-                            if (!remoteState.isPlaying && currentDj.status == DjPlaybackStatus.PLAYING) {
-                                synchronized(engineLock) {
-                                    runCatching { rtcEngine?.pauseAudioMixing() }
-                                }
-                                _djState.update { it.copy(status = DjPlaybackStatus.PAUSED) }
-                            } else if (remoteState.isPlaying && currentDj.status == DjPlaybackStatus.PAUSED) {
-                                val targetVol = remoteState.volume
-                                synchronized(engineLock) {
-                                    rtcEngine?.let { engine ->
-                                        runCatching {
-                                            engine.resumeAudioMixing()
-                                            applyMixingVolumeLocked(engine, targetVol)
-                                        }
-                                    }
-                                }
-                                _djState.update { it.copy(status = DjPlaybackStatus.PLAYING, musicVolume = targetVol) }
+                    val estimatedPosMs = remoteState.estimatedPositionMs(serverNowMs())
+                    val isNewTrack = remoteState.trackId != lastSyncedTrackId ||
+                        SoloMusicPlayer.state.value.activeTrack?.id != remoteState.trackId
+                    val seekChanged = remoteState.seekSeq != lastSyncedSeekSeq && remoteState.seekSeq > 0L
+                    val playChanged = lastSyncedIsPlaying != remoteState.isPlaying
+                    val isRemoteDj = remoteState.djUid.isNotBlank() && remoteState.djUid != myUid
+
+                    if (isRemoteDj && (currentDj.isBroadcasting || activeDjStateRef != null)) {
+                        // Cancel our onDisconnect so we never wipe another member's active track.
+                        activeDjStateRef?.let { owned ->
+                            runCatching { owned.onDisconnect().cancel() }
+                        }
+                        activeDjStateRef = null
+                    }
+
+                    // Ensure every active member plays the synced track directly in HQ stereo!
+                    if (isNewTrack && remoteState.streamUrl.isNotBlank()) {
+                        lastSyncedTrackId = remoteState.trackId
+                        lastSyncedSeekSeq = remoteState.seekSeq
+                        lastSyncedIsPlaying = remoteState.isPlaying
+                        val trackObj = remoteState.toDjTrack()
+                        synchronized(engineLock) {
+                            runCatching { rtcEngine?.stopAudioMixing() }
+                        }
+                        _djState.update {
+                            it.copy(
+                                activeTrack = trackObj,
+                                activeChannelId = sanitizedChannel,
+                                status = if (remoteState.isPlaying) DjPlaybackStatus.BUFFERING else DjPlaybackStatus.PAUSED,
+                                musicVolume = effectiveVol,
+                                errorMessage = null
+                            )
+                        }
+                        SoloMusicPlayer.playSyncedRoomTrack(
+                            track = trackObj,
+                            startPositionMs = estimatedPosMs,
+                            shouldPlay = remoteState.isPlaying,
+                            volumePercent = effectiveVol,
+                            onStatusChanged = { status, _, errorMsg ->
+                                _djState.update { it.copy(status = status, errorMessage = errorMsg) }
+                            }
+                        )
+                    } else if (!isNewTrack && (seekChanged || playChanged || canAcceptRemoteVolume)) {
+                        lastSyncedSeekSeq = remoteState.seekSeq
+                        lastSyncedIsPlaying = remoteState.isPlaying
+                        SoloMusicPlayer.applyRemoteRoomSync(
+                            trackId = remoteState.trackId,
+                            targetPositionMs = estimatedPosMs,
+                            shouldPlay = remoteState.isPlaying,
+                            volumePercent = effectiveVol,
+                            forceSeek = seekChanged
+                        )
+                        if (playChanged) {
+                            _djState.update {
+                                it.copy(status = if (remoteState.isPlaying) DjPlaybackStatus.PLAYING else DjPlaybackStatus.PAUSED)
                             }
                         }
+                    }
 
-                        if (nowMs - lastLocalVolumeTouchMs > DJ_REMOTE_VOLUME_GUARD_MS &&
-                            remoteState.volume != currentDj.musicVolume
-                        ) {
-                            val clamped = remoteState.volume.coerceIn(0, 100)
-                            _djState.update { it.copy(musicVolume = clamped) }
-                            synchronized(engineLock) {
-                                rtcEngine?.let { applyMixingVolumeLocked(it, clamped) }
-                            }
+                    synchronized(engineLock) {
+                        if (mixStartedGeneration != 0L) {
+                            rtcEngine?.let { applyMixingVolumeLocked(it, effectiveVol) }
                         }
                     }
                 }
@@ -1312,13 +1522,15 @@ object VoiceCallManager {
         val ownedRef = activeDjStateRef
         activeDjStateRef = null
         if (ownedRef != null) {
-            // Cancel onDisconnect ONLY; never delete another DJ's RTDB node!
             runCatching { ownedRef.onDisconnect().cancel() }
         }
         synchronized(engineLock) {
             runCatching { rtcEngine?.stopAudioMixing() }
         }
-        _djState.value = LocalDjControlState(musicVolume = preserveVolume.coerceIn(0, 100))
+        _djState.value = LocalDjControlState(
+            musicVolume = preserveVolume.coerceIn(0, 100),
+            localMuted = _djState.value.localMuted
+        )
     }
 
     private fun publishDjStateToRtdb(
@@ -1328,7 +1540,10 @@ object VoiceCallManager {
         djUsername: String,
         isPlaying: Boolean,
         isBuffering: Boolean,
-        volume: Int
+        volume: Int,
+        durationMs: Long,
+        positionMs: Long,
+        seekSeq: Long
     ) {
         if (activeDjStateRef != null && activeDjStateRef?.key != sanitizedChannel) {
             clearDjStateFromRtdb()
@@ -1342,16 +1557,29 @@ object VoiceCallManager {
             ref.setValue(
                 mapOf(
                     "trackId" to track.id,
+                    "trackUrl" to track.streamUrl,
+                    "streamUrl" to track.streamUrl,
                     "title" to track.title,
                     "subtitle" to track.subtitle,
                     "artworkUrl" to track.artworkUrl,
-                    "streamUrl" to track.streamUrl,
                     "sourceType" to track.sourceType.wireValue,
                     "djUid" to djUid,
                     "djUsername" to djUsername,
                     "isPlaying" to isPlaying,
                     "isBuffering" to isBuffering,
-                    "volume" to volume.coerceIn(0, 100),
+                    "durationMs" to durationMs.coerceAtLeast(0L),
+                    "positionMs" to positionMs.coerceAtLeast(0L),
+                    "positionUpdatedAt" to ServerValue.TIMESTAMP,
+                    "seekSeq" to seekSeq,
+                    "volume" to (volume.coerceIn(0, 100) / 100f),
+                    "volumeUpdatedBy" to djUsername,
+                    "volumeUpdatedAt" to ServerValue.TIMESTAMP,
+                    "updatedByUid" to djUid,
+                    "updatedByName" to djUsername,
+                    "isRoomSynced" to true,
+                    "fileExtension" to track.fileExtension.ifBlank { "mp3" },
+                    "storageProvider" to track.storageProvider,
+                    "storagePath" to track.storagePath,
                     "updatedAt" to ServerValue.TIMESTAMP
                 )
             )
@@ -1363,20 +1591,28 @@ object VoiceCallManager {
     private fun updateRtdbDjPlaybackFlags(
         sanitizedChannel: String,
         isPlaying: Boolean,
-        isBuffering: Boolean
+        isBuffering: Boolean,
+        durationMs: Long = 0L,
+        positionMs: Long = -1L
     ) {
         val cleanChannel = sanitizeChannelId(sanitizedChannel)
+        val updates = HashMap<String, Any>()
+        updates["isPlaying"] = isPlaying
+        updates["isBuffering"] = isBuffering
+        updates["updatedAt"] = ServerValue.TIMESTAMP
+        if (durationMs > 0L) updates["durationMs"] = durationMs
+        if (positionMs >= 0L) {
+            updates["positionMs"] = positionMs
+            updates["positionUpdatedAt"] = ServerValue.TIMESTAMP
+        }
+        val voice = _state.value
+        updates["updatedByUid"] = voice.localFirebaseUid.orEmpty()
+        updates["updatedByName"] = activeDjUsername.ifBlank { "Member" }
         runCatching {
             FirebaseProvider.rtdb()
                 .getReference(VOICE_DJ_STATE_ROOT)
                 .child(cleanChannel)
-                .updateChildren(
-                    mapOf(
-                        "isPlaying" to isPlaying,
-                        "isBuffering" to isBuffering,
-                        "updatedAt" to ServerValue.TIMESTAMP
-                    )
-                )
+                .updateChildren(updates)
         }.onFailure { err ->
             Log.w(TAG, "Failed to update RTDB voiceDjState flags", err)
         }
@@ -1387,13 +1623,16 @@ object VoiceCallManager {
         volume: Int
     ) {
         val cleanChannel = sanitizeChannelId(sanitizedChannel)
+        val actorName = activeDjUsername.ifBlank { "Member" }
         runCatching {
             FirebaseProvider.rtdb()
                 .getReference(VOICE_DJ_STATE_ROOT)
                 .child(cleanChannel)
                 .updateChildren(
                     mapOf(
-                        "volume" to volume.coerceIn(0, 100),
+                        "volume" to (volume.coerceIn(0, 100) / 100f),
+                        "volumeUpdatedBy" to actorName,
+                        "volumeUpdatedAt" to ServerValue.TIMESTAMP,
                         "updatedAt" to ServerValue.TIMESTAMP
                     )
                 )
@@ -1659,29 +1898,305 @@ object VoiceCallManager {
             teardownAudioEngineLocked()
         }
         clearDjStateFromRtdb()
-        _djState.value = LocalDjControlState(musicVolume = _djState.value.musicVolume)
+        SoloMusicPlayer.stop(onlyIfRoomSynced = true)
+        _djState.value = LocalDjControlState(musicVolume = _djState.value.musicVolume, localMuted = _djState.value.localMuted)
         detachVoiceControlsObserver()
         resetGranularVoiceState()
         clearVoicePresence()
+        clearRoomVoiceState()
+        isVideoSubsystemEnabled = false
         FeedbackManager.setVoiceDucking(false)
         stopSpeechAutoDucking()
         joinInFlight.set(false)
         _state.value = VoiceCallUiState()
+        MorganMicAudit.scheduleCheck(appContext, "leave_channel")
+    }
+
+    /**
+     * Joins a 1-on-1 DM voice or video call channel. Keeps voice-first semantics when [startWithVideo]
+     * is false (never calls `enableVideo()` until user opts in).
+     */
+    fun joinDmCallChannel(
+        callId: String,
+        peerName: String,
+        firebaseUid: String,
+        displayName: String,
+        startWithVideo: Boolean
+    ) {
+        val channel = sanitizeChannelId("dmcall_${callId.trim()}")
+        joinChannel(
+            channelId = channel,
+            contextLabel = peerName.ifBlank { "Call" },
+            firebaseUid = firebaseUid,
+            displayName = displayName,
+            defaultSpeaker = startWithVideo
+        )
+        if (startWithVideo) {
+            djBgScope.launch {
+                delay(220L)
+                setLocalCameraEnabled(enabled = true, profile = VideoEncoderProfile.DM_CALL)
+            }
+        }
+    }
+
+    /**
+     * Attaches an optional RTDB mirror at `rooms/{roomId}/voiceState/{uid}` so all game screens
+     * know which seat currently has camera ON (cleaned up automatically via `onDisconnect()`).
+     */
+    fun bindRoomVoiceState(roomId: String?, firebaseUid: String?) {
+        clearRoomVoiceState()
+        val cleanRoom = roomId?.trim().orEmpty()
+        val cleanUid = firebaseUid?.trim().orEmpty()
+        if (cleanRoom.isBlank() || cleanUid.isBlank()) return
+        runCatching {
+            val ref = FirebaseProvider.rtdb()
+                .getReference("rooms")
+                .child(cleanRoom)
+                .child("voiceState")
+                .child(cleanUid)
+            activeRoomVoiceStateRef = ref
+            ref.onDisconnect().removeValue()
+            ref.updateChildren(
+                mapOf(
+                    "uid" to cleanUid,
+                    "agoraUid" to toAgoraUid(cleanUid),
+                    "isCameraOn" to _state.value.isLocalVideoEnabled,
+                    "updatedAt" to ServerValue.TIMESTAMP
+                )
+            )
+        }
+    }
+
+    private fun clearRoomVoiceState() {
+        val ref = activeRoomVoiceStateRef
+        activeRoomVoiceStateRef = null
+        if (ref != null) {
+            runCatching {
+                ref.onDisconnect().cancel()
+                ref.removeValue()
+            }
+        }
+    }
+
+    private fun updateVideoPresenceFlag(isCameraOn: Boolean) {
+        runCatching {
+            activePresenceRef?.child("isCameraOn")?.setValue(isCameraOn)
+        }
+        runCatching {
+            activeRoomVoiceStateRef?.updateChildren(
+                mapOf(
+                    "isCameraOn" to isCameraOn,
+                    "updatedAt" to ServerValue.TIMESTAMP
+                )
+            )
+        }
+    }
+
+    /**
+     * Opt-in local camera toggle with true Camera2 hardware release on disable so Android 12+
+     * green camera privacy indicator turns OFF immediately.
+     */
+    suspend fun setLocalCameraEnabled(
+        enabled: Boolean,
+        profile: VideoEncoderProfile = activeVideoProfile
+    ): Boolean {
+        val ctx = appContext ?: return false
+        if (!_state.value.isInVoice) return false
+        if (!enabled) {
+            synchronized(engineLock) {
+                disableLocalVideoHardwareLocked()
+            }
+            _state.update { it.copy(isLocalVideoEnabled = false) }
+            updateVideoPresenceFlag(false)
+            CameraHardwareArbiter.releaseAgoraIfOwned()
+            MorganMicAudit.scheduleCheck(ctx, "camera_off")
+            return true
+        }
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            _state.update { it.copy(errorMessage = "Camera permission is required for video.") }
+            return false
+        }
+        if (!CameraHardwareArbiter.tryAcquireForAgora()) {
+            _state.update { it.copy(errorMessage = "Camera is in use by video note recording.") }
+            return false
+        }
+        activeVideoProfile = profile
+        synchronized(engineLock) {
+            val engine = rtcEngine ?: return false
+            if (!isVideoSubsystemEnabled) {
+                engine.enableVideo()
+                engine.enableDualStreamMode(true)
+                isVideoSubsystemEnabled = true
+            }
+            val encoderConfig = when (profile) {
+                VideoEncoderProfile.GAME_BUBBLE -> VideoEncoderConfiguration(
+                    VideoEncoderConfiguration.VD_480x360,
+                    VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_15,
+                    VideoEncoderConfiguration.STANDARD_BITRATE,
+                    VideoEncoderConfiguration.ORIENTATION_MODE.ORIENTATION_MODE_FIXED_PORTRAIT
+                ).apply {
+                    degradationPrefer = VideoEncoderConfiguration.DEGRADATION_PREFERENCE.MAINTAIN_BALANCED
+                }
+                VideoEncoderProfile.DM_CALL -> VideoEncoderConfiguration(
+                    VideoEncoderConfiguration.VD_640x480,
+                    VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_24,
+                    VideoEncoderConfiguration.STANDARD_BITRATE,
+                    VideoEncoderConfiguration.ORIENTATION_MODE.ORIENTATION_MODE_FIXED_PORTRAIT
+                ).apply {
+                    degradationPrefer = VideoEncoderConfiguration.DEGRADATION_PREFERENCE.MAINTAIN_BALANCED
+                }
+            }
+            engine.setVideoEncoderConfiguration(encoderConfig)
+            engine.enableLocalVideo(true)
+            engine.startPreview()
+            engine.muteLocalVideoStream(false)
+            engine.updateChannelMediaOptions(
+                ChannelMediaOptions().apply {
+                    publishCameraTrack = true
+                    autoSubscribeVideo = !_state.value.hideAllRemoteVideo
+                }
+            )
+        }
+        _state.update { it.copy(isLocalVideoEnabled = true, isCallPaused = false, errorMessage = null) }
+        updateVideoPresenceFlag(true)
+        return true
+    }
+
+    fun switchCamera() {
+        if (!_state.value.isLocalVideoEnabled) return
+        synchronized(engineLock) {
+            runCatching { rtcEngine?.switchCamera() }
+        }
+        _state.update { it.copy(isFrontCamera = !it.isFrontCamera) }
+    }
+
+    fun setHideAllRemoteVideo(hide: Boolean) {
+        synchronized(engineLock) {
+            rtcEngine?.let { engine ->
+                runCatching { engine.muteAllRemoteVideoStreams(hide) }
+                runCatching {
+                    engine.updateChannelMediaOptions(
+                        ChannelMediaOptions().apply {
+                            autoSubscribeVideo = !hide
+                        }
+                    )
+                }
+            }
+        }
+        _state.update { it.copy(hideAllRemoteVideo = hide) }
+    }
+
+    fun setRemoteVideoStreamType(agoraUid: Int, highQuality: Boolean) {
+        if (agoraUid <= 0) return
+        synchronized(engineLock) {
+            val streamType = if (highQuality) Constants.VIDEO_STREAM_HIGH else Constants.VIDEO_STREAM_LOW
+            runCatching { rtcEngine?.setRemoteVideoStreamType(agoraUid, streamType) }
+        }
+    }
+
+    /**
+     * Pauses/resumes a 1-on-1 DM call. When paused, BOTH camera AND microphone hardware are fully
+     * released (`enableLocalVideo(false)` + `stopPreview()` + `enableLocalAudio(false)`) and
+     * remote audio/video are muted so privacy indicators turn OFF immediately.
+     */
+    suspend fun setCallPaused(paused: Boolean) {
+        val ctx = appContext
+        if (paused) {
+            synchronized(engineLock) {
+                disableLocalVideoHardwareLocked()
+                rtcEngine?.let { engine ->
+                    runCatching { engine.muteLocalAudioStream(true) }
+                    runCatching { engine.enableLocalAudio(false) }
+                    runCatching { engine.muteAllRemoteAudioStreams(true) }
+                    runCatching { engine.muteAllRemoteVideoStreams(true) }
+                }
+            }
+            _state.update { it.copy(isCallPaused = true, isLocalVideoEnabled = false) }
+            updateVideoPresenceFlag(false)
+            CameraHardwareArbiter.releaseAgoraIfOwned()
+            MorganMicAudit.scheduleCheck(ctx, "call_paused")
+        } else {
+            val shouldRestoreMic = !_state.value.isMuted && !_state.value.isHostMutedMe
+            synchronized(engineLock) {
+                rtcEngine?.let { engine ->
+                    if (shouldRestoreMic) {
+                        runCatching { engine.enableLocalAudio(true) }
+                        runCatching { engine.muteLocalAudioStream(false) }
+                    }
+                    if (!_state.value.isDeafened) {
+                        runCatching { engine.muteAllRemoteAudioStreams(false) }
+                    }
+                    if (!_state.value.hideAllRemoteVideo) {
+                        runCatching { engine.muteAllRemoteVideoStreams(false) }
+                    }
+                }
+            }
+            _state.update { it.copy(isCallPaused = false) }
+        }
+    }
+
+    fun bindLocalVideoView(textureView: TextureView?) {
+        synchronized(engineLock) {
+            val engine = rtcEngine ?: return
+            if (textureView != null) {
+                engine.setupLocalVideo(VideoCanvas(textureView, VideoCanvas.RENDER_MODE_HIDDEN, 0))
+            } else {
+                engine.setupLocalVideo(VideoCanvas(null, VideoCanvas.RENDER_MODE_HIDDEN, 0))
+            }
+        }
+    }
+
+    fun bindRemoteVideoView(agoraUid: Int, textureView: TextureView?) {
+        if (agoraUid <= 0) return
+        synchronized(engineLock) {
+            val engine = rtcEngine ?: return
+            engine.setupRemoteVideo(VideoCanvas(textureView, VideoCanvas.RENDER_MODE_HIDDEN, agoraUid))
+        }
+    }
+
+    private fun disableLocalVideoHardwareLocked() {
+        val engine = rtcEngine ?: return
+        runCatching { engine.muteLocalVideoStream(true) }
+        runCatching {
+            engine.updateChannelMediaOptions(
+                ChannelMediaOptions().apply { publishCameraTrack = false }
+            )
+        }
+        runCatching { engine.stopPreview() }
+        runCatching { engine.enableLocalVideo(false) }
     }
 
     private fun triggerSpeechAutoDucking() {
+        activeSpeechDuckMultiplier = DJ_DUCK_FACTOR
         SoloMusicPlayer.setVoiceSpeechDucking(true)
+        synchronized(engineLock) {
+            if (mixStartedGeneration != 0L) {
+                rtcEngine?.let { applyMixingVolumeLocked(it, _djState.value.musicVolume) }
+            }
+        }
         speechDuckRestoreJob?.cancel()
         speechDuckRestoreJob = djBgScope.launch {
             delay(SPEECH_DUCK_HOLD_MS)
+            activeSpeechDuckMultiplier = 1.0f
             SoloMusicPlayer.setVoiceSpeechDucking(false)
+            synchronized(engineLock) {
+                if (mixStartedGeneration != 0L) {
+                    rtcEngine?.let { applyMixingVolumeLocked(it, _djState.value.musicVolume) }
+                }
+            }
         }
     }
 
     private fun stopSpeechAutoDucking() {
         speechDuckRestoreJob?.cancel()
         speechDuckRestoreJob = null
+        activeSpeechDuckMultiplier = 1.0f
         SoloMusicPlayer.setVoiceSpeechDucking(false)
+        synchronized(engineLock) {
+            if (mixStartedGeneration != 0L) {
+                rtcEngine?.let { applyMixingVolumeLocked(it, _djState.value.musicVolume) }
+            }
+        }
     }
 
     fun leaveIfInChannel(channelId: String) {
@@ -1893,6 +2408,11 @@ object VoiceCallManager {
      */
     private fun teardownAudioEngineLocked() {
         val engine = rtcEngine ?: return
+        if (isVideoSubsystemEnabled) {
+            disableLocalVideoHardwareLocked()
+            runCatching { engine.disableVideo() }
+            isVideoSubsystemEnabled = false
+        }
         runCatching { engine.stopAudioMixing() }
             .onFailure { err -> Log.w(TAG, "stopAudioMixing teardown warning", err) }
         runCatching { engine.muteLocalAudioStream(true) }
@@ -1973,13 +2493,32 @@ object VoiceCallManager {
             _state.update { state ->
                 state.copy(
                     remoteAgoraUids = state.remoteAgoraUids - uid,
+                    remoteVideoEnabledUids = state.remoteVideoEnabledUids - uid,
                     speakingAgoraUids = state.speakingAgoraUids - uid
                 )
             }
             handleUserOfflineNetworkCleanup(uid)
         }
 
+        override fun onRemoteVideoStateChanged(uid: Int, state: Int, reason: Int, elapsed: Int) {
+            val active = state == Constants.REMOTE_VIDEO_STATE_STARTING ||
+                state == Constants.REMOTE_VIDEO_STATE_DECODING
+            val stopped = state == Constants.REMOTE_VIDEO_STATE_STOPPED ||
+                state == Constants.REMOTE_VIDEO_STATE_FAILED
+            if (active) {
+                _state.update { it.copy(remoteVideoEnabledUids = it.remoteVideoEnabledUids + uid) }
+            } else if (stopped) {
+                _state.update { it.copy(remoteVideoEnabledUids = it.remoteVideoEnabledUids - uid) }
+            }
+        }
+
         override fun onNetworkQuality(uid: Int, txQuality: Int, rxQuality: Int) {
+            if (uid == 0) {
+                val worst = listOf(txQuality, rxQuality).filter { it in 1..6 }.maxOrNull() ?: Constants.QUALITY_UNKNOWN
+                if (worst != Constants.QUALITY_UNKNOWN) {
+                    _state.update { it.copy(networkQualityLevel = worst) }
+                }
+            }
             handleNetworkQualityUpdate(uid = uid, txQuality = txQuality, rxQuality = rxQuality)
         }
 
@@ -2158,7 +2697,8 @@ object VoiceCallManager {
                     teardownAudioEngineLocked()
                 }
                 clearDjStateFromRtdb()
-                _djState.value = LocalDjControlState(musicVolume = _djState.value.musicVolume)
+                SoloMusicPlayer.stop(onlyIfRoomSynced = true)
+                _djState.value = LocalDjControlState(musicVolume = _djState.value.musicVolume, localMuted = _djState.value.localMuted)
                 detachVoiceControlsObserver()
                 resetGranularVoiceState()
                 FeedbackManager.setVoiceDucking(false)

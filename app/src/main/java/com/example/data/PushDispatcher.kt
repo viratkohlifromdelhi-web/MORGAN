@@ -544,6 +544,67 @@ object PushDispatcher {
         )
     }
 
+    /**
+     * Sends a high-priority data-only FCM alert for an incoming 1-on-1 DM voice or video call
+     * through the existing Supabase `send-push` Edge Function. Caller/body text is masked when
+     * the conversation is marked locked so lock-screen privacy is preserved.
+     */
+    fun notifyIncomingCall(
+        callerUid: String,
+        callerName: String,
+        callerPhotoUrl: String,
+        calleeUid: String,
+        callId: String,
+        chatId: String,
+        callType: String,
+        isLocked: Boolean
+    ) {
+        val cleanRecipient = calleeUid.trim()
+        if (cleanRecipient.isBlank() || cleanRecipient == callerUid || cleanRecipient == ChatSchemaConstants.DEMO_ARIA_UID) return
+        val isVideo = callType.equals("video", ignoreCase = true)
+        val safeCaller = if (isLocked) "Locked chat" else callerName.trim().ifBlank { "Morgan Friend" }
+        val title = if (isLocked) "Incoming call" else "Incoming ${if (isVideo) "video" else "voice"} call"
+        val body = if (isLocked) "Incoming call • Locked chat" else "$safeCaller is calling you"
+        scope.launch {
+            runCatching {
+                val tokens = collectRecipientTokens(
+                    recipientUids = listOf(cleanRecipient),
+                    excludeSelfToken = true,
+                    senderId = callerUid,
+                    enforceBlockList = true
+                )
+                if (tokens.isEmpty()) return@launch
+                val nowStr = System.currentTimeMillis().toString()
+                val dataObj = JSONObject().apply {
+                    put("type", "incoming_call")
+                    put("callId", callId.trim())
+                    put("chatId", chatId.trim())
+                    put("callType", if (isVideo) "video" else "voice")
+                    put("senderId", callerUid)
+                    put("senderName", safeCaller)
+                    put("senderPhotoUrl", if (isLocked) "" else callerPhotoUrl.trim())
+                    put("isLocked", if (isLocked) "true" else "false")
+                    put("title", title)
+                    put("body", body)
+                    put("preview", body)
+                    put("timestamp", nowStr)
+                    put("sentAtMs", nowStr)
+                    put("priority", "HIGH")
+                    put("dataOnly", "true")
+                }
+                postPushPayloadWithRetry(
+                    tokens = tokens,
+                    recipientUids = listOf(cleanRecipient),
+                    title = title,
+                    body = body,
+                    data = dataObj
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "notifyIncomingCall error: ${err.message}")
+            }
+        }
+    }
+
     private fun dispatchSocialPush(
         eventType: String,
         senderId: String,

@@ -33,7 +33,9 @@ enum class MessageType(val wireValue: String) {
     GIF("gif"),
     SYSTEM("system"),
     TD_LEADERBOARD("td_leaderboard"),
-    GAME_INVITE("game_invite");
+    GAME_INVITE("game_invite"),
+    VIDEO_NOTE("video_note"),
+    CALL_EVENT("call_event");
 
     companion object {
         fun fromWire(raw: String?): MessageType =
@@ -195,6 +197,7 @@ data class UserProfile(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val locationUpdatedAt: Long? = null,
+    val shareLocationConsent: Boolean = false,
     val interests: List<String> = emptyList(),
     val searchKeywords: List<String> = emptyList(),
     val theme: String = "DOOMSDAY",
@@ -419,8 +422,8 @@ data class UserPrivateDetails(
 @IgnoreExtraProperties
 data class UserLocationEntry(
     @DocumentId val id: String = "",
-    val latitude: Double = 0.0,
-    val longitude: Double = 0.0,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
     val city: String = "",
     val source: String = "foreground",
     val recordedAtMs: Long = 0L,
@@ -812,6 +815,14 @@ data class ChatMessage(
     val readAt: Long? = null,
     val deliveredTo: Map<String, Long> = emptyMap(),
     val readBy: Map<String, Long> = emptyMap(),
+    val storageKey: String? = null,
+    val thumbStorageKey: String? = null,
+    val facing: String? = null,
+    val clientTempId: String? = null,
+    val callId: String? = null,
+    val callType: String? = null,
+    val callState: String? = null,
+    val callDurationMs: Long? = null,
     @get:Exclude val isPendingLocal: Boolean = false,
     @get:Exclude val deliveryStatus: MessageDeliveryStatus = MessageDeliveryStatus.SENT,
     @get:Exclude val serverTimestampMs: Long = 0L
@@ -861,7 +872,7 @@ data class ChatMessage(
             (durationSec ?: 0L) > 0L -> (durationSec ?: 0L) * 1000L
             else -> 0L
         }
-        if (messageType == MessageType.VIDEO) {
+        if (messageType == MessageType.VIDEO || messageType == MessageType.VIDEO_NOTE) {
             val url = mediaUrl.orEmpty().ifBlank { mediaUrls.firstOrNull().orEmpty() }
             return if (url.isNotBlank()) {
                 listOf(
@@ -941,6 +952,25 @@ data class ChatMessage(
             MessageType.TD_LEADERBOARD -> "🏆 Truth & Dare Leaderboard"
             MessageType.GAME_INVITE -> text.ifBlank {
                 GameInviteCodec.buildFallbackPreview(gameType, roomCode.ifBlank { roomId }, metaLabel)
+            }
+            MessageType.VIDEO_NOTE -> {
+                val secs = when {
+                    mediaDurationMs > 0L -> ((mediaDurationMs + 500L) / 1000L).toInt()
+                    else -> (durationSec ?: 0L).toInt()
+                }
+                if (secs > 0) "🎥 Video note • ${ChatSchemaConstants.formatDuration(secs)}" else "🎥 Video note"
+            }
+            MessageType.CALL_EVENT -> text.ifBlank {
+                val isVideo = callType.equals("video", ignoreCase = true)
+                val label = if (isVideo) "Video call" else "Voice call"
+                val durSec = ((callDurationMs ?: 0L) + 500L) / 1000L
+                when (callState?.uppercase()) {
+                    "MISSED" -> "Missed ${label.lowercase()}"
+                    "DECLINED" -> "Declined ${label.lowercase()}"
+                    "BUSY" -> "Busy • ${label.lowercase()}"
+                    "ENDED" -> if (durSec > 0L) "$label • ${ChatSchemaConstants.formatDuration(durSec.toInt())}" else label
+                    else -> label
+                }
             }
         }
     }

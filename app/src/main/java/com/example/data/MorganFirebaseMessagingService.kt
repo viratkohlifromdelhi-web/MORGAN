@@ -118,6 +118,7 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
                             when (mediaType) {
                                 "image" -> "📷 Photo"
                                 "video" -> "🎥 Video"
+                                "video_note" -> "Sent a video message"
                                 "album" -> "🖼️ Media Album"
                                 "audio" -> "🎤 Voice note"
                                 "poll" -> "📊 Poll"
@@ -265,6 +266,28 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
                         senderUid = senderId.ifBlank { "morgan_social" },
                         senderPhotoUrl = senderPhotoUrl,
                         forceSystemAlert = true
+                    )
+                }
+
+                "incoming_call" -> {
+                    val callId = data["callId"]?.trim().orEmpty()
+                    val callType = data["callType"]?.trim()?.lowercase().orEmpty().ifBlank { "voice" }
+                    val remoteLocked = data["isLocked"]?.equals("true", ignoreCase = true) == true
+                    val isChatLockedLocally = chatId.isNotBlank() &&
+                        ChatLockManager.isChatLockedLocally(appCtx, myUid, chatId)
+                    val masked = remoteLocked || isChatLockedLocally
+                    val title = if (masked) "Incoming call" else "Incoming ${if (callType == "video") "video" else "voice"} call"
+                    val body = if (masked) "Incoming call • Locked chat" else "$senderName is calling you"
+                    val senderPhotoUrl = if (masked) "" else data["senderPhotoUrl"]?.trim().orEmpty()
+                    AppNotificationManager.showIncomingCallNotification(
+                        context = appCtx,
+                        callId = callId,
+                        chatId = chatId,
+                        callerName = title,
+                        body = body,
+                        callerUid = senderId.ifBlank { "morgan_call" },
+                        callerPhotoUrl = senderPhotoUrl,
+                        isVideo = callType == "video" && !masked
                     )
                 }
 

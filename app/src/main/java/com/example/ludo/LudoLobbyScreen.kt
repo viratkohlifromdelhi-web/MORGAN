@@ -55,6 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -177,6 +178,15 @@ fun LudoLobbyScreen(
     onStrikePitchDismissError: () -> Unit = {},
     onLaunchStrikePitch: (com.example.strikepitch.StrikePitchLaunchConfig) -> Unit = {},
     rivalryBadgeText: String? = null,
+    onLudoAssignColor: (targetUid: String, targetSeat: Int) -> Unit = { _, _ -> },
+    onLudoSwapPlayers: (uidA: String, uidB: String) -> Unit = { _, _ -> },
+    onLudoToggleFirstTurnMode: () -> Unit = {},
+    onLudoRemovePlayer: (targetUid: String) -> Unit = {},
+    onSnakesAssignColor: (targetUid: String, targetColorIndex: Int) -> Unit = { _, _ -> },
+    onSnakesMoveSeat: (targetUid: String, targetSeatIndex: Int) -> Unit = { _, _ -> },
+    onSnakesSwapPlayers: (uidA: String, uidB: String) -> Unit = { _, _ -> },
+    onSnakesToggleFirstTurnMode: () -> Unit = {},
+    onSnakesRemovePlayer: (targetUid: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -184,6 +194,8 @@ fun LudoLobbyScreen(
     val clipboard = LocalClipboardManager.current
     var showInviteSheet by remember { mutableStateOf(false) }
     var showSnakesInviteSheet by remember { mutableStateOf(false) }
+    var editingLudoPlayerUid by remember { mutableStateOf<String?>(null) }
+    var editingSnakesPlayerUid by remember { mutableStateOf<String?>(null) }
 
     val authUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid?.takeIf { it.isNotBlank() }
     val effectiveUid = authUid ?: currentUserId
@@ -200,17 +212,27 @@ fun LudoLobbyScreen(
     if (isInWaitingRoom && activeMeta != null) {
         val roomCode = activeMeta.roomCode
         val seatSlots = LudoEngine.seatOrderForMaxPlayers(activeMeta.maxPlayers)
-        val ludoSeats = seatSlots.mapNotNull { seatIdx ->
-            val seat = LudoSeat.fromIndex(seatIdx)
-            val occ = boardState.playerBySeat(seatIdx) ?: return@mapNotNull null
+        val activeOrderedLudo = boardState.players.values.filter { !it.isLeft }.sortedBy { it.seat }
+        val ludoSeats = activeOrderedLudo.mapIndexed { idx, occ ->
+            val seat = LudoSeat.fromIndex(occ.seat)
             com.example.games.WaitingRoomSeat(
                 uid = occ.uid,
                 displayName = occ.displayName.ifBlank { occ.handle },
                 avatarUrl = occ.photoUrl,
                 teamColor = seat.color,
                 isHost = occ.uid == activeMeta.hostUid,
-                badgeText = seat.label
+                badgeText = seat.label,
+                seatPositionLabel = "#${idx + 1}",
+                colorLabel = seat.label,
+                seatIndex = occ.seat
             )
+        }
+        val seatInitialsMap = remember(activeOrderedLudo) {
+            activeOrderedLudo.associate { p ->
+                val initial = p.displayName.ifBlank { p.username }
+                    .trim().removePrefix("@").firstOrNull()?.uppercaseChar()?.toString() ?: "P"
+                p.seat to initial
+            }
         }
         val hostPlayer = boardState.players[activeMeta.hostUid]
         val modeLabel = if (activeMeta.mode == LudoGameMode.QUICK) "Quick" else "Classic"
@@ -253,18 +275,77 @@ fun LudoLobbyScreen(
             onLeaveRoom = onLeaveRoom,
             onCopyCodeFeedback = onCopyCodeFeedback,
             rivalryBadgeText = rivalryBadgeText,
+            enableInteractiveRoster = true,
+            swapHintHost = "Tap player to assign color · ⇄ swaps",
+            swapHintGuest = "Host assigns colors & corners",
+            lastSeatChange = activeMeta.lastSeatChange,
+            firstTurnMode = activeMeta.firstTurnModeEnum,
+            onToggleFirstTurnMode = onLudoToggleFirstTurnMode,
+            onTapPlayerSeat = { editingLudoPlayerUid = it.uid },
+            onSwapPlayers = onLudoSwapPlayers,
+            onRemovePlayer = onLudoRemovePlayer,
+            rosterPreviewContent = {
+                com.example.games.LudoMiniCornerPreview(
+                    maxPlayers = activeMeta.maxPlayers,
+                    seatInitials = seatInitialsMap,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
             modifier = modifier
         )
+
+        val ludoEditingTarget = editingLudoPlayerUid?.let { uid ->
+            boardState.players[uid]?.takeIf { !it.isLeft }
+        }
+        if (ludoEditingTarget != null && effectiveUid == activeMeta.hostUid && activeMeta.status == LudoRoomStatus.WAITING) {
+            val currentSeatEnum = LudoSeat.fromIndex(ludoEditingTarget.seat)
+            val colorOptions = seatSlots.map { slotIdx ->
+                val seatEnum = LudoSeat.fromIndex(slotIdx)
+                val occupant = activeOrderedLudo.firstOrNull { it.seat == slotIdx }
+                com.example.games.ColorSwatchOption(
+                    colorIndex = slotIdx,
+                    label = seatEnum.label,
+                    color = seatEnum.color,
+                    occupantUid = occupant?.uid,
+                    occupantName = occupant?.displayName?.ifBlank { occupant.handle },
+                    isCurrent = ludoEditingTarget.seat == slotIdx
+                )
+            }
+            com.example.games.PlayerColorSeatSheet(
+                targetUid = ludoEditingTarget.uid,
+                targetName = ludoEditingTarget.displayName.ifBlank { ludoEditingTarget.handle },
+                targetAvatarUrl = ludoEditingTarget.photoUrl,
+                currentColorLabel = currentSeatEnum.label,
+                currentColor = currentSeatEnum.color,
+                currentSeatLabel = "Corner #${seatSlots.indexOf(ludoEditingTarget.seat).coerceAtLeast(0) + 1}",
+                colorOptions = colorOptions,
+                showSeparateSeatRow = false,
+                helperNote = "In Ludo, each color is paired with its board corner & home lane.",
+                onSelectColor = { newSeat -> onLudoAssignColor(ludoEditingTarget.uid, newSeat) },
+                onDismiss = { editingLudoPlayerUid = null }
+            )
+        }
+        LaunchedEffect(ludoEditingTarget?.uid, effectiveUid, activeMeta.hostUid, activeMeta.status) {
+            if (editingLudoPlayerUid != null &&
+                (ludoEditingTarget == null || effectiveUid != activeMeta.hostUid || activeMeta.status != LudoRoomStatus.WAITING)
+            ) {
+                editingLudoPlayerUid = null
+            }
+        }
     } else if (isInSnakesWaitingRoom && activeSnakesRoom != null) {
         val meta = activeSnakesRoom.meta
-        val snakesSeats = activeSnakesRoom.orderedPlayers.map { p ->
+        val activeOrderedSnakes = activeSnakesRoom.activePlayers
+        val snakesSeats = activeOrderedSnakes.mapIndexed { idx, p ->
             com.example.games.WaitingRoomSeat(
                 uid = p.uid,
                 displayName = p.bestName,
                 avatarUrl = p.photoUrl,
-                teamColor = p.seatEnum.accentColor,
+                teamColor = p.colorEnum.accentColor,
                 isHost = p.uid == meta.hostUid,
-                badgeText = p.seatEnum.label
+                badgeText = p.colorEnum.label,
+                seatPositionLabel = "#${p.seat + 1}",
+                colorLabel = p.colorEnum.label,
+                seatIndex = p.seat
             )
         }
         val hostPlayer = activeSnakesRoom.players[meta.hostUid]
@@ -306,8 +387,66 @@ fun LudoLobbyScreen(
             onStartMatch = onSnakesStartMatch,
             onLeaveRoom = onSnakesLeaveRoom,
             onCopyCodeFeedback = onCopyCodeFeedback,
+            enableInteractiveRoster = true,
+            swapHintHost = "Tap player for color/turn · ⇄ swaps",
+            swapHintGuest = "Host assigns colors & turn order",
+            lastSeatChange = meta.lastSeatChange,
+            firstTurnMode = meta.firstTurnModeEnum,
+            onToggleFirstTurnMode = onSnakesToggleFirstTurnMode,
+            onTapPlayerSeat = { editingSnakesPlayerUid = it.uid },
+            onSwapPlayers = onSnakesSwapPlayers,
+            onRemovePlayer = onSnakesRemovePlayer,
             modifier = modifier
         )
+
+        val snakesEditingTarget = editingSnakesPlayerUid?.let { uid ->
+            activeSnakesRoom.players[uid]?.takeIf { !it.isLeft }
+        }
+        if (snakesEditingTarget != null && effectiveUid == meta.hostUid && meta.status == com.example.snakes.SnakesRoomStatus.WAITING) {
+            val colorOptions = com.example.snakes.SnakesSeat.entries.map { sColor ->
+                val occupant = activeOrderedSnakes.firstOrNull { it.colorIndex == sColor.index }
+                com.example.games.ColorSwatchOption(
+                    colorIndex = sColor.index,
+                    label = sColor.label,
+                    color = sColor.accentColor,
+                    occupantUid = occupant?.uid,
+                    occupantName = occupant?.bestName,
+                    isCurrent = snakesEditingTarget.colorIndex == sColor.index
+                )
+            }
+            val seatOptions = (0 until meta.maxPlayers.coerceIn(2, 6)).map { sIdx ->
+                val occupant = activeOrderedSnakes.firstOrNull { it.seat == sIdx }
+                com.example.games.SeatPositionOption(
+                    seatIndex = sIdx,
+                    label = "#${sIdx + 1}",
+                    occupantUid = occupant?.uid,
+                    occupantName = occupant?.bestName,
+                    isCurrent = snakesEditingTarget.seat == sIdx
+                )
+            }
+            com.example.games.PlayerColorSeatSheet(
+                targetUid = snakesEditingTarget.uid,
+                targetName = snakesEditingTarget.bestName,
+                targetAvatarUrl = snakesEditingTarget.photoUrl,
+                currentColorLabel = snakesEditingTarget.colorEnum.label,
+                currentColor = snakesEditingTarget.colorEnum.accentColor,
+                currentSeatLabel = "Turn #${snakesEditingTarget.seat + 1}",
+                colorOptions = colorOptions,
+                seatOptions = seatOptions,
+                showSeparateSeatRow = true,
+                helperNote = "Pawn color and turn order position can be adjusted independently.",
+                onSelectColor = { newColorIdx -> onSnakesAssignColor(snakesEditingTarget.uid, newColorIdx) },
+                onSelectSeat = { newSeatIdx -> onSnakesMoveSeat(snakesEditingTarget.uid, newSeatIdx) },
+                onDismiss = { editingSnakesPlayerUid = null }
+            )
+        }
+        LaunchedEffect(snakesEditingTarget?.uid, effectiveUid, meta.hostUid, meta.status) {
+            if (editingSnakesPlayerUid != null &&
+                (snakesEditingTarget == null || effectiveUid != meta.hostUid || meta.status != com.example.snakes.SnakesRoomStatus.WAITING)
+            ) {
+                editingSnakesPlayerUid = null
+            }
+        }
     } else {
 
     Column(

@@ -208,6 +208,12 @@ class MainActivity : ComponentActivity() {
         val chessRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_CHESS_ROOM)?.trim()?.uppercase().orEmpty()
         val dotsRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_DOTS_ROOM)?.trim()?.uppercase().orEmpty()
         val strikeRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_STRIKE_ROOM)?.trim()?.uppercase().orEmpty()
+        val callIdExtra = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_CALL_ID)?.trim().orEmpty()
+        if (callIdExtra.isNotBlank()) {
+            intent.removeExtra(AppNotificationManager.EXTRA_OPEN_CALL_ID)
+            intent.removeExtra(AppNotificationManager.EXTRA_OPEN_CALL_CHAT_ID)
+            AppNotificationManager.cancelIncomingCallNotification(callIdExtra)
+        }
         when {
             strikeRoom.isNotBlank() -> {
                 _pendingDeepLink.value = DeepLinkTarget.OpenStrikePitchRoom(strikeRoom)
@@ -805,6 +811,60 @@ fun MorganAppRoot(
                         }
                     )
                 }
+
+                // Activity-level 1-on-1 DM Call Signaling (never mutates activeChatId on incoming ring)
+                val callAuth = remember(context) {
+                    com.example.data.FirebaseProvider.getAuth(context.applicationContext).getOrNull()
+                }
+                val callAuthFlow = remember(callAuth) {
+                    callAuth?.authStateFlow() ?: kotlinx.coroutines.flow.flowOf(null)
+                }
+                val callAuthUser by callAuthFlow.collectAsStateWithLifecycle(initialValue = callAuth?.currentUser)
+                val callUid = callAuthUser?.uid
+                val callDisplayName = callAuthUser?.displayName?.takeIf { it.isNotBlank() } ?: "Morgan Friend"
+                androidx.compose.runtime.LaunchedEffect(callUid) {
+                    com.example.call.CallSignalingRepository.startObserving(context.applicationContext, callUid)
+                }
+                val incomingCall by com.example.call.CallSignalingRepository.incomingCall.collectAsStateWithLifecycle()
+                val activeCall by com.example.call.CallSignalingRepository.activeCall.collectAsStateWithLifecycle()
+                val isCallMinimized by com.example.call.CallSignalingRepository.isMinimized.collectAsStateWithLifecycle()
+
+                activeCall?.let { session ->
+                    com.example.call.DmVideoCallScreen(
+                        session = session,
+                        myUid = callUid.orEmpty(),
+                        isMinimized = isCallMinimized,
+                        onSetMinimized = { com.example.call.CallSignalingRepository.setMinimized(it) },
+                        onEndCall = { com.example.call.CallSignalingRepository.endActiveCall(context.applicationContext) }
+                    )
+                }
+
+                com.example.call.DmIncomingCallOverlay(
+                    session = incomingCall,
+                    onDecline = { session -> com.example.call.CallSignalingRepository.declineIncomingCall(session) },
+                    onAcceptAudio = { session ->
+                        callUid?.let { uid ->
+                            com.example.call.CallSignalingRepository.acceptIncomingCall(
+                                context = context.applicationContext,
+                                session = session,
+                                myUid = uid,
+                                myName = callDisplayName,
+                                withVideo = false
+                            )
+                        }
+                    },
+                    onAcceptVideo = { session ->
+                        callUid?.let { uid ->
+                            com.example.call.CallSignalingRepository.acceptIncomingCall(
+                                context = context.applicationContext,
+                                session = session,
+                                myUid = uid,
+                                myName = callDisplayName,
+                                withVideo = true
+                            )
+                        }
+                    }
+                )
             }
         }
         }

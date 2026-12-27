@@ -14,12 +14,12 @@ enum class SnakesMode(val wire: String, val label: String, val subtitle: String)
     CLASSIC(
         wire = "CLASSIC",
         label = "Classic",
-        subtitle = "Unlock on 1 • Extra roll on 1 • Exact 100 finish"
+        subtitle = "Extra roll on 1 • Exact 100 finish"
     ),
     RIVAL_CHAOS(
         wire = "RIVAL_CHAOS",
         label = "Rival Chaos",
-        subtitle = "Unlock & extra roll on 1 • Bounce 100 • Bump (-2)"
+        subtitle = "Extra roll on 1 • Bounce 100 • Bump (-2)"
     );
 
     companion object {
@@ -267,14 +267,16 @@ data class SnakesPlayer(
     val isOnline: Boolean = true,
     val lastSeen: Long = 0L,
     val status: String = "ACTIVE",
-    val removedByHost: Boolean = false
+    val removedByHost: Boolean = false,
+    val colorIndex: Int = seat
 ) {
-    val seatEnum: SnakesSeat get() = SnakesSeat.fromIndex(seat)
+    val seatEnum: SnakesSeat get() = SnakesSeat.fromIndex(colorIndex)
+    val colorEnum: SnakesSeat get() = SnakesSeat.fromIndex(colorIndex)
     val isLeft: Boolean
         get() = removedByHost || status.equals("LEFT", ignoreCase = true)
     val bestName: String
         get() = displayName.trim().ifBlank {
-            username.trim().removePrefix("@").ifBlank { seatEnum.label }
+            username.trim().removePrefix("@").ifBlank { colorEnum.label }
         }
     val handle: String
         get() {
@@ -313,6 +315,7 @@ data class SnakesGameState(
     val statusText: String = "",
     val turnStartedAt: Long = 0L,
     val turnNumber: Int = 0,
+    val moveSeq: Int = 0,
     val lastRoll: SnakesLastRoll? = null
 )
 
@@ -329,8 +332,14 @@ data class SnakesRoomMeta(
     val closedAt: Long = 0L,
     val closedReason: String = "",
     val isSoloBot: Boolean = false,
-    val isLocalPassAndPlay: Boolean = false
-)
+    val isLocalPassAndPlay: Boolean = false,
+    val hasCustomSeatOrder: Boolean = false,
+    val firstTurnMode: String = "RANDOM",
+    val lastSeatChange: com.example.games.RoomSeatChangeEvent? = null
+) {
+    val firstTurnModeEnum: com.example.games.FirstTurnMode
+        get() = com.example.games.FirstTurnMode.fromWire(firstTurnMode)
+}
 
 @Immutable
 data class SnakesChatMessage(

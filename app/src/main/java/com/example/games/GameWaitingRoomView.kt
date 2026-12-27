@@ -7,12 +7,15 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -48,13 +51,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -113,7 +120,10 @@ data class WaitingRoomSeat(
     val avatarUrl: String,
     val teamColor: Color,
     val isHost: Boolean = false,
-    val badgeText: String = ""
+    val badgeText: String = "",
+    val seatPositionLabel: String = "",
+    val colorLabel: String = "",
+    val seatIndex: Int = 0
 )
 
 @Immutable
@@ -166,6 +176,18 @@ fun GameWaitingRoomView(
     onCopyCodeFeedback: () -> Unit = {},
     rivalryBadgeText: String? = null,
     extraHeaderContent: (@Composable () -> Unit)? = null,
+    enableInteractiveRoster: Boolean = false,
+    swapHintHost: String = "Tap a player to assign color, or tap ⇄ to swap",
+    swapHintGuest: String = "Host assigns player colors & positions",
+    lastSeatChange: RoomSeatChangeEvent? = null,
+    firstTurnMode: FirstTurnMode? = null,
+    onToggleFirstTurnMode: (() -> Unit)? = null,
+    onTapPlayerSeat: ((WaitingRoomSeat) -> Unit)? = null,
+    onSwapPlayers: ((uidA: String, uidB: String) -> Unit)? = null,
+    onRemovePlayer: ((uid: String) -> Unit)? = null,
+    isSideBySideChessMode: Boolean = false,
+    onSwapChessSides: (() -> Unit)? = null,
+    rosterPreviewContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -181,7 +203,43 @@ fun GameWaitingRoomView(
 
     var draftText by remember(roomCode) { mutableStateOf("") }
     var showStickerTray by remember(roomCode) { mutableStateOf(false) }
+    var swapSourceUid by remember(roomCode) { mutableStateOf<String?>(null) }
+    var initialSeatChangeSeq by remember(roomCode) { mutableStateOf(lastSeatChange?.seq) }
+    var activeSeatToastText by remember(roomCode) { mutableStateOf<String?>(null) }
     val chatListState = rememberLazyListState()
+
+    // Skip stale initial event on lobby entry; surface every live swap/assign banner for 2.4s
+    LaunchedEffect(lastSeatChange?.seq, lastSeatChange?.summary) {
+        val evt = lastSeatChange ?: return@LaunchedEffect
+        val baseline = initialSeatChangeSeq
+        if (baseline == null) {
+            initialSeatChangeSeq = evt.seq
+            return@LaunchedEffect
+        }
+        if (evt.seq <= baseline) return@LaunchedEffect
+        initialSeatChangeSeq = evt.seq
+        val message = if (currentUserId in evt.affectedUids && evt.summary.isNotBlank()) {
+            "Updated: ${evt.summary}"
+        } else {
+            evt.summary
+        }
+        if (message.isNotBlank()) {
+            activeSeatToastText = message
+            kotlinx.coroutines.delay(2_400L)
+            if (activeSeatToastText == message) {
+                activeSeatToastText = null
+            }
+        }
+    }
+
+    // Clear quick-swap mode automatically if selected player leaves or fewer than 2 remain
+    LaunchedEffect(seats, isHost) {
+        if (!isHost || seats.size < 2) {
+            swapSourceUid = null
+        } else if (swapSourceUid != null && seats.none { it.uid == swapSourceUid }) {
+            swapSourceUid = null
+        }
+    }
 
     val timeFormatter = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
 
@@ -453,133 +511,230 @@ fun GameWaitingRoomView(
             }
         }
 
-        // 2. Compact Seated Players Strip (~84dp)
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.65f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(86.dp)
+        // Live inline toast banner for seat/color changes (all devices)
+        AnimatedVisibility(
+            visible = !activeSeatToastText.isNullOrBlank(),
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(240))
         ) {
-            Row(
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.accentGold.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, colors.accentGold.copy(alpha = 0.55f)),
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxWidth()
+                    .testTag("waiting_room_seat_change_banner")
             ) {
-                val speakingAgoraUids by VoiceCallManager.speakingAgoraUidsFlow.collectAsStateWithLifecycle()
-                val slotsCount = maxPlayers.coerceIn(2, 4)
-                for (slotIndex in 0 until slotsCount) {
-                    val seat = seats.getOrNull(slotIndex)
-                    if (seat != null) {
-                        val isSpeaking = isInVoice && speakingAgoraUids.contains(
-                            VoiceCallManager.toAgoraUid(seat.uid)
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SwapHoriz,
+                        contentDescription = null,
+                        tint = colors.accentGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = activeSeatToastText.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 2. Seated Players Section — Chess side-by-side, Interactive Host Roster, or Compact Strip
+        val speakingAgoraUids by VoiceCallManager.speakingAgoraUidsFlow.collectAsStateWithLifecycle()
+        if (isSideBySideChessMode) {
+            ChessWaitingSideRoster(
+                seats = seats,
+                currentUserId = currentUserId,
+                isHost = isHost,
+                isInVoice = isInVoice,
+                speakingAgoraUids = speakingAgoraUids,
+                pulseAlpha = pulseAlpha,
+                onSwapSides = onSwapChessSides
+            )
+        } else if (enableInteractiveRoster) {
+            InteractiveWaitingRosterCard(
+                seats = seats,
+                maxPlayers = maxPlayers,
+                currentUserId = currentUserId,
+                isHost = isHost,
+                isInVoice = isInVoice,
+                speakingAgoraUids = speakingAgoraUids,
+                pulseAlpha = pulseAlpha,
+                swapSourceUid = swapSourceUid,
+                swapHintHost = swapHintHost,
+                swapHintGuest = swapHintGuest,
+                onTapSeat = { seat ->
+                    val source = swapSourceUid
+                    if (isHost && source != null && onSwapPlayers != null) {
+                        if (source != seat.uid) {
+                            FeedbackManager.playUiTap()
+                            onSwapPlayers(source, seat.uid)
+                        }
+                        swapSourceUid = null
+                    } else if (isHost && onTapPlayerSeat != null) {
+                        FeedbackManager.playUiTap()
+                        onTapPlayerSeat(seat)
+                    }
+                },
+                onTapSwapIcon = { seat ->
+                    if (!isHost || onSwapPlayers == null) return@InteractiveWaitingRosterCard
+                    val source = swapSourceUid
+                    when {
+                        source == null -> {
+                            FeedbackManager.playUiTap()
+                            swapSourceUid = seat.uid
+                        }
+                        source == seat.uid -> {
+                            FeedbackManager.playUiTap()
+                            swapSourceUid = null
+                        }
+                        else -> {
+                            FeedbackManager.playUiTap()
+                            onSwapPlayers(source, seat.uid)
+                            swapSourceUid = null
+                        }
+                    }
+                },
+                onCancelSwap = { swapSourceUid = null },
+                onRemovePlayer = onRemovePlayer,
+                rosterPreviewContent = rosterPreviewContent
+            )
+        } else {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(86.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val slotsCount = maxPlayers.coerceIn(2, 6)
+                    for (slotIndex in 0 until slotsCount) {
+                        val seat = seats.getOrNull(slotIndex)
+                        if (seat != null) {
+                            val isSpeaking = isInVoice && speakingAgoraUids.contains(
+                                VoiceCallManager.toAgoraUid(seat.uid)
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .border(
+                                                width = if (isSpeaking) 2.5.dp else 1.8.dp,
+                                                color = if (isSpeaking) {
+                                                    colors.secondary.copy(alpha = pulseAlpha)
+                                                } else {
+                                                    seat.teamColor.copy(alpha = 0.85f)
+                                                },
+                                                shape = RoundedCornerShape(18.dp)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        MorganSquircleAvatar(
+                                            name = seat.displayName,
+                                            photoUrl = seat.avatarUrl,
+                                            size = 42.dp
+                                        )
+                                    }
+                                    if (seat.isHost) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = colors.accentGold,
+                                            modifier = Modifier.align(Alignment.TopEnd)
+                                        ) {
+                                            Text(
+                                                text = "👑",
+                                                fontSize = 9.sp,
+                                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    } else if (seat.badgeText.isNotBlank()) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = seat.teamColor,
+                                            modifier = Modifier.align(Alignment.BottomEnd)
+                                        ) {
+                                            Text(
+                                                text = seat.badgeText,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 8.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold
+                                                ),
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = seat.displayName,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Box(
-                                    modifier = Modifier
-                                        .size(50.dp)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .border(
-                                            width = if (isSpeaking) 2.5.dp else 1.8.dp,
-                                            color = if (isSpeaking) {
-                                                colors.secondary.copy(alpha = pulseAlpha)
-                                            } else {
-                                                seat.teamColor.copy(alpha = 0.85f)
-                                            },
-                                            shape = RoundedCornerShape(18.dp)
-                                        ),
+                                    modifier = Modifier.size(44.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    MorganSquircleAvatar(
-                                        name = seat.displayName,
-                                        photoUrl = seat.avatarUrl,
-                                        size = 42.dp
-                                    )
-                                }
-                                if (seat.isHost) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = colors.accentGold,
-                                        modifier = Modifier.align(Alignment.TopEnd)
-                                    ) {
-                                        Text(
-                                            text = "👑",
-                                            fontSize = 9.sp,
-                                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                    val dashColor = colors.textSecondary.copy(alpha = 0.45f)
+                                    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        drawCircle(
+                                            color = dashColor,
+                                            radius = size.minDimension / 2f - 2.dp.toPx(),
+                                            style = Stroke(
+                                                width = 1.6.dp.toPx(),
+                                                pathEffect = dashEffect
+                                            )
                                         )
                                     }
-                                } else if (seat.badgeText.isNotBlank()) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = seat.teamColor,
-                                        modifier = Modifier.align(Alignment.BottomEnd)
-                                    ) {
-                                        Text(
-                                            text = seat.badgeText,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 8.5.sp,
-                                                fontWeight = FontWeight.ExtraBold
-                                            ),
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            Text(
-                                text = seat.displayName,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
-                                ),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier.size(44.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val dashColor = colors.textSecondary.copy(alpha = 0.45f)
-                                val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    drawCircle(
-                                        color = dashColor,
-                                        radius = size.minDimension / 2f - 2.dp.toPx(),
-                                        style = Stroke(
-                                            width = 1.6.dp.toPx(),
-                                            pathEffect = dashEffect
-                                        )
+                                    Text(
+                                        text = "+",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.textSecondary.copy(alpha = 0.7f)
                                     )
                                 }
                                 Text(
-                                    text = "+",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.textSecondary.copy(alpha = 0.7f)
+                                    text = "Open",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    color = colors.textSecondary.copy(alpha = 0.75f),
+                                    maxLines = 1
                                 )
                             }
-                            Text(
-                                text = "Open",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                color = colors.textSecondary.copy(alpha = 0.75f),
-                                maxLines = 1
-                            )
                         }
                     }
                 }
@@ -849,8 +1004,44 @@ fun GameWaitingRoomView(
                     }
                 }
             } else if (isHost) {
+                if (firstTurnMode != null && onToggleFirstTurnMode != null) {
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            onToggleFirstTurnMode()
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, colors.accentGold.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .height(50.dp)
+                            .testTag("waiting_room_first_turn_toggle")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "First Turn",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                color = colors.textSecondary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = firstTurnMode.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 11.sp
+                                ),
+                                color = colors.accentGold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
                 MorganPillButton(
-                    text = if (canStart) "Start Match" else "Waiting for 1 more player...",
+                    text = if (canStart) "Start Match" else "Need 2+",
                     enabled = canStart,
                     onClick = {
                         FeedbackManager.playUiTap()
@@ -1001,6 +1192,501 @@ private fun WaitingRoomChatBubble(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InteractiveWaitingRosterCard(
+    seats: List<WaitingRoomSeat>,
+    maxPlayers: Int,
+    currentUserId: String,
+    isHost: Boolean,
+    isInVoice: Boolean,
+    speakingAgoraUids: Set<Int>,
+    pulseAlpha: Float,
+    swapSourceUid: String?,
+    swapHintHost: String,
+    swapHintGuest: String,
+    onTapSeat: (WaitingRoomSeat) -> Unit,
+    onTapSwapIcon: (WaitingRoomSeat) -> Unit,
+    onCancelSwap: () -> Unit,
+    onRemovePlayer: ((String) -> Unit)?,
+    rosterPreviewContent: (@Composable () -> Unit)?
+) {
+    val colors = MorganTheme.colors
+    val swapSourceSeat = seats.firstOrNull { it.uid == swapSourceUid }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.65f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Players (${seats.size}/${maxPlayers.coerceIn(2, 6)})",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = DisplayFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = if (isHost) swapHintHost else swapHintGuest,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = if (isHost) colors.accentGold else colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Quick 2-tap Swap Banner
+            AnimatedVisibility(visible = swapSourceSeat != null) {
+                if (swapSourceSeat != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.primaryContainer.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("waiting_room_swap_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Select another player to swap with ${swapSourceSeat.displayName}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                onClick = onCancelSwap,
+                                shape = CircleShape,
+                                color = colors.surfaceElevated,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("waiting_room_swap_cancel")
+                            ) {
+                                Text(
+                                    text = "Cancel",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            seats.forEachIndexed { idx, seat ->
+                val isSwapSource = swapSourceUid == seat.uid
+                val isSpeaking = isInVoice && speakingAgoraUids.contains(VoiceCallManager.toAgoraUid(seat.uid))
+                val animatedTeamColor by animateColorAsState(
+                    targetValue = seat.teamColor,
+                    animationSpec = tween(220),
+                    label = "seat_color_${seat.uid}"
+                )
+                val borderColor = when {
+                    isSwapSource -> colors.primary.copy(alpha = pulseAlpha)
+                    isSpeaking -> colors.secondary.copy(alpha = pulseAlpha)
+                    else -> colors.hairline.copy(alpha = 0.45f)
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSwapSource) colors.primaryContainer.copy(alpha = 0.45f) else colors.surfaceElevated,
+                    border = BorderStroke(if (isSwapSource) 1.8.dp else 1.dp, borderColor),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = isHost) { onTapSeat(seat) }
+                        .testTag("waiting_roster_row_${seat.uid}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Seat Position #N Pill
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.surface,
+                            border = BorderStroke(1.dp, animatedTeamColor.copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = seat.seatPositionLabel.ifBlank { "#${idx + 1}" },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 10.5.sp
+                                ),
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
+
+                        // Avatar with 2.5.dp tinted ring
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(2.5.dp, animatedTeamColor, RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            MorganSquircleAvatar(
+                                name = seat.displayName,
+                                photoUrl = seat.avatarUrl,
+                                size = 32.dp
+                            )
+                        }
+
+                        // Name + Badges
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = seat.displayName,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (seat.isHost) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.accentGold.copy(alpha = 0.22f)
+                                    ) {
+                                        Text(
+                                            text = "Host",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            ),
+                                            color = colors.accentGold,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                if (seat.uid == currentUserId) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.primary.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = "You",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = colors.primary,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Color Pill (host gets dropdown chevron; guest read-only)
+                        Surface(
+                            shape = CircleShape,
+                            color = animatedTeamColor.copy(alpha = 0.2f),
+                            border = BorderStroke(1.2.dp, animatedTeamColor.copy(alpha = 0.85f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(animatedTeamColor)
+                                )
+                                Text(
+                                    text = seat.colorLabel.ifBlank { seat.badgeText },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 1
+                                )
+                                if (isHost) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowDropDown,
+                                        contentDescription = "Change color",
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Host-only Quick ⇄ Swap button (48dp touch target)
+                        if (isHost && seats.size >= 2) {
+                            IconButton(
+                                onClick = { onTapSwapIcon(seat) },
+                                modifier = Modifier.testTag("waiting_roster_swap_${seat.uid}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SwapHoriz,
+                                    contentDescription = "Swap ${seat.displayName}",
+                                    tint = if (isSwapSource) colors.primary else colors.textSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        // Host-only optional kick control (only for non-host players)
+                        if (isHost && !seat.isHost && onRemovePlayer != null) {
+                            IconButton(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onRemovePlayer(seat.uid)
+                                },
+                                modifier = Modifier.testTag("waiting_roster_remove_${seat.uid}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Remove ${seat.displayName}",
+                                    tint = colors.danger.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (seats.size < maxPlayers) {
+                Text(
+                    text = "Waiting for ${maxPlayers - seats.size} more player${if (maxPlayers - seats.size == 1) "" else "s"} to join…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+
+            rosterPreviewContent?.invoke()
+        }
+    }
+}
+
+@Composable
+private fun ChessWaitingSideRoster(
+    seats: List<WaitingRoomSeat>,
+    currentUserId: String,
+    isHost: Boolean,
+    isInVoice: Boolean,
+    speakingAgoraUids: Set<Int>,
+    pulseAlpha: Float,
+    onSwapSides: (() -> Unit)?
+) {
+    val colors = MorganTheme.colors
+    val whiteSeat = seats.firstOrNull { it.badgeText == "W" || it.colorLabel.equals("White", true) }
+    val blackSeat = seats.firstOrNull { it.badgeText == "B" || it.colorLabel.equals("Black", true) }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.65f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Sides",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = DisplayFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = if (isHost) "Tap ⇄ to swap White & Black" else "Host assigns sides",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = if (isHost) colors.accentGold else colors.textSecondary
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ChessSideSlotCard(
+                    sideLabel = "WHITE",
+                    sideColor = Color(0xFFE8D8C3),
+                    seat = whiteSeat,
+                    currentUserId = currentUserId,
+                    isInVoice = isInVoice,
+                    speakingAgoraUids = speakingAgoraUids,
+                    pulseAlpha = pulseAlpha,
+                    modifier = Modifier.weight(1f)
+                )
+                if (isHost && onSwapSides != null) {
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            onSwapSides()
+                        },
+                        shape = CircleShape,
+                        color = colors.primaryContainer,
+                        border = BorderStroke(1.2.dp, colors.primary.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("chess_swap_sides_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.SwapHoriz,
+                                contentDescription = "Swap White and Black sides",
+                                tint = colors.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "VS",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = colors.textSecondary
+                    )
+                }
+                ChessSideSlotCard(
+                    sideLabel = "BLACK",
+                    sideColor = Color(0xFF4AA97C),
+                    seat = blackSeat,
+                    currentUserId = currentUserId,
+                    isInVoice = isInVoice,
+                    speakingAgoraUids = speakingAgoraUids,
+                    pulseAlpha = pulseAlpha,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChessSideSlotCard(
+    sideLabel: String,
+    sideColor: Color,
+    seat: WaitingRoomSeat?,
+    currentUserId: String,
+    isInVoice: Boolean,
+    speakingAgoraUids: Set<Int>,
+    pulseAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    val isSpeaking = seat != null && isInVoice && speakingAgoraUids.contains(VoiceCallManager.toAgoraUid(seat.uid))
+    val ringColor by animateColorAsState(
+        targetValue = if (seat != null) sideColor else colors.hairline.copy(alpha = 0.5f),
+        animationSpec = tween(220),
+        label = "chess_slot_ring_$sideLabel"
+    )
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceElevated,
+        border = BorderStroke(if (isSpeaking) 2.2.dp else 1.2.dp, if (isSpeaking) colors.secondary.copy(alpha = pulseAlpha) else ringColor),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = sideColor.copy(alpha = 0.22f)
+            ) {
+                Text(
+                    text = sideLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.8.sp
+                    ),
+                    color = colors.textPrimary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+            if (seat != null) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(2.2.dp, sideColor, RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MorganSquircleAvatar(
+                        name = seat.displayName,
+                        photoUrl = seat.avatarUrl,
+                        size = 38.dp
+                    )
+                }
+                Text(
+                    text = if (seat.uid == currentUserId) "${seat.displayName} (You)" else seat.displayName,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.surface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "+",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textSecondary
+                    )
+                }
+                Text(
+                    text = "Open slot",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1
+                )
             }
         }
     }

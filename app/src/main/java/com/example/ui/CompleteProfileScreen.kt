@@ -2,11 +2,15 @@ package com.example.ui
 
 import com.example.ui.theme.morganEngraving
 import android.Manifest
+import android.app.Activity
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.data.LocationResult
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -128,27 +132,64 @@ fun CompleteProfileScreen(
     var isSaving by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    var locationSettingsLauncherRef by remember { mutableStateOf<((IntentSenderRequest) -> Unit)?>(null) }
+
     fun fetchExactLocation() {
         if (isDetectingLocation) return
         isDetectingLocation = true
-        locationStatusMessage = "Detecting exact location & city/village..."
+        locationStatusMessage = "Finding location..."
         scope.launch {
-            val res = LocationHelper.detectExactLocationAndCity(context)
+            val res = LocationHelper.fetchBestFix(context)
             isDetectingLocation = false
-            res.onSuccess { detected ->
-                detectedLatitude = detected.latitude
-                detectedLongitude = detected.longitude
-                detectedLocationUpdatedAt = detected.updatedAtMs
-                if (detected.cityOrVillage.isNotBlank()) {
-                    city = detected.cityOrVillage.take(80)
-                    locationStatusMessage = "Detected: ${detected.cityOrVillage} (${String.format(Locale.US, "%.4f, %.4f", detected.latitude, detected.longitude)})"
-                } else {
-                    locationStatusMessage = "GPS saved (${String.format(Locale.US, "%.4f, %.4f", detected.latitude, detected.longitude)}) — enter your city or village below"
+            when (res) {
+                is LocationResult.Success -> {
+                    val detected = res.location
+                    if (LocationHelper.isValidCoordinate(detected.latitude, detected.longitude)) {
+                        detectedLatitude = detected.latitude
+                        detectedLongitude = detected.longitude
+                        detectedLocationUpdatedAt = detected.updatedAtMs
+                        if (detected.cityOrVillage.isNotBlank()) {
+                            city = detected.cityOrVillage.take(80)
+                        }
+                        locationStatusMessage = LocationHelper.formatSavedStatus(detected)
+                    } else {
+                        locationStatusMessage = "Invalid GPS fix received. Try again near a window."
+                    }
                 }
-            }.onFailure { err ->
-                locationStatusMessage = err.localizedMessage ?: "Couldn't detect location. You can enter your city manually."
+                LocationResult.PermissionMissing -> {
+                    locationStatusMessage = "Location permission needed — tap Detect to allow."
+                }
+                is LocationResult.SettingsResolutionRequired -> {
+                    locationStatusMessage = "Turn on Google Location Accuracy to detect your location."
+                    val launcher = locationSettingsLauncherRef
+                    if (launcher != null) {
+                        runCatching {
+                            val req = IntentSenderRequest.Builder(res.exception.resolution).build()
+                            launcher(req)
+                        }
+                    }
+                }
+                is LocationResult.LocationServicesOff -> {
+                    locationStatusMessage = res.message
+                }
+                is LocationResult.Unavailable -> {
+                    locationStatusMessage = res.reason
+                }
             }
         }
+    }
+
+    val locationSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            fetchExactLocation()
+        } else {
+            locationStatusMessage = "Google Location Accuracy is off. You can enter your city manually."
+        }
+    }
+    LaunchedEffect(locationSettingsLauncher) {
+        locationSettingsLauncherRef = { req -> locationSettingsLauncher.launch(req) }
     }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -164,20 +205,10 @@ fun CompleteProfileScreen(
         }
     }
 
-    // Request exact location during account creation to auto-populate city/village & coordinates
+    // Explicit opt-in: wait for the user to tap Detect before requesting GPS coordinates
     LaunchedEffect(Unit) {
         if (!locationAutoPrompted) {
             locationAutoPrompted = true
-            if (LocationHelper.hasAnyLocationPermission(context)) {
-                fetchExactLocation()
-            } else {
-                locationPermissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION
-                    )
-                )
-            }
         }
     }
 
@@ -560,6 +591,7 @@ fun CompleteProfileScreen(
                             color = colors.primaryContainer,
                             border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
                                 .clickable(enabled = !isDetectingLocation) {
                                     FeedbackManager.playUiTap()
