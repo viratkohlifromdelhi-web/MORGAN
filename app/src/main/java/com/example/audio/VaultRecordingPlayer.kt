@@ -11,6 +11,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -43,11 +44,13 @@ data class VaultRecordingPlaybackState(
 )
 
 /**
- * Shared singleton ExoPlayer for HQ Game Recordings across the Music Vault column,
- * Match Detail screen, and in-chat recording bubbles.
- * - Uses [SimpleCache] (256 MB LRU) + HTTP Range streaming via [DefaultHttpDataSource].
+ * Shared singleton ExoPlayer for Music Vault Game Recordings across the Music Vault column,
+ * Save preview sheet, Match Detail screen, and in-chat recording bubbles.
+ * - Plays local `file://` / on-device recordings directly via [DefaultDataSource] (no HTTP cache
+ *   duplication and no `DefaultHttpDataSource` failure on `file://` URIs).
+ * - Streams legacy remote `http(s)://` recordings via [SimpleCache] (256 MB LRU) + HTTP Range.
  * - Auto-pauses any previously playing recording when a new one starts.
- * - Automatically retries once with a fresh presigned URL on HTTP 401/403.
+ * - Automatically retries once with a fresh presigned URL on remote HTTP 401/403.
  */
 @OptIn(UnstableApi::class)
 object VaultRecordingPlayer {
@@ -67,7 +70,16 @@ object VaultRecordingPlayer {
     private var simpleCache: SimpleCache? = null
 
     @Volatile
+    private var localMediaSourceFactory: ProgressiveMediaSource.Factory? = null
+
+    @Volatile
+    private var remoteMediaSourceFactory: ProgressiveMediaSource.Factory? = null
+
+    @Volatile
     private var currentItem: VaultRecordingItem? = null
+
+    @Volatile
+    private var currentPreviewPath: String = ""
 
     @Volatile
     private var retriedRefreshForId: String = ""
@@ -93,9 +105,10 @@ object VaultRecordingPlayer {
             .setUpstreamDataSourceFactory(httpFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-        val player = ExoPlayer.Builder(appCtx)
-            .setMediaSourceFactory(ProgressiveMediaSource.Factory(cacheDataSourceFactory))
-            .build()
+        localMediaSourceFactory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(appCtx))
+        remoteMediaSourceFactory = ProgressiveMediaSource.Factory(cacheDataSourceFactory)
+
+        val player = ExoPlayer.Builder(appCtx).build()
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 _state.update {
@@ -120,9 +133,10 @@ object VaultRecordingPlayer {
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(TAG, "VaultRecordingPlayer error: ${error.errorCodeName} ${error.message}")
                 val item = currentItem
-                if (item != null && retriedRefreshForId != item.id &&
+                val isRemote = item != null &&
+                    !item.isLocal &&
                     item.audioUrl.startsWith("https://", ignoreCase = true)
-                ) {
+                if (isRemote && item != null && retriedRefreshForId != item.id) {
                     retriedRefreshForId = item.id
                     scope.launch {
                         val refreshed = storageService.refreshVaultDownloadUrl(
@@ -133,7 +147,7 @@ object VaultRecordingPlayer {
                         refreshed.onSuccess { freshUrl ->
                             val updated = item.copy(audioUrl = freshUrl)
                             currentItem = updated
-                            playInternal(appCtx, updated, freshUrl)
+                            playInternal(appCtx, updated, freshUrl, isLocalUri = false)
                         }.onFailure {
                             _state.update {
                                 it.copy(isPlaying = false, isBuffering = false, error = "Playback failed. Tap to retry.")
@@ -141,8 +155,13 @@ object VaultRecordingPlayer {
                         }
                     }
                 } else {
+                    val msg = if (item == null || item.isLocal) {
+                        "Could not play local recording."
+                    } else {
+                        "Could not stream recording."
+                    }
                     _state.update {
-                        it.copy(isPlaying = false, isBuffering = false, error = "Could not stream recording.")
+                        it.copy(isPlaying = false, isBuffering = false, error = msg)
                     }
                 }
             }
@@ -152,58 +171,137 @@ object VaultRecordingPlayer {
     }
 
     fun togglePlay(context: Context, item: VaultRecordingItem) {
-        val url = item.audioUrl.trim()
-        if (url.isBlank()) {
-            _state.update { it.copy(activeRecordingId = item.id, error = "Upload still finishing…") }
-            return
+        val rawUrl = item.audioUrl.trim()
+        val isLocal = item.isLocal ||
+            rawUrl.startsWith("file:", ignoreCase = true) ||
+            (rawUrl.isBlank() && item.storagePath.startsWith("/"))
+
+        val resolvedUriString: String
+        if (isLocal) {
+            val file = VaultRecordingRepository.resolveLocalFile(item)
+            if (file == null || !file.exists() || file.length() <= 0L) {
+                _state.update {
+                    it.copy(
+                        activeRecordingId = item.id,
+                        isPlaying = false,
+                        isBuffering = false,
+                        error = "Local recording file is missing or empty."
+                    )
+                }
+                return
+            }
+            resolvedUriString = Uri.fromFile(file).toString()
+        } else {
+            if (rawUrl.isBlank()) {
+                val msg = if (item.uploadStatus == "UPLOADING") {
+                    "Recording still processing…"
+                } else {
+                    "Recording file unavailable."
+                }
+                _state.update {
+                    it.copy(activeRecordingId = item.id, isPlaying = false, isBuffering = false, error = msg)
+                }
+                return
+            }
+            resolvedUriString = rawUrl
         }
+
         val current = _state.value
         val player = ensurePlayer(context)
-        if (current.activeRecordingId == item.id && currentItem?.id == item.id) {
+        if (current.activeRecordingId == item.id &&
+            currentItem?.id == item.id &&
+            current.error == null &&
+            player.playbackState != Player.STATE_IDLE
+        ) {
             if (player.isPlaying) {
                 player.pause()
             } else {
+                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
                 player.play()
             }
             return
         }
         currentItem = item
+        currentPreviewPath = ""
         retriedRefreshForId = ""
-        playInternal(context.applicationContext, item, url)
+        playInternal(context.applicationContext, item, resolvedUriString, isLocalUri = isLocal)
     }
 
     fun playLocalPreview(context: Context, localPath: String, id: String = "local_preview") {
         val file = File(localPath)
-        if (!file.exists()) return
+        if (!file.exists() || file.length() <= 0L) {
+            _state.update {
+                it.copy(
+                    activeRecordingId = id,
+                    isPlaying = false,
+                    isBuffering = false,
+                    error = "Recording file is empty or missing."
+                )
+            }
+            return
+        }
         val player = ensurePlayer(context)
-        if (_state.value.activeRecordingId == id && player.isPlaying) {
-            player.pause()
+        val current = _state.value
+        if (current.activeRecordingId == id &&
+            currentPreviewPath == file.absolutePath &&
+            current.error == null &&
+            player.playbackState != Player.STATE_IDLE
+        ) {
+            if (player.isPlaying) {
+                player.pause()
+            } else {
+                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+                player.play()
+            }
             return
         }
         currentItem = null
+        currentPreviewPath = file.absolutePath
+        retriedRefreshForId = ""
+        val sourceFactory = localMediaSourceFactory
+            ?: ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context.applicationContext)).also {
+                localMediaSourceFactory = it
+            }
         _state.value = VaultRecordingPlaybackState(
             activeRecordingId = id,
             isBuffering = true,
-            isPlaying = false
+            isPlaying = false,
+            positionMs = 0L,
+            durationMs = 0L,
+            speed = 1f,
+            error = null
         )
-        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+        player.playbackParameters = PlaybackParameters(1f)
+        player.setMediaSource(sourceFactory.createMediaSource(MediaItem.fromUri(Uri.fromFile(file))))
         player.prepare()
         player.play()
     }
 
-    private fun playInternal(context: Context, item: VaultRecordingItem, url: String) {
+    private fun playInternal(context: Context, item: VaultRecordingItem, uriString: String, isLocalUri: Boolean) {
         val player = ensurePlayer(context)
+        val factory = if (isLocalUri) {
+            localMediaSourceFactory
+                ?: ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context.applicationContext)).also {
+                    localMediaSourceFactory = it
+                }
+        } else {
+            remoteMediaSourceFactory
+                ?: ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context.applicationContext)).also {
+                    remoteMediaSourceFactory = it
+                }
+        }
+        val speed = _state.value.speed
         _state.value = VaultRecordingPlaybackState(
             activeRecordingId = item.id,
             isPlaying = false,
             isBuffering = true,
             positionMs = 0L,
             durationMs = item.durationMs,
-            speed = _state.value.speed,
+            speed = speed,
             error = null
         )
-        player.setMediaItem(MediaItem.fromUri(url))
-        player.playbackParameters = PlaybackParameters(_state.value.speed)
+        player.setMediaSource(factory.createMediaSource(MediaItem.fromUri(Uri.parse(uriString))))
+        player.playbackParameters = PlaybackParameters(speed)
         player.prepare()
         player.play()
     }
@@ -231,6 +329,17 @@ object VaultRecordingPlayer {
         stopTicker()
         exoPlayer?.pause()
         _state.update { it.copy(isPlaying = false, isBuffering = false) }
+    }
+
+    fun stopIfPlaying(recordingId: String) {
+        if (_state.value.activeRecordingId != recordingId) return
+        stopTicker()
+        exoPlayer?.stop()
+        currentItem = null
+        currentPreviewPath = ""
+        _state.update {
+            VaultRecordingPlaybackState(speed = it.speed)
+        }
     }
 
     private fun startTicker(player: ExoPlayer) {

@@ -484,6 +484,9 @@ private fun ReactionEmojiSlotPickerSheet(
                                         Text(text = emoji, fontSize = 23.sp)
                                     }
                                 }
+                                repeat((6 - rowEmojis.size).coerceAtLeast(0)) {
+                                    Spacer(modifier = Modifier.size(48.dp))
+                                }
                             }
                         }
                     }

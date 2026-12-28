@@ -89,8 +89,29 @@ fun MorganLaunchSignature() {
         if (reduced) reveal.snapTo(1f)
         else reveal.animateTo(1f, tween(420, easing = LinearOutSlowInEasing))
     }
-    Box(Modifier.fillMaxSize().background(if (launchColors.isCinematicTheme) launchColors.canvas else Color(0xFF0C1220))) {
-        if (launchColors.isCinematicTheme) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(
+                when {
+                    launchColors.isNothing || launchColors.isCinematicTheme -> launchColors.canvas
+                    else -> Color(0xFF0C1220)
+                }
+            )
+    ) {
+        if (launchColors.isNothing) {
+            val tokens = nothingTokensFor(launchColors.isDark)
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(tokens.bgBase)
+                    .nothingHardwareDotGrid(
+                        dotSpacing = 18.dp,
+                        dotRadius = 0.85.dp,
+                        color = tokens.dotGridColor
+                    )
+            )
+        } else if (launchColors.isCinematicTheme) {
             HorizonPainting(Modifier.matchParentSize())
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(
                 0f to launchColors.canvas.copy(alpha = 0.78f),
@@ -103,20 +124,35 @@ fun MorganLaunchSignature() {
                 0f to Color(0xD008101B), .45f to Color.Transparent, 1f to Color(0xEA080F19)
             )))
         }
-        Column(Modifier.align(if (launchColors.isCinematicTheme) Alignment.Center else Alignment.TopCenter).safeCutoutTopPadding(26.dp)
+        Column(Modifier.align(if (launchColors.isCinematicTheme || launchColors.isNothing) Alignment.Center else Alignment.TopCenter).safeCutoutTopPadding(26.dp)
             .graphicsLayer {
                 alpha = .7f + reveal.value * .3f
                 translationY = (1f - reveal.value) * 10.dp.toPx()
             }, horizontalAlignment = Alignment.CenterHorizontally) {
             com.example.ui.components.MorganLogoBadge(size = 36.dp, cornerRadius = 10.dp)
-            Text("Morgan", color = if (launchColors.isCinematicTheme) launchColors.textPrimary else Color(0xFFFFF4DC), fontFamily = if (launchColors.isCinematicTheme) FontFamily.SansSerif else MorganEditorial,
-                fontSize = 44.sp, letterSpacing = (-1).sp)
+            Text(
+                text = if (launchColors.isNothing) "MORGAN." else "Morgan",
+                color = if (launchColors.isCinematicTheme || launchColors.isNothing) launchColors.textPrimary else Color(0xFFFFF4DC),
+                fontFamily = when {
+                    launchColors.isNothing -> DotoDisplayFontFamily
+                    launchColors.isCinematicTheme -> FontFamily.SansSerif
+                    else -> MorganEditorial
+                },
+                fontSize = if (launchColors.isNothing) 34.sp else 44.sp,
+                letterSpacing = if (launchColors.isNothing) 2.sp else (-1).sp
+            )
         }
         if (!reduced) {
             androidx.compose.material3.LinearProgressIndicator(
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
                     .padding(bottom = 36.dp).size(92.dp, 2.dp),
-                color = if (launchColors.isCinematicTheme) launchColors.primary else Color(0xFFFFCD67), trackColor = Color(0x55FFFFFF))
+                color = when {
+                    launchColors.isNothing -> NothingSignalRed
+                    launchColors.isCinematicTheme -> launchColors.primary
+                    else -> Color(0xFFFFCD67)
+                },
+                trackColor = if (launchColors.isNothing && !launchColors.isDark) NothingLightTokens.hairline else Color(0x55FFFFFF)
+            )
         }
     }
 }

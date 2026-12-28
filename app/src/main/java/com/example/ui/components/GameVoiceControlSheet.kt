@@ -158,7 +158,7 @@ fun VoiceAvatarMuteBadge(
         Icon(
             imageVector = icon,
             contentDescription = desc,
-            tint = Color.White,
+            tint = if (isHostMuted) Color.White else MorganTheme.colors.textPrimary,
             modifier = Modifier.size(badgeSize * 0.62f)
         )
     }
@@ -174,8 +174,9 @@ private fun VoiceSpeakingAvatarLeaf(
     avatarSize: Dp = 38.dp
 ) {
     val isSpeaking = rememberIsPlayerSpeaking(player.uid, isInVoice)
+    val speakingColor = if (MorganTheme.colors.isDark) Color(0xFF34D399) else Color(0xFF059669)
     val ringColor by animateColorAsState(
-        targetValue = if (isSpeaking) Color(0xFF34D399) else player.accentColor.copy(alpha = 0.45f),
+        targetValue = if (isSpeaking) speakingColor else player.accentColor.copy(alpha = 0.45f),
         animationSpec = tween(160),
         label = "voice_leaf_ring"
     )
@@ -641,12 +642,19 @@ fun GameVoiceControlSheet(
                                     .height(34.dp)
                                     .testTag("voice_sheet_rec_mode_${mode.name.lowercase()}")
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                ) {
                                     Text(
                                         text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.5.sp
+                                        ),
                                         color = if (selected) accent else colors.textSecondary,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -667,12 +675,19 @@ fun GameVoiceControlSheet(
                                     .height(34.dp)
                                     .testTag("voice_sheet_rec_quality_${preset.name.lowercase()}")
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                ) {
                                     Text(
                                         text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.5.sp
+                                        ),
                                         color = if (selected) accent else colors.textSecondary,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -721,6 +736,7 @@ fun GameVoiceControlSheet(
                             FeedbackManager.playUiTap()
                             if (isRec) {
                                 com.example.audio.GameAudioRecorder.stopAndStage(videoCtx)
+                                onDismiss()
                             } else {
                                 val guessedGame = channelId.substringBefore("_").uppercase().ifBlank { "GAME" }
                                 com.example.audio.GameAudioRecorder.startRecording(
@@ -994,8 +1010,14 @@ fun GameVoiceControlSheet(
                                             "${shareCtx.packageName}.fileprovider",
                                             file
                                         )
+                                        val lower = saved.fileName.lowercase()
+                                        val mime = when {
+                                            lower.endsWith(".wav") -> "audio/wav"
+                                            lower.endsWith(".m4a") || lower.endsWith(".mp4") -> "audio/mp4"
+                                            else -> "audio/aac"
+                                        }
                                         val intent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "audio/aac"
+                                            type = mime
                                             putExtra(Intent.EXTRA_STREAM, uri)
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
@@ -1109,10 +1131,11 @@ fun GameVoiceControlSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
+                                    val onAccent = if (colors.isDark) Color(0xFF042218) else Color.White
                                     Icon(
                                         imageVector = Icons.Rounded.Groups,
                                         contentDescription = null,
-                                        tint = if (selected) Color(0xFF042218) else colors.textSecondary,
+                                        tint = if (selected) onAccent else colors.textSecondary,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
@@ -1121,7 +1144,7 @@ fun GameVoiceControlSheet(
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp
                                         ),
-                                        color = if (selected) Color(0xFF042218) else colors.textPrimary
+                                        color = if (selected) onAccent else colors.textPrimary
                                     )
                                 }
                             }
@@ -1223,7 +1246,9 @@ fun GameVoiceControlSheet(
 
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
             ) {
                 items(activePlayers, key = { it.uid }) { player ->
                     val isLocallyMuted = player.uid in locallyMutedUids
@@ -1265,7 +1290,8 @@ fun GameVoiceControlSheet(
                                         ),
                                         color = colors.textPrimary,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     if (player.isSelf) {
                                         VoiceRoleTag(label = "YOU", color = accent)
@@ -1474,7 +1500,8 @@ fun GamePlayerActionSheet(
                             ),
                             color = colors.textPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (player.isHost) {
                             VoiceRoleTag(label = "HOST", color = warmAccent)
@@ -1662,6 +1689,7 @@ private fun AudioQualitySelectorSection(
     val colors = MorganTheme.colors
     val isWeak = networkStatusLabel.contains("Weak", ignoreCase = true)
     val amber = if (colors.isDark) Color(0xFFF59E0B) else Color(0xFFB45309)
+    val onAccent = if (colors.isDark) Color(0xFF042218) else Color.White
     val statusColor = when {
         isWeak -> amber
         selectedMode == AudioQualityMode.STANDARD -> colors.textSecondary
@@ -1699,6 +1727,7 @@ private fun AudioQualitySelectorSection(
                     color = colors.textSecondary
                 )
             }
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "Currently: $activeTierLabel · $networkStatusLabel",
                 style = MaterialTheme.typography.labelSmall.copy(
@@ -1708,7 +1737,10 @@ private fun AudioQualitySelectorSection(
                 color = statusColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("voice_audio_quality_status")
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .testTag("voice_audio_quality_status")
             )
         }
 
@@ -1755,7 +1787,7 @@ private fun AudioQualitySelectorSection(
                                         fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                                         fontSize = 12.sp
                                     ),
-                                    color = if (selected) Color(0xFF042218) else colors.textPrimary,
+                                    color = if (selected) onAccent else colors.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

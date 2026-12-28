@@ -254,4 +254,77 @@ class LudoDiceRngTest {
         assertEquals(0, moveOutcome.nextState.consecutiveSixes)
         println("LUDO_OVERSHOOT_AND_DOUBLE_SIX_OK: thirdRoll=${rolled.dice}, movedTo=${10 + rolled.dice}")
     }
+
+    @Test
+    fun blockedFaceRandomSwap_doesNotClumpSixOnNextRollAfterDoubleSix() {
+        val trials = 10_000
+        val random = SecureRandom()
+        var sixesOnFollowUp = 0
+
+        for (i in 0 until trials) {
+            val freshBag = LudoDiceRng.createShuffledShoe(random)
+            val preBag = PlayerDiceBag(remaining = freshBag, recentRolls = listOf(6, 6))
+            val (blockedTurnFace, afterBlocked) = LudoDiceRng.drawNextRoll(
+                bag = preBag,
+                forcedBlockedFace = 6,
+                random = random
+            )
+            assertTrue("Blocked turn must be 1..5", blockedTurnFace in 1..5)
+            val (followUpFace, _) = LudoDiceRng.drawNextRoll(
+                bag = afterBlocked,
+                random = random
+            )
+            if (followUpFace == 6) sixesOnFollowUp++
+        }
+
+        val followUpPct = sixesOnFollowUp * 100.0 / trials
+        println("LUDO_RNG_AFTER_66_FOLLOWUP_6: ${"%.2f".format(followUpPct)}%")
+        assertTrue(
+            "Deferred 6 should not clump on the immediate follow-up roll (got $followUpPct%)",
+            followUpPct in 12.0..23.0
+        )
+    }
+
+    @Test
+    fun weightedShoeDraw_preservesAntiTripleAndRefillsForUrgentFace() {
+        val rng = Xoshiro256PlusPlus(0xBEEF_1234L)
+        val heavySix = doubleArrayOf(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 50.0)
+
+        // Anti-triple must win even when face 6 carries 50x multiplier
+        repeat(500) {
+            val bag = PlayerDiceBag(
+                remaining = listOf(6, 6, 6, 1, 2, 3, 4, 5),
+                recentRolls = listOf(6, 6)
+            )
+            val (face, nextBag) = LudoDiceRng.drawWeightedFromShoe(
+                bag = bag,
+                faceMultipliers = heavySix,
+                forcedBlockedFace = 6,
+                urgentFaces = setOf(6),
+                nextInt = { rng.nextInt(it) },
+                nextDouble = { rng.nextDouble() }
+            )
+            assertTrue("Anti-triple must forbid 6 even under heavy weight, got $face", face in 1..5)
+            assertTrue(nextBag.recentRolls.size <= 2)
+        }
+
+        // Urgent face missing from a small shoe (size <= 12) triggers a fresh balanced refill so 6 can be drawn
+        var sawSixAfterRefill = false
+        repeat(200) {
+            val bagWithoutSix = PlayerDiceBag(
+                remaining = listOf(1, 2, 3, 4, 5, 1, 2, 3, 4),
+                recentRolls = listOf(2, 4)
+            )
+            val (face, _) = LudoDiceRng.drawWeightedFromShoe(
+                bag = bagWithoutSix,
+                faceMultipliers = heavySix,
+                urgentFaces = setOf(6),
+                urgentRefillThreshold = 12,
+                nextInt = { rng.nextInt(it) },
+                nextDouble = { rng.nextDouble() }
+            )
+            if (face == 6) sawSixAfterRefill = true
+        }
+        assertTrue("Urgent refill should make missing urgent face available in fresh shoe", sawSixAfterRefill)
+    }
 }

@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Groups
@@ -38,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.FeedbackManager
 import com.example.ui.components.GradientActionButton
@@ -74,6 +77,7 @@ fun SoloLudoSetupSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = MorganSpacing.lg)
                 .padding(bottom = MorganSpacing.lg),
@@ -303,7 +307,8 @@ fun SoloLudoSetupSheet(
                                 Text(
                                     text = subtitle,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary
+                                    color = colors.textSecondary,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }

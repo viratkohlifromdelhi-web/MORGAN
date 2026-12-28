@@ -494,7 +494,7 @@ fun LudoLobbyScreen(
                     .testTag("games_hub_history_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -508,14 +508,13 @@ fun LudoLobbyScreen(
                         text = "History",
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 12.sp
+                            fontSize = 11.5.sp
                         ),
                         color = colors.textPrimary,
                         maxLines = 1
                     )
                 }
             }
-            Spacer(modifier = Modifier.width(6.dp))
             // Quick-access Community Music Vault chip (browse & upload MP3s before joining a match)
             var showGamesHubVaultSheet by remember { mutableStateOf(false) }
             val hubDjPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
@@ -532,9 +531,9 @@ fun LudoLobbyScreen(
                     .testTag("games_hub_music_vault_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.LibraryMusic,
@@ -543,10 +542,10 @@ fun LudoLobbyScreen(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Music Vault",
+                        text = "Vault",
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 12.sp
+                            fontSize = 11.5.sp
                         ),
                         color = colors.primary,
                         maxLines = 1
@@ -1352,7 +1351,8 @@ fun LudoLobbyScreen(
                                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                                         color = colors.textPrimary,
                                                         maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
                                                     )
                                                     if (occupant.uid == activeMeta.hostUid) {
                                                         Surface(

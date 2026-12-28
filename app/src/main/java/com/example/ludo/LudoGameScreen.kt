@@ -1118,6 +1118,7 @@ fun LudoGameScreen(
                 ) {
                     LudoDockedChatPanel(
                         chatMessagesFlow = chatMessagesFlow,
+                        currentUserUid = effectiveUid,
                         replyTarget = activeReplyTarget,
                         onClearReplyTarget = { activeReplyTarget = null },
                         onSelectReplyTarget = { activeReplyTarget = it },
@@ -1791,6 +1792,7 @@ fun LudoGameScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .safeCutoutTopPadding(extraTop = 8.dp)
+                    .padding(top = 56.dp)
                     .testTag("ludo_reconnecting_pill")
             ) {
                 Row(
@@ -1827,18 +1829,6 @@ fun LudoGameScreen(
             )
         }
 
-        // Mid-match Live Board Theme Picker Overlay
-        if (showThemePicker) {
-            LudoBoardThemePickerOverlay(
-                selectedTheme = boardTheme,
-                onSelectTheme = { picked ->
-                    FeedbackManager.playUiTap()
-                    LudoBoardThemePrefs.setTheme(picked)
-                },
-                onDismiss = { showThemePicker = false }
-            )
-        }
-
         // Floating opt-in Agora video bubbles overlay (renders nothing when nobody has camera ON)
         com.example.video.GameVideoBubblesOverlay(
             gameKey = "ludo",
@@ -1853,6 +1843,18 @@ fun LudoGameScreen(
             },
             onToggleRemoteMute = { targetUid -> VoiceCallManager.toggleLocalMute(targetUid) }
         )
+
+        // Mid-match Live Board Theme Picker Overlay (rendered above video bubbles)
+        if (showThemePicker) {
+            LudoBoardThemePickerOverlay(
+                selectedTheme = boardTheme,
+                onSelectTheme = { picked ->
+                    FeedbackManager.playUiTap()
+                    LudoBoardThemePrefs.setTheme(picked)
+                },
+                onDismiss = { showThemePicker = false }
+            )
+        }
 
         // Single-sheet modal hygiene: only one sheet active at a time
         if (showRoomDjSheet) {
@@ -3183,10 +3185,15 @@ private fun PlayerCornerHudCard(
                         )
                     }
                 } else if (isPureEmoji) {
+                    val toastBg = when {
+                        morganColors.isNothing -> com.example.ui.theme.nothingTokensFor(morganColors.isDark).surfaceElevated
+                        morganColors.isDark -> Color(0xF026221E)
+                        else -> Color(0xFAFFFFFF)
+                    }
                     Surface(
                         onClick = handleTap,
                         shape = CircleShape,
-                        color = if (morganColors.isDark) Color(0xF026221E) else Color(0xFAFFFFFF),
+                        color = toastBg,
                         border = BorderStroke(1.2.dp, seatPal.primary.copy(alpha = 0.72f)),
                         shadowElevation = 10.dp,
                         modifier = Modifier
@@ -3202,10 +3209,15 @@ private fun PlayerCornerHudCard(
                         }
                     }
                 } else if (isMultiEmoji) {
+                    val toastBg = when {
+                        morganColors.isNothing -> com.example.ui.theme.nothingTokensFor(morganColors.isDark).surfaceElevated
+                        morganColors.isDark -> Color(0xF026221E)
+                        else -> Color(0xFAFFFFFF)
+                    }
                     Surface(
                         onClick = handleTap,
                         shape = RoundedCornerShape(999.dp),
-                        color = if (morganColors.isDark) Color(0xF026221E) else Color(0xFAFFFFFF),
+                        color = toastBg,
                         border = BorderStroke(1.2.dp, seatPal.primary.copy(alpha = 0.72f)),
                         shadowElevation = 10.dp,
                         modifier = Modifier
@@ -3233,14 +3245,21 @@ private fun PlayerCornerHudCard(
                         bottomStart = if (!isTopRow && !alignEnd) 4.dp else 16.dp,
                         bottomEnd = if (!isTopRow && alignEnd) 4.dp else 16.dp
                     )
+                    val toastBg = when {
+                        morganColors.isNothing -> com.example.ui.theme.nothingTokensFor(morganColors.isDark).surfaceElevated
+                        morganColors.isDark -> Color(0xF726221E)
+                        else -> Color(0xFAFFFFFF)
+                    }
+                    val toastBorder = when {
+                        morganColors.isNothing -> com.example.ui.theme.nothingTokensFor(morganColors.isDark).hairline
+                        morganColors.isDark -> Color(0x38F5F0E6)
+                        else -> Color(0x24191C1A)
+                    }
                     Surface(
                         onClick = handleTap,
                         shape = pillShape,
-                        color = if (morganColors.isDark) Color(0xF726221E) else Color(0xFAFFFFFF),
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (morganColors.isDark) Color(0x38F5F0E6) else Color(0x24191C1A)
-                        ),
+                        color = toastBg,
+                        border = BorderStroke(width = 1.dp, color = toastBorder),
                         shadowElevation = 10.dp,
                         modifier = Modifier
                             .widthIn(min = 76.dp, max = 230.dp)
@@ -3257,7 +3276,7 @@ private fun PlayerCornerHudCard(
                                     lineHeight = 17.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                color = if (morganColors.isDark) Color(0xFFF5F0E6) else Color(0xFF191C1A),
+                                color = if (morganColors.isNothing) morganColors.textPrimary else if (morganColors.isDark) Color(0xFFF5F0E6) else Color(0xFF191C1A),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -3421,10 +3440,10 @@ private fun PlayerAvatarWithTimerRing(
                 )
             }
         }
-        // Live online indicator dot
+        // Live online indicator dot (TopStart avoids overlapping mute badge, local mic badge, and #1 crown)
         Box(
             modifier = Modifier
-                .align(Alignment.BottomEnd)
+                .align(Alignment.TopStart)
                 .size(10.dp)
                 .clip(CircleShape)
                 .background(Color(0xFF14161F))

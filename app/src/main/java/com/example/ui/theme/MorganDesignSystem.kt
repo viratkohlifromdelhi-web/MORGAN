@@ -272,7 +272,7 @@ fun MorganFilterChip(
         else -> colors.surfaceElevated
     }
     val targetFg = when {
-        selected && colors.isNothing -> Color(0xFF000000)
+        selected && colors.isNothing -> colors.onPrimary
         selected -> Color(0xFFFFF8F2)
         colors.isNothing -> colors.textSecondary
         colors.isDark -> Color(0xFFC9BEB2)

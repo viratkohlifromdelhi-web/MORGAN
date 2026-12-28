@@ -801,13 +801,25 @@ fun DotsGameScreen(
                 }
             }
 
+            val tickerBg = when {
+                isMyTurn && colors.isNothing -> colors.primaryContainer
+                isMyTurn -> Color(0xFFFFEBD8)
+                else -> colors.surfaceElevated
+            }
+            val tickerBorder = when {
+                isMyTurn && colors.isNothing -> colors.primary.copy(alpha = 0.65f)
+                isMyTurn -> Color(0xFFD94836).copy(alpha = 0.72f)
+                else -> colors.hairline.copy(alpha = 0.65f)
+            }
+            val tickerText = when {
+                isMyTurn && colors.isNothing -> colors.primary
+                isMyTurn -> Color(0xFF9F2E25)
+                else -> colors.textPrimary
+            }
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = if (isMyTurn) Color(0xFFFFEBD8) else colors.surfaceElevated,
-                border = BorderStroke(
-                    1.dp,
-                    if (isMyTurn) Color(0xFFD94836).copy(alpha = 0.72f) else colors.hairline.copy(alpha = 0.65f)
-                ),
+                color = tickerBg,
+                border = BorderStroke(1.dp, tickerBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(36.dp)
@@ -822,9 +834,12 @@ fun DotsGameScreen(
                     Text(
                         text = statusMessage,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (isMyTurn) Color(0xFF9F2E25) else colors.textPrimary,
+                        color = tickerText,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(end = 8.dp)
                     )
                     Text(
                         text = "${game.boxes.size}/${grid.totalBoxes}",
@@ -832,7 +847,7 @@ fun DotsGameScreen(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.ExtraBold
                         ).withTabularDigits(),
-                        color = Color(0xFF9A6812)
+                        color = if (colors.isDark) Color(0xFFFBBF24) else Color(0xFF9A6812)
                     )
                 }
             }
@@ -1266,6 +1281,11 @@ fun DotsGameScreen(
     }
 
     if (showLeaveDialog) {
+        val onDangerColor = if (0.299f * colors.danger.red + 0.587f * colors.danger.green + 0.114f * colors.danger.blue > 0.55f) {
+            Color(0xFF1A0909)
+        } else {
+            Color.White
+        }
         AlertDialog(
             onDismissRequest = { showLeaveDialog = false },
             containerColor = colors.surface,
@@ -1283,7 +1303,7 @@ fun DotsGameScreen(
                         onLeaveRoom()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.danger)
-                ) { Text("Leave", color = Color.White) }
+                ) { Text("Leave", color = onDangerColor) }
             },
             dismissButton = {
                 TextButton(onClick = { showLeaveDialog = false }) { Text("Stay") }
@@ -1916,7 +1936,7 @@ private fun DotsInGameChatOverlay(
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(50),
-                                        color = Color.White.copy(alpha = 0.06f)
+                                        color = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surfaceElevated
                                     ) {
                                         Text(
                                             text = "Say hello to the room!",
@@ -1937,7 +1957,7 @@ private fun DotsInGameChatOverlay(
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(50),
-                                            color = Color.White.copy(alpha = 0.06f)
+                                            color = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surfaceElevated
                                         ) {
                                             Text(
                                                 text = msg.text,
@@ -2527,8 +2547,8 @@ private fun DotsPlayerScorePod(
                             fontWeight = if (isTypingInChat) FontWeight.Bold else FontWeight.Normal
                         ),
                         color = when {
-                            isTypingInChat -> Color(0xFF34D399)
-                            isInChat -> Color(0xFF34D399).copy(alpha = 0.85f)
+                            isTypingInChat -> if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)
+                            isInChat -> (if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)).copy(alpha = 0.85f)
                             else -> player.color
                         },
                         maxLines = 1

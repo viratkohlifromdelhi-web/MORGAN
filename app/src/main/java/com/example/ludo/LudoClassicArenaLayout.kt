@@ -373,7 +373,7 @@ internal fun LudoClassicArenaPanel(
                     }
                     // Scrollable 14-sound Google + Arcade Soundboard Strip
                     LazyRow(
-                        modifier = Modifier.widthIn(max = 316.dp),
+                        modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(0.92f),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         contentPadding = PaddingValues(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1004,7 +1004,7 @@ private fun ClassicArenaAvatarSlot(
                     if (isVoiceMuted) {
                         Box(
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
+                                .align(Alignment.BottomStart)
                                 .padding(2.dp)
                                 .size(18.dp)
                                 .clip(CircleShape)
@@ -1146,10 +1146,10 @@ private fun ClassicArenaDockWing(
 ) {
     val pal = LudoBoardTheme.CLASSIC_ARENA.seatPalette(seat)
     val displayName = player?.displayName?.ifBlank { player.username }?.ifBlank { "Waiting…" } ?: "Open Seat"
-    val filledDots = if (isActiveTurn) {
+    val filledDots = if (isActiveTurn && player != null && !player.isLeft) {
         (timerFraction * 5f).toInt().coerceIn(1, 5)
     } else {
-        5
+        0
     }
 
     val pawnColumn: @Composable () -> Unit = {

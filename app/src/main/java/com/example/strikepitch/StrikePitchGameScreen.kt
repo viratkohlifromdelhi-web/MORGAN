@@ -677,6 +677,18 @@ fun StrikePitchGameScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
+                        val scoreAccentRaw = Color(localStadium.accentHex)
+                        val scoreAccentLuma = 0.299f * scoreAccentRaw.red + 0.587f * scoreAccentRaw.green + 0.114f * scoreAccentRaw.blue
+                        val readableScoreAccent = if (!colors.isDark && scoreAccentLuma > 0.52f) {
+                            Color(
+                                red = scoreAccentRaw.red * 0.58f,
+                                green = scoreAccentRaw.green * 0.58f,
+                                blue = scoreAccentRaw.blue * 0.58f,
+                                alpha = 1f
+                            )
+                        } else {
+                            scoreAccentRaw
+                        }
                         Text(
                             text = "$myScore  -  $oppScore",
                             style = MaterialTheme.typography.titleMedium.copy(
@@ -684,7 +696,7 @@ fun StrikePitchGameScreen(
                                 fontWeight = FontWeight.Black,
                                 fontSize = 18.sp
                             ).withTabularDigits(),
-                            color = Color(localStadium.accentHex)
+                            color = readableScoreAccent
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -710,7 +722,7 @@ fun StrikePitchGameScreen(
                             if (!isSoloMode) {
                                 val pingColor = when {
                                     !isRealtimeConnected || !opponentConnected -> colors.danger
-                                    (pingMs ?: 40) < 95 -> Color(0xFF4ADE80)
+                                    (pingMs ?: 40) < 95 -> if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
                                     else -> colors.accentGold
                                 }
                                 Row(
@@ -761,7 +773,7 @@ fun StrikePitchGameScreen(
                                         fontSize = 9.5.sp,
                                         fontWeight = if (oppTyping) FontWeight.Bold else FontWeight.Medium
                                     ),
-                                    color = Color(0xFF34D399),
+                                    color = if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857),
                                     maxLines = 1
                                 )
                             }
@@ -892,10 +904,18 @@ fun StrikePitchGameScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val dashReady = myDashCharge >= 1f
+                val stadiumAccent = Color(localStadium.accentHex)
+                val stadiumLuma = 0.299f * stadiumAccent.red + 0.587f * stadiumAccent.green + 0.114f * stadiumAccent.blue
+                val onDashReady = if (stadiumLuma > 0.48f) Color(0xFF04130C) else Color.White
+                val chargingAccent = if (!colors.isDark && stadiumLuma > 0.52f) {
+                    Color(stadiumAccent.red * 0.58f, stadiumAccent.green * 0.58f, stadiumAccent.blue * 0.58f, 1f)
+                } else {
+                    stadiumAccent
+                }
                 Surface(
                     onClick = { triggerLocalDash() },
                     shape = RoundedCornerShape(24.dp),
-                    color = if (dashReady) Color(localStadium.accentHex) else colors.surface,
+                    color = if (dashReady) stadiumAccent else colors.surface,
                     border = BorderStroke(
                         1.2.dp,
                         if (dashReady) Color.White.copy(alpha = 0.6f) else colors.hairline.copy(alpha = 0.6f)
@@ -912,7 +932,7 @@ fun StrikePitchGameScreen(
                         Icon(
                             imageVector = Icons.Rounded.Bolt,
                             contentDescription = "Power Dash",
-                            tint = if (dashReady) Color(0xFF04130C) else Color(localStadium.accentHex),
+                            tint = if (dashReady) onDashReady else chargingAccent,
                             modifier = Modifier.size(18.dp)
                         )
                         Column {
@@ -922,11 +942,11 @@ fun StrikePitchGameScreen(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 10.sp
                                 ),
-                                color = if (dashReady) Color(0xFF04130C) else colors.textPrimary
+                                color = if (dashReady) onDashReady else colors.textPrimary
                             )
                             LinearProgressIndicator(
                                 progress = { myDashCharge.coerceIn(0f, 1f) },
-                                color = if (dashReady) Color(0xFF04130C) else Color(localStadium.accentHex),
+                                color = if (dashReady) onDashReady else chargingAccent,
                                 trackColor = Color.Black.copy(alpha = 0.2f),
                                 modifier = Modifier
                                     .width(64.dp)
@@ -939,10 +959,18 @@ fun StrikePitchGameScreen(
 
                 if (isLocal2P) {
                     val p2DashReady = snapshot.p2DashCharge >= 1f
+                    val p2KitColor = Color(topKit.primaryHex)
+                    val p2KitLuma = 0.299f * p2KitColor.red + 0.587f * p2KitColor.green + 0.114f * p2KitColor.blue
+                    val onP2DashReady = if (p2KitLuma > 0.48f) Color(0xFF04130C) else Color.White
+                    val p2ChargingTint = if (!colors.isDark && p2KitLuma > 0.52f) {
+                        Color(p2KitColor.red * 0.58f, p2KitColor.green * 0.58f, p2KitColor.blue * 0.58f, 1f)
+                    } else {
+                        p2KitColor
+                    }
                     Surface(
                         onClick = { engine.triggerDash(isP1 = false) },
                         shape = RoundedCornerShape(24.dp),
-                        color = if (p2DashReady) Color(topKit.primaryHex) else colors.surface,
+                        color = if (p2DashReady) p2KitColor else colors.surface,
                         border = BorderStroke(
                             1.2.dp,
                             if (p2DashReady) Color.White.copy(alpha = 0.6f) else colors.hairline.copy(alpha = 0.6f)
@@ -959,7 +987,7 @@ fun StrikePitchGameScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Bolt,
                                 contentDescription = "P2 Power Dash",
-                                tint = if (p2DashReady) Color(0xFF04130C) else Color(topKit.primaryHex),
+                                tint = if (p2DashReady) onP2DashReady else p2ChargingTint,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
@@ -968,7 +996,7 @@ fun StrikePitchGameScreen(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 10.sp
                                 ),
-                                color = if (p2DashReady) Color(0xFF04130C) else colors.textPrimary
+                                color = if (p2DashReady) onP2DashReady else colors.textPrimary
                             )
                         }
                     }
@@ -1001,7 +1029,7 @@ fun StrikePitchGameScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isPaused) "Resume" else "Pause · Double-tap Pitch to Dash",
+                                text = if (isPaused) "Resume" else "Pause",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 color = colors.textPrimary,
                                 maxLines = 1,
@@ -1130,10 +1158,15 @@ fun StrikePitchGameScreen(
 
         // 1P Solo Pause Overlay
         if (isSoloMode && isPaused && !isMatchFinished) {
+            val modalAccent = Color(localStadium.accentHex).let { raw ->
+                val luma = 0.299f * raw.red + 0.587f * raw.green + 0.114f * raw.blue
+                if (!colors.isDark && luma > 0.52f) Color(raw.red * 0.58f, raw.green * 0.58f, raw.blue * 0.58f, 1f) else raw
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.65f)),
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable(enabled = true) {},
                 contentAlignment = Alignment.Center
             ) {
                 MorganTonalCard(
@@ -1157,7 +1190,7 @@ fun StrikePitchGameScreen(
                         Text(
                             text = "$bottomName $myScore - $oppScore $topName",
                             style = MaterialTheme.typography.titleMedium.withTabularDigits(),
-                            color = Color(localStadium.accentHex)
+                            color = modalAccent
                         )
                         MorganPillButton(
                             text = "Resume Match",
@@ -1186,6 +1219,10 @@ fun StrikePitchGameScreen(
 
         // Match Finished Podium & Rematch Overlay (1P & 2P Online)
         if (isMatchFinished) {
+            val modalAccent = Color(localStadium.accentHex).let { raw ->
+                val luma = 0.299f * raw.red + 0.587f * raw.green + 0.114f * raw.blue
+                if (!colors.isDark && luma > 0.52f) Color(raw.red * 0.58f, raw.green * 0.58f, raw.blue * 0.58f, 1f) else raw
+            }
             val didWin = myScore > oppScore
             val myShots = if (isGuest) (room?.result?.p2Shots?.takeIf { it > 0 } ?: snapshot.p2Shots) else snapshot.p1Shots
             val oppShots = if (isGuest) snapshot.p1Shots else (room?.result?.p2Shots?.takeIf { it > 0 } ?: snapshot.p2Shots)
@@ -1195,7 +1232,8 @@ fun StrikePitchGameScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.66f)),
+                    .background(Color.Black.copy(alpha = 0.66f))
+                    .clickable(enabled = true) {},
                 contentAlignment = Alignment.Center
             ) {
                 MorganTonalCard(
@@ -1229,7 +1267,7 @@ fun StrikePitchGameScreen(
                                 fontFamily = DisplayFontFamily,
                                 fontWeight = FontWeight.Black
                             ).withTabularDigits(),
-                            color = Color(localStadium.accentHex)
+                            color = modalAccent
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),

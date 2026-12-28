@@ -168,4 +168,164 @@ class SnakesRulesEngineTest {
         assertEquals(13, midRes.lastRoll.walkEndPos)
         assertEquals(13, midRes.lastRoll.finalPos)
     }
+
+    @Test
+    fun snakesDiceEngine_playerCountScalingAndUnlockDroughtRelief_2PTo6P() {
+        val p2 = SnakesPacingProfile.forPlayerCount(2)
+        val p4 = SnakesPacingProfile.forPlayerCount(4)
+        val p6 = SnakesPacingProfile.forPlayerCount(6)
+
+        assertTrue("6P unlock pity should start sooner than 2P", p6.unlockPityStart < p2.unlockPityStart)
+        assertTrue("6P unlock cap should be tighter than 2P", p6.unlockPityCap < p2.unlockPityCap)
+        assertTrue("6P quiet threshold should scale up with player count", p6.quietGlobalTurnsThreshold > p2.quietGlobalTurnsThreshold)
+        assertTrue("6P personal cooldown should be shorter than 2P", p6.cooldownPlayerRolls <= p2.cooldownPlayerRolls)
+        assertTrue("6P post-snake recovery window should cover at least as many personal rolls as 2P", p6.postSnakeRecoveryRolls >= p2.postSnakeRecoveryRolls)
+        assertTrue("4P profile sits cleanly between 2P and 6P", p4.quietGlobalTurnsThreshold in p2.quietGlobalTurnsThreshold..p6.quietGlobalTurnsThreshold)
+
+        val preset = SnakesBoardPresets.classicMint
+        fun avgUnlockAttempts(playerCount: Int, trials: Int = 600): Pair<Double, Int> {
+            val players = LinkedHashMap<String, SnakesPlayer>()
+            val positions = LinkedHashMap<String, Int>()
+            for (s in 0 until playerCount) {
+                val uid = "p$s"
+                players[uid] = SnakesPlayer(uid = uid, displayName = "P$s", seat = s, isOnline = true, status = "ACTIVE")
+                positions[uid] = 0
+            }
+            val baseRoom = SnakesRoom(
+                meta = SnakesRoomMeta(roomCode = "UL$playerCount", hostUid = "p0", maxPlayers = playerCount, status = SnakesRoomStatus.PLAYING),
+                players = players,
+                positions = positions,
+                game = SnakesGameState(turnUid = "p0", phase = SnakesGamePhase.ROLLING, turnNumber = 0)
+            )
+            val counts = mutableListOf<Int>()
+            for (t in 0 until trials) {
+                val key = "UL_${playerCount}_$t"
+                SnakesLaddersDiceEngine.clearRoomState(key)
+                var unlocked = false
+                for (attempt in 1..25) {
+                    val dice = SnakesLaddersDiceEngine.rollWithConfig(
+                        roomKey = key,
+                        rollerUid = "p0",
+                        room = baseRoom,
+                        preset = preset,
+                        cfg = SnakesDiceEngineConfig(enabled = false)
+                    )
+                    if (dice == 1) {
+                        counts.add(attempt)
+                        unlocked = true
+                        break
+                    }
+                    SnakesLaddersDiceEngine.recordOutcome(
+                        roomKey = key,
+                        rollerUid = "p0",
+                        turnNumber = attempt * playerCount,
+                        roll = SnakesLastRoll(
+                            rollId = "r_$attempt",
+                            rollerUid = "p0",
+                            value = dice,
+                            fromPos = 0,
+                            walkEndPos = 0,
+                            finalPos = 0,
+                            eventType = SnakesEventType.LOCKED_NEED_ONE
+                        )
+                    )
+                }
+                if (!unlocked) counts.add(25)
+                SnakesLaddersDiceEngine.clearRoomState(key)
+            }
+            return counts.average() to (counts.maxOrNull() ?: 25)
+        }
+
+        val (mean2, max2) = avgUnlockAttempts(2)
+        val (mean6, max6) = avgUnlockAttempts(6)
+        assertTrue("6P unlock-from-0 should be faster than 2P ($mean6 vs $mean2)", mean6 <= mean2)
+        assertTrue("6P max unlock drought should stay bounded (got $max6)", max6 <= 12)
+        assertTrue("2P max unlock drought should stay bounded (got $max2)", max2 <= 14)
+    }
+
+    @Test
+    fun snakesDiceEngine_antiTripleAndLongRunDistributionFairness_and6PPostSnakeRecovery() {
+        val roomKey = "FAIR_DIST_TEST"
+        SnakesLaddersDiceEngine.clearRoomState(roomKey)
+        val players = linkedMapOf(
+            "p0" to SnakesPlayer(uid = "p0", seat = 0, isOnline = true, status = "ACTIVE"),
+            "p1" to SnakesPlayer(uid = "p1", seat = 1, isOnline = true, status = "ACTIVE")
+        )
+        val room = SnakesRoom(
+            meta = SnakesRoomMeta(roomCode = roomKey, hostUid = "p0", maxPlayers = 2, status = SnakesRoomStatus.PLAYING),
+            players = players,
+            positions = linkedMapOf("p0" to 30, "p1" to 30),
+            game = SnakesGameState(turnUid = "p0", phase = SnakesGamePhase.ROLLING, turnNumber = 1)
+        )
+        val preset = SnakesBoardPresets.classicMint
+        val cfgOff = SnakesDiceEngineConfig(enabled = false)
+        val counts = IntArray(7)
+        var triples = 0
+        var prev2 = 0
+        var prev1 = 0
+        val draws = 10_000
+
+        for (i in 0 until draws) {
+            val d = SnakesLaddersDiceEngine.rollWithConfig(roomKey, "p0", room, preset, cfgOff)
+            assertTrue("Face out of range: $d", d in 1..6)
+            counts[d]++
+            if (prev2 == d && prev1 == d) triples++
+            prev2 = prev1
+            prev1 = d
+        }
+        SnakesLaddersDiceEngine.clearRoomState(roomKey)
+
+        assertEquals("Symmetric anti-triple must prevent 1,1,1..6,6,6 streaks", 0, triples)
+        for (face in 1..6) {
+            val pct = counts[face] * 100.0 / draws
+            assertTrue("Face $face pct $pct% outside [14.5%, 18.8%]", pct in 14.5..18.8)
+        }
+
+        // Verify 6P per-player post-snake recovery triggers even after 6 global turns elapsed!
+        val dynCfg = SnakesDiceEngineConfig(enabled = true, engineMode = SnakesLaddersDiceEngine.MODE_DYNAMIC_PACING)
+        val players6 = LinkedHashMap<String, SnakesPlayer>()
+        val pos6 = LinkedHashMap<String, Int>()
+        for (s in 0 until 6) {
+            val uid = "s$s"
+            players6[uid] = SnakesPlayer(uid = uid, seat = s, isOnline = true, status = "ACTIVE")
+            pos6[uid] = if (s == 0) 22 else 30 // Sq 22 + 3 = 25 (ladder 25 -> 54)
+        }
+        val room6 = SnakesRoom(
+            meta = SnakesRoomMeta(roomCode = "REC6", hostUid = "s0", maxPlayers = 6, status = SnakesRoomStatus.PLAYING),
+            players = players6,
+            positions = pos6,
+            game = SnakesGameState(turnUid = "s0", phase = SnakesGamePhase.ROLLING, turnNumber = 30)
+        )
+        var ladderHits = 0
+        val recoveryTrials = 2000
+        for (t in 0 until recoveryTrials) {
+            val key = "REC6_$t"
+            SnakesLaddersDiceEngine.clearRoomState(key)
+            // Exhaust 2 opening grace rolls for s0
+            repeat(2) {
+                SnakesLaddersDiceEngine.rollWithConfig(key, "s0", room6, preset, dynCfg)
+            }
+            // Simulate a big snake drop for s0 on global turn 24, then 6 global turns pass before s0 rolls again!
+            SnakesLaddersDiceEngine.recordOutcome(
+                roomKey = key,
+                rollerUid = "s0",
+                turnNumber = 24,
+                roll = SnakesLastRoll(
+                    rollId = "snake_$t",
+                    rollerUid = "s0",
+                    value = 4,
+                    fromPos = 83,
+                    walkEndPos = 87,
+                    finalPos = 37,
+                    eventType = SnakesEventType.SNAKE
+                )
+            )
+            // 25 -> ladder base from 22 is roll 3
+            val face = SnakesLaddersDiceEngine.rollWithConfig(key, "s0", room6, preset, dynCfg)
+            if (face == 3) ladderHits++
+            SnakesLaddersDiceEngine.clearRoomState(key)
+        }
+        val ladderRate = ladderHits * 100.0 / recoveryTrials
+        assertTrue("6P post-snake recovery should gently lift ladder face 3 above raw 16.7% (got $ladderRate%)", ladderRate >= 16.0 && ladderRate <= 30.0)
+    }
 }

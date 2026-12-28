@@ -781,6 +781,11 @@ private fun DrawScope.drawProjected3DCube(
 
         if (showNeutralEmblem && isFrontMost) {
             val center = bilerp3D(item.v0, item.v1, item.v2, item.v3, 0.50f, 0.50f)
+            val emblemColor = if (!tintBody && (0.299f * accentColor.red + 0.587f * accentColor.green + 0.114f * accentColor.blue) > 0.62f) {
+                accentDark
+            } else {
+                accentColor
+            }
             drawProjectedCircle(
                 pipPath = pipPath,
                 center = center,
@@ -788,7 +793,7 @@ private fun DrawScope.drawProjected3DCube(
                 vx = vx, vy = vy, vz = vz,
                 rNorm = 0.42f,
                 cx = cx, cy = cy, halfSize = halfSize,
-                color = accentColor.copy(alpha = (if (highlightCanRoll) 0.32f else 0.20f) * alpha),
+                color = emblemColor.copy(alpha = (if (highlightCanRoll) 0.32f else 0.20f) * alpha),
                 strokeWidth = 1.6.dp.toPx()
             )
             drawProjectedCircle(
@@ -798,15 +803,18 @@ private fun DrawScope.drawProjected3DCube(
                 vx = vx, vy = vy, vz = vz,
                 rNorm = 0.21f,
                 cx = cx, cy = cy, halfSize = halfSize,
-                color = accentColor.copy(alpha = (if (highlightCanRoll) 0.94f else 0.58f) * alpha)
+                color = emblemColor.copy(alpha = (if (highlightCanRoll) 0.94f else 0.58f) * alpha)
             )
             continue
         }
 
+        val tintedPlateLuma = 0.299f * plateStartColor.red + 0.587f * plateStartColor.green + 0.114f * plateStartColor.blue
+        val accentLuma = 0.299f * accentColor.red + 0.587f * accentColor.green + 0.114f * accentColor.blue
         val pipColor = when {
+            tintBody && tintedPlateLuma > 0.62f -> CHARCOAL_PIP
             tintBody -> if (faceVal == 6) Color(0xFFFFF3B0) else Color(0xFFFFFDF7)
             highlightOneAsSpecial && faceVal == 1 -> CRIMSON_ONE_PIP
-            !highlightOneAsSpecial && faceVal == 1 -> accentColor
+            !highlightOneAsSpecial && faceVal == 1 -> if (accentLuma > 0.62f) accentDark else accentColor
             !highlightOneAsSpecial && faceVal == 6 -> TERRACOTTA_SIX_PIP
             else -> CHARCOAL_PIP
         }.copy(alpha = alpha * (0.82f + 0.18f * shadeT))

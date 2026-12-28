@@ -15,19 +15,26 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,15 +42,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,11 +63,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.theme.MorganTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Compact pulsing red `● REC HH:MM:SS` indicator pill rendered during active audio recording.
@@ -68,6 +84,7 @@ fun RecordingLivePill(
 ) {
     val state by GameAudioRecorder.sessionState.collectAsStateWithLifecycle()
     if (!state.isRecording) return
+    val colors = MorganTheme.colors
 
     var elapsedMs by remember { mutableLongStateOf(GameAudioRecorder.currentElapsedMs()) }
     LaunchedEffect(state.isRecording, state.isPaused, state.startedAtMs) {
@@ -83,13 +100,13 @@ fun RecordingLivePill(
         animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
         label = "rec_dot_alpha"
     )
-    val crimson = Color(0xFFEF4444)
+    val crimson = colors.danger
 
     Surface(
         onClick = onStopClick,
         shape = CircleShape,
-        color = crimson.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, crimson.copy(alpha = 0.65f)),
+        color = colors.dangerContainer,
+        border = BorderStroke(1.dp, crimson.copy(alpha = 0.72f)),
         modifier = modifier
             .heightIn(min = 36.dp)
             .testTag("active_recording_live_pill")
@@ -112,7 +129,8 @@ fun RecordingLivePill(
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 11.sp
                 ),
-                color = crimson
+                color = crimson,
+                maxLines = 1
             )
             Icon(
                 imageVector = Icons.Rounded.StopCircle,
@@ -133,7 +151,8 @@ fun RoomRecordingBanner(
     modifier: Modifier = Modifier
 ) {
     if (recorders.isEmpty()) return
-    val crimson = Color(0xFFEF4444)
+    val colors = MorganTheme.colors
+    val crimson = colors.danger
     val label = if (recorders.size == 1) {
         "@${recorders.first().name.removePrefix("@")} is recording"
     } else {
@@ -141,8 +160,8 @@ fun RoomRecordingBanner(
     }
     Surface(
         shape = CircleShape,
-        color = crimson.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, crimson.copy(alpha = 0.45f)),
+        color = colors.dangerContainer,
+        border = BorderStroke(1.dp, crimson.copy(alpha = 0.55f)),
         modifier = modifier
     ) {
         Row(
@@ -159,7 +178,9 @@ fun RoomRecordingBanner(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
-                color = crimson
+                color = crimson,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -167,7 +188,7 @@ fun RoomRecordingBanner(
 
 /**
  * Post-stop Save Recording sheet allowing title editing, preview playback, match linking,
- * and queueing into the uncapped background B2 upload worker.
+ * and saving STRICTLY LOCALLY inside the device Music Vault (no server upload).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -180,32 +201,88 @@ fun SaveRecordingSheet(
 ) {
     val context = LocalContext.current
     val colors = MorganTheme.colors
+    val scope = rememberCoroutineScope()
     val playback by VaultRecordingPlayer.state.collectAsStateWithLifecycle()
-    val isPreviewPlaying = playback.activeRecordingId == "local_preview" && playback.isPlaying
+    val isPreviewActive = playback.activeRecordingId == "local_preview"
+    val isPreviewPlaying = isPreviewActive && playback.isPlaying
+    val previewError = if (isPreviewActive) playback.error else null
 
     var title by remember(pending.localFilePath) { mutableStateOf(pending.suggestedTitle) }
     var linkToMatch by remember(pending.matchId) { mutableStateOf(pending.matchId.isNotBlank()) }
+    var actualSizeBytes by remember(pending.localFilePath) { mutableLongStateOf(pending.fileSizeBytes) }
+    var isSaving by remember(pending.localFilePath) { mutableStateOf(false) }
+    var saveError by remember(pending.localFilePath) { mutableStateOf<String?>(null) }
+    var confirmDiscardVisible by remember(pending.localFilePath) { mutableStateOf(false) }
+
+    // Refresh size once Agora CHANNEL_MIX finishes flushing its AAC trailer to disk.
+    LaunchedEffect(pending.localFilePath) {
+        if (actualSizeBytes <= 0L) {
+            val resolved = withContext(Dispatchers.IO) {
+                val f = File(pending.localFilePath)
+                var size = if (f.exists()) f.length() else 0L
+                val deadline = System.currentTimeMillis() + 600L
+                while (size <= 0L && System.currentTimeMillis() < deadline) {
+                    delay(100L)
+                    size = if (f.exists()) f.length() else 0L
+                }
+                size
+            }
+            actualSizeBytes = resolved
+        }
+    }
 
     ModalBottomSheet(
-        onDismissRequest = onDiscard,
-        containerColor = colors.surface
+        onDismissRequest = {
+            if (!isSaving) {
+                confirmDiscardVisible = true
+            }
+        },
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.textSecondary.copy(alpha = 0.4f)) }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Save Game Recording",
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                color = colors.textPrimary
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Save Game Recording",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Saved locally in Music Vault on this device — never uploaded.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            }
+
             OutlinedTextField(
                 value = title,
-                onValueChange = { title = it.take(120) },
+                onValueChange = {
+                    title = it.take(120)
+                    saveError = null
+                },
                 label = { Text("Recording title") },
                 singleLine = true,
+                enabled = !isSaving,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.primary,
+                    unfocusedBorderColor = colors.hairline,
+                    focusedTextColor = colors.textPrimary,
+                    unfocusedTextColor = colors.textPrimary,
+                    focusedLabelColor = colors.primary,
+                    unfocusedLabelColor = colors.textSecondary,
+                    cursorColor = colors.primary,
+                    disabledTextColor = colors.textSecondary,
+                    disabledBorderColor = colors.hairline.copy(alpha = 0.5f)
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("save_recording_title_input")
@@ -215,7 +292,7 @@ fun SaveRecordingSheet(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = colors.canvas,
-                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.6f)),
+                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.8f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -223,12 +300,13 @@ fun SaveRecordingSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
+                        enabled = !isSaving,
                         onClick = { VaultRecordingPlayer.playLocalPreview(context, pending.localFilePath) },
                         modifier = Modifier.testTag("save_recording_preview_button")
                     ) {
                         Icon(
                             imageVector = if (isPreviewPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "Preview recording",
+                            contentDescription = if (isPreviewPlaying) "Pause preview" else "Play preview",
                             tint = colors.primary
                         )
                     }
@@ -237,15 +315,28 @@ fun SaveRecordingSheet(
                         Text(
                             text = "${pending.captureMode.badge} • ${pending.quality.badge}",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = colors.textPrimary
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${formatRecordingDuration(pending.durationMs)} • ${formatRecordingBytes(pending.fileSizeBytes)} • Uncapped HQ",
+                            text = "${formatRecordingDuration(pending.durationMs)} • ${formatRecordingBytes(actualSizeBytes)} • On Device",
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+            }
+
+            val shownError = saveError ?: previewError
+            if (!shownError.isNullOrBlank()) {
+                Text(
+                    text = shownError,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.danger
+                )
             }
 
             if (pending.matchId.isNotBlank()) {
@@ -256,19 +347,27 @@ fun SaveRecordingSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Link to this match's History",
+                            text = "Link to this match locally",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Attach audio directly inside Match Analysis",
+                            text = "Remember this match ID inside the local Vault",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary
                         )
                     }
                     Switch(
                         checked = linkToMatch,
+                        enabled = !isSaving,
                         onCheckedChange = { linkToMatch = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onPrimary,
+                            checkedTrackColor = colors.primary,
+                            uncheckedThumbColor = colors.textSecondary,
+                            uncheckedTrackColor = colors.surfaceElevated,
+                            uncheckedBorderColor = colors.hairline
+                        ),
                         modifier = Modifier.testTag("save_recording_link_match_switch")
                     )
                 }
@@ -281,14 +380,17 @@ fun SaveRecordingSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
+                    enabled = !isSaving,
                     onClick = {
                         VaultRecordingPlayer.stop()
                         GameAudioRecorder.dismissPendingSave(deleteFile = true)
                         onDiscard()
                     },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textPrimary),
+                    border = BorderStroke(1.dp, colors.hairline),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("save_recording_discard_button")
                 ) {
                     Icon(
@@ -297,31 +399,89 @@ fun SaveRecordingSheet(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Discard")
+                    Text("Discard", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Button(
+                    enabled = !isSaving,
                     onClick = {
                         VaultRecordingPlayer.stop()
-                        val recId = RecordingUploadWorker.enqueue(
-                            context = context,
-                            pending = pending,
-                            editedTitle = title,
-                            recorderUsername = recorderUsername,
-                            recorderPhotoUrl = recorderPhotoUrl,
-                            linkToMatch = linkToMatch
-                        )
-                        GameAudioRecorder.dismissPendingSave(deleteFile = false)
-                        onSavedToVault(recId)
+                        isSaving = true
+                        saveError = null
+                        scope.launch {
+                            val result = VaultRecordingRepository.saveLocalRecording(
+                                context = context,
+                                pending = pending.copy(fileSizeBytes = actualSizeBytes),
+                                editedTitle = title,
+                                recorderUsername = recorderUsername,
+                                recorderPhotoUrl = recorderPhotoUrl,
+                                linkToMatch = linkToMatch
+                            )
+                            isSaving = false
+                            result.onSuccess { saved ->
+                                GameAudioRecorder.dismissPendingSave(deleteFile = false)
+                                onSavedToVault(saved.id)
+                            }.onFailure { err ->
+                                saveError = err.message ?: "Could not save recording locally."
+                            }
+                        }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                        disabledContainerColor = colors.primary.copy(alpha = 0.5f),
+                        disabledContentColor = colors.onPrimary.copy(alpha = 0.8f)
+                    ),
                     modifier = Modifier
-                        .weight(1.4f)
-                        .height(48.dp)
+                        .weight(1.45f)
+                        .heightIn(min = 48.dp)
                         .testTag("save_recording_vault_button")
                 ) {
-                    Text("Save to Music Vault", fontWeight = FontWeight.Bold)
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = colors.onPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Saving…", fontWeight = FontWeight.Bold, maxLines = 1)
+                    } else {
+                        Text(
+                            text = "Save to Music Vault",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (confirmDiscardVisible) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscardVisible = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            title = { Text("Discard recording?", fontWeight = FontWeight.Bold) },
+            text = { Text("This unsaved audio recording will be deleted from your device.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDiscardVisible = false
+                        VaultRecordingPlayer.stop()
+                        GameAudioRecorder.dismissPendingSave(deleteFile = true)
+                        onDiscard()
+                    }
+                ) {
+                    Text("Discard", color = colors.danger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscardVisible = false }) {
+                    Text("Keep", color = colors.textPrimary)
+                }
+            }
+        )
     }
 }

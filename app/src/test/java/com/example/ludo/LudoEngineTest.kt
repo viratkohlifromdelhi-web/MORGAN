@@ -474,4 +474,21 @@ class LudoEngineTest {
         assertEquals(25_000L, LudoEngine.TURN_DURATION_MS)
         assertEquals(25, LudoEngine.TURN_DURATION_SECONDS)
     }
+
+    @Test
+    fun isTokenInDanger_ignoresProtectedTwoTokenStack() {
+        // Seat 0 at step 10 (global 10, non-safe); Seat 2 at step 33 -> global (26+33)%52 = 7 (3 behind global 10)
+        val exposedTokens = mapOf(
+            0 to listOf(10, -1, -1, -1),
+            2 to listOf(33, -1, -1, -1)
+        )
+        assertTrue(LudoEngine.isTokenInDanger(exposedTokens, seat = 0, step = 10))
+
+        // Stack two seat-0 tokens on step 10 -> invincible block, no longer in danger
+        val stackedTokens = mapOf(
+            0 to listOf(10, 10, -1, -1),
+            2 to listOf(33, -1, -1, -1)
+        )
+        assertFalse(LudoEngine.isTokenInDanger(stackedTokens, seat = 0, step = 10))
+    }
 }

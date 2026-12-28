@@ -2568,6 +2568,7 @@ private fun SnakesPlayerHudPod(
                 ) {
                     val avatarOuterSize = if (isCompact) 26.dp else 32.dp
                     val avatarInnerSize = if (isCompact) 22.dp else 28.dp
+                    val chatGreen = if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)
                     Box(modifier = Modifier.size(avatarOuterSize + 2.dp)) {
                         Box(
                             modifier = Modifier
@@ -2576,7 +2577,7 @@ private fun SnakesPlayerHudPod(
                                 .clip(CircleShape)
                                 .border(
                                     width = if (isSpeaking) 2.2.dp else 1.6.dp,
-                                    color = if (isSpeaking) Color(0xFF34D399) else seatColor,
+                                    color = if (isSpeaking) chatGreen else seatColor,
                                     shape = CircleShape
                                 ),
                             contentAlignment = Alignment.Center
@@ -2623,8 +2624,8 @@ private fun SnakesPlayerHudPod(
                             isTypingInChat -> {
                                 Surface(
                                     shape = CircleShape,
-                                    color = Color(0xFF34D399).copy(alpha = 0.16f),
-                                    border = BorderStroke(0.7.dp, Color(0xFF34D399).copy(alpha = 0.55f))
+                                    color = chatGreen.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.7.dp, chatGreen.copy(alpha = 0.55f))
                                 ) {
                                     Text(
                                         text = "Typing...",
@@ -2632,7 +2633,7 @@ private fun SnakesPlayerHudPod(
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 8.5.sp
                                         ),
-                                        color = Color(0xFF34D399),
+                                        color = chatGreen,
                                         maxLines = 1,
                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
@@ -2641,8 +2642,8 @@ private fun SnakesPlayerHudPod(
                             isInChat -> {
                                 Surface(
                                     shape = CircleShape,
-                                    color = Color(0xFF34D399).copy(alpha = 0.12f),
-                                    border = BorderStroke(0.7.dp, Color(0xFF34D399).copy(alpha = 0.4f))
+                                    color = chatGreen.copy(alpha = 0.12f),
+                                    border = BorderStroke(0.7.dp, chatGreen.copy(alpha = 0.4f))
                                 ) {
                                     Text(
                                         text = "In chat",
@@ -2650,7 +2651,7 @@ private fun SnakesPlayerHudPod(
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 8.5.sp
                                         ),
-                                        color = Color(0xFF34D399),
+                                        color = chatGreen,
                                         maxLines = 1,
                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
@@ -3050,7 +3051,7 @@ private fun SnakesChatDrawerOverlay(
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(50),
-                                        color = Color.White.copy(alpha = 0.06f)
+                                        color = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surfaceElevated
                                     ) {
                                         Text(
                                             text = "Send a quick sticker or message to the table!",
@@ -3075,7 +3076,7 @@ private fun SnakesChatDrawerOverlay(
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(50),
-                                            color = Color.White.copy(alpha = 0.06f)
+                                            color = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surfaceElevated
                                         ) {
                                             Text(
                                                 text = msg.text,

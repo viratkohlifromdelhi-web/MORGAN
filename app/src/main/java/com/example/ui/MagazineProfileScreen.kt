@@ -400,22 +400,20 @@ fun MagazineProfileScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (SuperAdminIdentity.isSuperAdminUser(userProfile)) {
-                        val adminPillBg = if (isAdminModeActive) {
-                            colors.primary
-                        } else if (colors.isDark) {
-                            Color(0xFF2B211B)
-                        } else {
-                            Color(0xFFF6E7D4)
+                        val adminPillBg = when {
+                            isAdminModeActive -> colors.primary
+                            colors.isNothing -> colors.surfaceElevated
+                            colors.isDark -> Color(0xFF2B211B)
+                            else -> Color(0xFFF6E7D4)
                         }
-                        val adminPillFg = if (isAdminModeActive) {
-                            Color(0xFFFFF8F2)
-                        } else if (colors.isDark) {
-                            Color(0xFFF3D18E)
-                        } else {
-                            Color(0xFF9A5B14)
+                        val adminPillFg = when {
+                            isAdminModeActive -> colors.onPrimary
+                            colors.isNothing -> colors.textPrimary
+                            colors.isDark -> Color(0xFFF3D18E)
+                            else -> Color(0xFF9A5B14)
                         }
                         val adminPillBorder = if (isAdminModeActive) {
-                            Color(0x33FFFFFF)
+                            colors.onPrimary.copy(alpha = 0.20f)
                         } else {
                             colors.accentGold.copy(alpha = 0.42f)
                         }
@@ -478,7 +476,7 @@ fun MagazineProfileScreen(
                     MorganHeaderIconButton(
                         icon = if (colors.isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
                         contentDescription = stringResource(R.string.chats_theme_toggle_desc),
-                        tint = if (colors.isDark) Color(0xFFF3D18E) else colors.primary,
+                        tint = if (colors.isNothing) colors.textPrimary else if (colors.isDark) Color(0xFFF3D18E) else colors.primary,
                         buttonSize = 38.dp,
                         iconSize = 18.dp,
                         onClick = {

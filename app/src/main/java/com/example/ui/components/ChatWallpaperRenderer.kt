@@ -540,7 +540,8 @@ fun ChatThemeWallpaper(
                         MorganChatTheme.NOTHING,
                         MorganChatTheme.NOTHING_LIGHT -> drawNothingOsArtwork(
                             compact = compactPreview,
-                            cycle = cycle
+                            cycle = cycle,
+                            isLight = chatTheme == MorganChatTheme.NOTHING_LIGHT
                         )
                     }
                 }
@@ -1076,12 +1077,19 @@ private fun DrawScope.drawRicePaperArtwork(
     }
 }
 
-private fun DrawScope.drawNothingOsArtwork(compact: Boolean, cycle: Float) {
+private fun DrawScope.drawNothingOsArtwork(
+    compact: Boolean,
+    cycle: Float,
+    isLight: Boolean = false
+) {
     val w = size.width
     val h = size.height
     val breath = 0.5f + 0.5f * sin(cycle * TWO_PI * 2f)
     val step = if (compact) 22f else 42f
     val dotR = if (compact) 1.35f else 1.75f
+    val dotBase = if (isLight) Color(0xFFCFCFC7) else COLOR_NOTHING_DOT
+    val dotLit = if (isLight) Color(0xFF8E8E86) else COLOR_NOTHING_DOT_LIT
+    val arcInk = if (isLight) Color(0xFF0B0B0D) else Color.White
     val glyphCenter = Offset(
         w * (if (compact) 0.68f else 0.72f),
         h * (if (compact) 0.30f else 0.24f)
@@ -1101,9 +1109,9 @@ private fun DrawScope.drawNothingOsArtwork(compact: Boolean, cycle: Float) {
             val nearGlyph = distSq < (ringR * 1.9f) * (ringR * 1.9f)
             val wave = if (nearGlyph) (0.35f + 0.65f * breath) else 1f
             val dotColor = if (nearGlyph) {
-                COLOR_NOTHING_DOT_LIT.copy(alpha = 0.42f * wave)
+                dotLit.copy(alpha = (if (isLight) 0.36f else 0.42f) * wave)
             } else {
-                COLOR_NOTHING_DOT.copy(alpha = if ((row + col) % 7 == 0) 0.90f else 0.55f)
+                dotBase.copy(alpha = if ((row + col) % 7 == 0) 0.90f else 0.55f)
             }
             drawCircle(color = dotColor, radius = dotR, center = Offset(x, y))
             x += step
@@ -1117,7 +1125,7 @@ private fun DrawScope.drawNothingOsArtwork(compact: Boolean, cycle: Float) {
     val arcSize = Size(ringR * 2f, ringR * 2f)
     val topLeft = Offset(glyphCenter.x - ringR, glyphCenter.y - ringR)
     drawArc(
-        color = Color.White.copy(alpha = if (compact) 0.22f else 0.13f),
+        color = arcInk.copy(alpha = if (compact) 0.22f else if (isLight) 0.14f else 0.13f),
         startAngle = -75f,
         sweepAngle = 120f,
         useCenter = false,
@@ -1126,7 +1134,7 @@ private fun DrawScope.drawNothingOsArtwork(compact: Boolean, cycle: Float) {
         style = STROKE_NOTHING_RING
     )
     drawArc(
-        color = Color.White.copy(alpha = if (compact) 0.16f else 0.09f),
+        color = arcInk.copy(alpha = if (compact) 0.16f else if (isLight) 0.10f else 0.09f),
         startAngle = 80f,
         sweepAngle = 155f,
         useCenter = false,
@@ -1135,7 +1143,7 @@ private fun DrawScope.drawNothingOsArtwork(compact: Boolean, cycle: Float) {
         style = STROKE_NOTHING_RING
     )
     drawArc(
-        color = Color.White.copy(alpha = (if (compact) 0.72f else 0.42f) * (0.65f + 0.35f * breath)),
+        color = arcInk.copy(alpha = (if (compact) 0.68f else 0.42f) * (0.65f + 0.35f * breath)),
         startAngle = cycle * 360f * 2f,
         sweepAngle = 52f,
         useCenter = false,
@@ -1163,7 +1171,7 @@ private fun DrawScope.drawNothingOsArtwork(compact: Boolean, cycle: Float) {
         val py = h * (0.18f + t * 0.66f)
         val env = sin(t * PI_F).coerceIn(0f, 1f)
         drawCircle(
-            color = if (i == 0) COLOR_NOTHING_RED.copy(alpha = 0.62f * env) else Color.White.copy(alpha = 0.28f * env),
+            color = if (i == 0) COLOR_NOTHING_RED.copy(alpha = 0.62f * env) else arcInk.copy(alpha = 0.28f * env),
             radius = if (compact) 2.2f else 2.8f,
             center = Offset(pipX, py)
         )

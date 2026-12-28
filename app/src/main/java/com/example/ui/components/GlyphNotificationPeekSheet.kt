@@ -143,7 +143,7 @@ fun GlyphNotificationPeekSheet(
                             imageVector = Icons.Rounded.Lock,
                             contentDescription = "Locked",
                             tint = tokens.nothingRed,
-                            modifier = Modifier.size(16.dp).padding(top = 2.dp)
+                            modifier = Modifier.padding(top = 2.dp).size(16.dp)
                         )
                     }
                     Text(

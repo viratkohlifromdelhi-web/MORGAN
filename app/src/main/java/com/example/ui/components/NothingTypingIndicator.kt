@@ -295,7 +295,8 @@ private fun rememberNothingTypingLabel(
 @Composable
 fun NothingMiniTypingPip(
     modifier: Modifier = Modifier,
-    color: Color = Color(0xFFD71921)
+    color: Color = Color(0xFFD71921),
+    tokens: NothingPaletteTokens = nothingTokensFor(MorganTheme.colors.isDark)
 ) {
     val transition = rememberInfiniteTransition(label = "nothing_mini_typing_pip")
     val phase by transition.animateFloat(
@@ -311,7 +312,7 @@ fun NothingMiniTypingPip(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(Color(0xFF0A0A0C))
+            .background(tokens.surfaceCard)
             .border(0.8.dp, color.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
             .padding(horizontal = 3.5.dp, vertical = 2.5.dp)
     ) {

@@ -114,7 +114,7 @@ object GameAudioRecorder {
         currentParticipantNames = participantNames.filter { it.isNotBlank() }.distinct()
         val nowMs = System.currentTimeMillis()
         val safeGame = gameType.trim().ifBlank { "game" }.lowercase(Locale.US)
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(nowMs))
 
         if (effectiveMode == RecordingCaptureMode.CHANNEL_MIX) {
             val res = VoiceCallManager.startCallRecording(appCtx)
@@ -177,27 +177,45 @@ object GameAudioRecorder {
         context: Context,
         outFile: File,
         quality: RecordingQualityPreset
-    ): Result<Unit> = runCatching {
-        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(context)
-        } else {
-            @Suppress("DEPRECATION")
-            MediaRecorder()
+    ): Result<Unit> {
+        val attempts = listOf(
+            quality.sampleRateHz to quality.bitrateKbps * 1000,
+            44_100 to 128_000
+        ).distinct()
+        var lastError: Throwable? = null
+        for ((sampleRate, bitRate) in attempts) {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            try {
+                recorder.apply {
+                    setAudioSource(MediaRecorder.AudioSource.MIC)
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioSamplingRate(sampleRate)
+                    setAudioEncodingBitRate(bitRate)
+                    setAudioChannels(1)
+                    setMaxDuration(0) // Explicitly ZERO app-level duration cap
+                    setMaxFileSize(0L) // Explicitly ZERO app-level size cap
+                    setOutputFile(outFile.absolutePath)
+                    prepare()
+                    start()
+                }
+                mediaRecorder = recorder
+                return Result.success(Unit)
+            } catch (err: Throwable) {
+                lastError = err
+                runCatching { recorder.reset() }
+                runCatching { recorder.release() }
+                runCatching { if (outFile.exists()) outFile.delete() }
+                Log.w(TAG, "AAC recorder start failed at ${sampleRate}Hz/${bitRate / 1000}kbps: ${err.message}")
+                if (err is SecurityException) break
+            }
         }
-        recorder.apply {
-            setAudioSource(MediaRecorder.AudioSource.MIC)
-            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            setAudioSamplingRate(quality.sampleRateHz)
-            setAudioEncodingBitRate(quality.bitrateKbps * 1000)
-            setAudioChannels(1)
-            setMaxDuration(0) // Explicitly ZERO app-level duration cap
-            setMaxFileSize(0L) // Explicitly ZERO app-level size cap
-            setOutputFile(outFile.absolutePath)
-            prepare()
-            start()
-        }
-        mediaRecorder = recorder
+        return Result.failure(lastError ?: IllegalStateException("Could not start AAC mic recording."))
     }
 
     @SuppressLint("MissingPermission")
@@ -224,22 +242,32 @@ object GameAudioRecorder {
         wavPaused.set(false)
         wavStopping.set(false)
         audioRecord = record
-        record.startRecording()
+        try {
+            record.startRecording()
+        } catch (err: Throwable) {
+            audioRecord = null
+            runCatching { record.release() }
+            throw err
+        }
 
         wavWriterJob = scope.launch {
             var totalDataBytes = 0L
             RandomAccessFile(outFile, "rw").use { raf ->
-                // Placeholder 44-byte WAV header
+                // Placeholder 44-byte WAV header, finalized in finally block.
                 raf.write(ByteArray(44))
                 val buf = ByteArray(minBuf)
-                while (isActive && !wavStopping.get()) {
-                    val read = record.read(buf, 0, buf.size)
-                    if (read > 0 && !wavPaused.get()) {
-                        raf.write(buf, 0, read)
-                        totalDataBytes += read
+                try {
+                    while (isActive && !wavStopping.get()) {
+                        val read = runCatching { record.read(buf, 0, buf.size) }.getOrDefault(-1)
+                        if (read < 0) break
+                        if (read > 0 && !wavPaused.get()) {
+                            raf.write(buf, 0, read)
+                            totalDataBytes += read
+                        }
                     }
+                } finally {
+                    runCatching { writeWavHeader(raf, totalDataBytes, sampleRateHz, 1, 16) }
                 }
-                writeWavHeader(raf, totalDataBytes, sampleRateHz, 1, 16)
             }
         }
     }
@@ -287,6 +315,7 @@ object GameAudioRecorder {
         var finalPath = current.filePath
         var finalExt = current.quality.extension
         var finalMime = current.quality.mimeType
+        var stopFailed = false
 
         if (current.mode == RecordingCaptureMode.CHANNEL_MIX) {
             val saved = VoiceCallManager.stopCallRecording(exportToMediaStore = false)
@@ -298,23 +327,46 @@ object GameAudioRecorder {
             clearActiveRecorderPresence()
         } else if (current.quality == RecordingQualityPreset.LOSSLESS_WAV) {
             wavStopping.set(true)
-            runCatching { audioRecord?.stop() }
-            runCatching { audioRecord?.release() }
+            val rec = audioRecord
+            val job = wavWriterJob
             audioRecord = null
-            runCatching { wavWriterJob?.cancel() }
             wavWriterJob = null
+            runCatching { rec?.stop() }
+            // Wait briefly for wavWriterJob to flush trailing PCM bytes & finalize the 44-byte RIFF header.
+            if (job != null) {
+                runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.withTimeoutOrNull(2500L) { job.join() }
+                    }
+                }
+                if (job.isActive) runCatching { job.cancel() }
+            }
+            runCatching { rec?.release() }
         } else {
-            runCatching { mediaRecorder?.stop() }
-                .onFailure { Log.w(TAG, "MediaRecorder stop warning: ${it.message}") }
-            runCatching { mediaRecorder?.release() }
+            val rec = mediaRecorder
             mediaRecorder = null
+            runCatching { rec?.stop() }
+                .onFailure {
+                    stopFailed = true
+                    Log.w(TAG, "MediaRecorder stop warning: ${it.message}")
+                }
+            runCatching { rec?.release() }
         }
 
         RecordingForegroundService.stop(appCtx)
-        _sessionState.value = ActiveRecordingSessionState()
 
         val file = File(finalPath)
         val sizeBytes = if (file.exists()) file.length() else 0L
+        if (current.mode == RecordingCaptureMode.MIC_ONLY && (sizeBytes <= 0L || (stopFailed && sizeBytes <= 44L))) {
+            runCatching { if (file.exists()) file.delete() }
+            _sessionState.value = ActiveRecordingSessionState(
+                errorMessage = "Recording was too short or empty to save."
+            )
+            return null
+        }
+
+        _sessionState.value = ActiveRecordingSessionState()
+
         val cleanGameLabel = current.gameType.replace('_', ' ').lowercase(Locale.US)
             .replaceFirstChar { it.uppercaseChar() }
         val codeSuffix = if (current.roomCode.isNotBlank()) " #${current.roomCode}" else ""
@@ -335,6 +387,27 @@ object GameAudioRecorder {
         )
         _pendingSave.value = staged
         return staged
+    }
+
+    /**
+     * Stops an active recording and saves it directly into the local Music Vault manifest.
+     * Used during task removal (`onTaskRemoved`) so recordings survive process termination.
+     */
+    fun stopAndSaveLocallyBlocking(context: Context): VaultRecordingItem? {
+        val staged = stopAndStage(context) ?: return null
+        val saved = VaultRecordingRepository.saveLocalRecordingBlocking(
+            context = context,
+            pending = staged,
+            editedTitle = staged.suggestedTitle,
+            recorderUsername = FirebaseProvider.getAuth().getOrNull()?.currentUser?.displayName
+                ?.ifBlank { "me" } ?: "me",
+            recorderPhotoUrl = FirebaseProvider.getAuth().getOrNull()?.currentUser?.photoUrl?.toString().orEmpty(),
+            linkToMatch = staged.matchId.isNotBlank()
+        ).getOrNull()
+        if (saved != null) {
+            _pendingSave.value = null
+        }
+        return saved
     }
 
     fun dismissPendingSave(deleteFile: Boolean = false) {

@@ -512,7 +512,8 @@ fun ProfileModalSheet(
     onSignOut: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val isDarkPreview = themeSettings.themeMode != ThemeMode.OAT_LIGHT
+    val isDarkPreview = themeSettings.themeMode != ThemeMode.OAT_LIGHT &&
+        themeSettings.themeMode != ThemeMode.NOTHING_LIGHT
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -804,7 +805,8 @@ fun ProfileModalSheet(
                     Triple(ThemeMode.DUNE, ThemeMode.DUNE.fullTitle, Icons.Outlined.DarkMode),
                     Triple(ThemeMode.LOTR, ThemeMode.LOTR.fullTitle, Icons.Outlined.DarkMode),
                     Triple(ThemeMode.INCEPTION, ThemeMode.INCEPTION.fullTitle, Icons.Outlined.DarkMode),
-                    Triple(ThemeMode.NOTHING, ThemeMode.NOTHING.fullTitle, Icons.Outlined.DarkMode)
+                    Triple(ThemeMode.NOTHING, ThemeMode.NOTHING.fullTitle, Icons.Outlined.DarkMode),
+                    Triple(ThemeMode.NOTHING_LIGHT, ThemeMode.NOTHING_LIGHT.fullTitle, Icons.Outlined.LightMode)
                 )
                 options.forEach { (mode, label, _) ->
                     val modePalette = morganColorsForMode(mode)

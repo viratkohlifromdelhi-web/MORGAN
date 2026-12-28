@@ -188,6 +188,9 @@ fun LudoInGameChatBottomBar(
     var showSoundboardStrip by remember { mutableStateOf(false) }
     val hasUnreadGlow = unreadCount > 0 && !isExpanded
 
+    val isNothing = colors.isNothing
+    val nothingTokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
+    val amberAccent = if (colors.isDark) Color(0xFFF59E0B) else Color(0xFFD97706)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -195,12 +198,20 @@ fun LudoInGameChatBottomBar(
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            color = if (colors.isDark) Color(0xF526221E) else colors.surface.copy(alpha = 0.98f),
+            color = if (isNothing) {
+                nothingTokens.surfaceCard.copy(alpha = 0.96f)
+            } else if (colors.isDark) {
+                Color(0xF526221E)
+            } else {
+                colors.surface.copy(alpha = 0.98f)
+            },
             shape = RoundedCornerShape(25.dp),
             border = BorderStroke(
                 width = 1.dp,
                 color = if (showSoundboardStrip) {
-                    Color(0xFFF59E0B).copy(alpha = 0.65f)
+                    amberAccent.copy(alpha = 0.65f)
+                } else if (isNothing) {
+                    nothingTokens.hairline
                 } else if (colors.isDark) {
                     Color(0x24F5F0E6)
                 } else {
@@ -722,7 +733,8 @@ fun LudoInGameChatModalSheet(
                 Surface(
                     shape = CircleShape,
                     color = colors.accentGold.copy(alpha = if (colors.isDark) 0.14f else 0.16f),
-                    border = BorderStroke(0.8.dp, colors.accentGold.copy(alpha = 0.42f))
+                    border = BorderStroke(0.8.dp, colors.accentGold.copy(alpha = 0.42f)),
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -742,7 +754,8 @@ fun LudoInGameChatModalSheet(
                                 fontSize = 11.sp
                             ),
                             color = colors.accentGold,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1124,6 +1137,20 @@ private fun formatRoomChatTime(ts: Long): String {
     }.getOrDefault("")
 }
 
+private fun readableSeatTextColor(seatColor: Color, isDark: Boolean): Color {
+    val luma = 0.299f * seatColor.red + 0.587f * seatColor.green + 0.114f * seatColor.blue
+    return if (!isDark && luma > 0.58f) {
+        Color(
+            red = seatColor.red * 0.62f,
+            green = seatColor.green * 0.62f,
+            blue = seatColor.blue * 0.62f,
+            alpha = 1f
+        )
+    } else {
+        seatColor
+    }
+}
+
 @Composable
 private fun LudoReplyPreviewBanner(
     replyTarget: LudoChatMessage,
@@ -1131,6 +1158,7 @@ private fun LudoReplyPreviewBanner(
 ) {
     val colors = MorganTheme.colors
     val seat = LudoSeat.fromIndex(replyTarget.seat)
+    val seatLabelColor = readableSeatTextColor(seat.color, colors.isDark)
     val preview = if (replyTarget.isStickerOrGif) "Sticker" else replyTarget.text.take(64)
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1157,7 +1185,7 @@ private fun LudoReplyPreviewBanner(
                 Text(
                     text = "Replying to ${replyTarget.senderName.ifBlank { seat.label }}",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = seat.color,
+                    color = seatLabelColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1227,6 +1255,7 @@ private fun LudoChatRow(
     }
 
     val seat = LudoSeat.fromIndex(message.seat)
+    val seatLabelColor = readableSeatTextColor(seat.color, colors.isDark)
     val isMine = currentUserUid.isNotBlank() && message.senderUid == currentUserUid
     val context = LocalContext.current
     val mediaUrl = message.resolvedStickerOrMediaUrl
@@ -1256,7 +1285,7 @@ private fun LudoChatRow(
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp
                     ),
-                    color = seat.color,
+                    color = seatLabelColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 6.dp)
@@ -1377,7 +1406,7 @@ private fun LudoChatRow(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(
-                                            if (isMine) Color.Black.copy(alpha = 0.18f)
+                                            if (isMine) colors.onPrimary.copy(alpha = 0.12f)
                                             else colors.canvas.copy(alpha = 0.55f)
                                         )
                                         .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1388,12 +1417,12 @@ private fun LudoChatRow(
                                         modifier = Modifier
                                             .size(width = 2.5.dp, height = 18.dp)
                                             .clip(CircleShape)
-                                            .background(if (isMine) Color.White.copy(alpha = 0.85f) else seat.color)
+                                            .background(if (isMine) colors.onPrimary.copy(alpha = 0.85f) else seat.color)
                                     )
                                     Text(
                                         text = "${message.replyToSender.ifBlank { "Player" }}: ${message.replyToPreview}",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                        color = if (isMine) Color.White.copy(alpha = 0.82f) else colors.textSecondary,
+                                        color = if (isMine) colors.onPrimary.copy(alpha = 0.82f) else colors.textSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1440,6 +1469,7 @@ private fun LudoChatRow(
 @Composable
 fun LudoDockedChatPanel(
     chatMessagesFlow: StateFlow<List<LudoChatMessage>>,
+    currentUserUid: String = "",
     replyTarget: LudoChatMessage? = null,
     onClearReplyTarget: () -> Unit = {},
     onSelectReplyTarget: (LudoChatMessage) -> Unit = {},
@@ -1464,8 +1494,9 @@ fun LudoDockedChatPanel(
     }
     val density = LocalDensity.current
     val imeBottom = WindowInsets.ime.getBottom(density)
+    val latestMsgId = chatMessages.lastOrNull()?.id
 
-    LaunchedEffect(imeBottom, chatMessages.size) {
+    LaunchedEffect(imeBottom, latestMsgId) {
         if (chatMessages.isNotEmpty()) {
             listState.animateScrollToItem(chatMessages.lastIndex)
         }
@@ -1554,6 +1585,7 @@ fun LudoDockedChatPanel(
                         items(chatMessages, key = { it.id }) { msg ->
                             LudoChatRow(
                                 message = msg,
+                                currentUserUid = currentUserUid,
                                 onTapToReply = { onSelectReplyTarget(msg) }
                             )
                         }

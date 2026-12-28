@@ -23,17 +23,12 @@ object LudoUniversalFairnessGuard {
     enum class GuardrailProfile {
         /** Standard & Plot-Twist: Outlier-only six net + Multi-piece deployment + Graduated endgame + Invalid cap */
         FULL_ORGANIC,
-        /** Fair Dice Deck: Anti-softlock caps only (5-turn invalid cap + 6-turn home-stretch stall cap) */
+        /** Fair Dice Deck: Anti-softlock caps only (player-count-scaled invalid cap + home-stretch stall cap) */
         ANTI_SOFTLOCK_ONLY,
-        /** Pure Xoshiro256++: Zero artificial nudges; sync stats/counters only */
+        /** Pure Xoshiro256++: Zero artificial nudges; enforce triple-6 block & sync stats/counters only */
         NONE
     }
 
-    private const val OUTLIER_MIN_TOTAL_ROLLS = 20
-    private const val OUTLIER_SIX_GAP = 4
-    private const val HOME_STRETCH_MIN = 51
-    private const val HOME_STRETCH_MAX = 55
-    private const val DECISIVE_LEAD_STEPS = 18
     private const val TRAILING_BIG_MIN_ROLLS = 15
     private const val TRAILING_BIG_GAP_RATIO = 0.28f
 
@@ -49,19 +44,199 @@ object LudoUniversalFairnessGuard {
         profile: GuardrailProfile = GuardrailProfile.FULL_ORGANIC,
         rng: Xoshiro256PlusPlus? = null,
         isSixPlayer: Boolean = false
-    ): DirectorLudoDiceEngine.DirectorRollResult {
-        val finalDice = baseResult.dice.coerceIn(1, 6)
+    ): DirectorLudoDiceEngine.DirectorRollResult = applyGuardrailsInternal(
+        baseResult = baseResult,
+        preRollGame = preRollGame,
+        seat = seat,
+        uid = uid,
+        activeSeats = activeSeats,
+        activeUids = activeUids,
+        profile = profile,
+        rng = rng,
+        isSixPlayer = isSixPlayer,
+        alreadyPaced = false
+    )
 
-        // All board-aware/position-aware dice guardrails (outlier six net, pity 6 forcing,
-        // multi-piece deployment curve, graduated home-stretch forcing, invalid-move caps)
-        // have been removed. Rolls come strictly from LudoDiceRng's board-blind 18-die shoe.
+    internal fun applyGuardrailsInternal(
+        baseResult: DirectorLudoDiceEngine.DirectorRollResult,
+        preRollGame: LudoGameState,
+        seat: Int,
+        uid: String,
+        activeSeats: List<Int>,
+        activeUids: List<String>,
+        profile: GuardrailProfile = GuardrailProfile.FULL_ORGANIC,
+        rng: Xoshiro256PlusPlus? = null,
+        isSixPlayer: Boolean = false,
+        alreadyPaced: Boolean = false
+    ): DirectorLudoDiceEngine.DirectorRollResult {
+        val playerCount = activeSeats.distinct().size.coerceIn(2, 6)
+        val bigBoard = isSixPlayer || playerCount >= 5
+        val pacing = LudoPacingProfile.forPlayerCount(playerCount, isSixPlayerBoard = bigBoard)
+        val homeStep = LudoEngine.homeStep(bigBoard)
+        val homeLaneStart = LudoEngine.homeLaneStartStep(bigBoard)
+        val homeLaneEnd = LudoEngine.homeLaneEndStep(bigBoard)
+        val blockSix = preRollGame.consecutiveSixes >= 2
         val preRng = preRollGame.rngState
+
+        var finalDice = baseResult.dice.coerceIn(1, 6)
+        var flavorTag = baseResult.flavorTag
+        var assistedDelta = 0
+
+        // Hard safety invariant: never allow a 3rd consecutive 6 regardless of mode.
+        if (blockSix && finalDice == 6) {
+            val validNonSix = (1..5).filter {
+                LudoEngine.getValidTokenIndices(preRollGame, seat, it, bigBoard).isNotEmpty()
+            }.ifEmpty { (1..5).toList() }
+            val pickIdx = rng?.nextInt(validNonSix.size) ?: secureRandom.nextInt(validNonSix.size)
+            finalDice = validNonSix[pickIdx]
+        }
+
+        if (profile != GuardrailProfile.NONE && !alreadyPaced) {
+            val myTokens = preRollGame.tokensForSeat(seat)
+            val myUnfinished = myTokens.filter { it < homeStep }
+            val inHomeStretchEndgame = myUnfinished.isNotEmpty() &&
+                myUnfinished.all { it in homeLaneStart..homeLaneEnd }
+            val validFaces = (1..6).filter { d ->
+                !(blockSix && d == 6) &&
+                    LudoEngine.getValidTokenIndices(preRollGame, seat, d, bigBoard).isNotEmpty()
+            }
+            val isDecisiveLead = isDecisiveLead(preRollGame, seat, activeSeats, pacing.decisiveLeadSteps, bigBoard)
+
+            // Anti-softlock Rule A (BOTH FULL_ORGANIC and ANTI_SOFTLOCK_ONLY):
+            // Graduated home-stretch exact-roll stall breaker.
+            val homeStall = preRng.homeStretchStallTurns[uid] ?: 0
+            if (inHomeStretchEndgame && validFaces.isNotEmpty()) {
+                val targetProb = pacing.homeStretchExactTargetProbability(
+                    stallTurns = homeStall,
+                    validFaceCount = validFaces.size,
+                    isDecisiveLead = isDecisiveLead
+                )
+                if (targetProb != null && finalDice !in validFaces) {
+                    val weights = DoubleArray(6) { if (blockSix && it == 5) 0.0 else 1.0 / 6.0 }
+                    liftFaceSubsetToTarget(weights, validFaces, targetProb)
+                    if (blockSix) weights[5] = 0.0
+                    normalizeWeights(weights)
+                    val resampled = sampleFromWeights(weights, rng)
+                    if (resampled in validFaces) {
+                        finalDice = resampled
+                        flavorTag = "STALL_BREAKER"
+                        assistedDelta = 1
+                    }
+                }
+            } else {
+                // Anti-softlock Rule B (non-endgame invalid-turn drought cap).
+                val invalidStreak = preRng.consecutiveInvalidTurns[uid] ?: 0
+                val invalidTarget = pacing.invalidTurnTargetProbability(invalidStreak, isDecisiveLead)
+                if (invalidTarget != null && validFaces.isNotEmpty() && finalDice !in validFaces) {
+                    val weights = DoubleArray(6) { if (blockSix && it == 5) 0.0 else 1.0 / 6.0 }
+                    liftFaceSubsetToTarget(weights, validFaces, invalidTarget)
+                    if (blockSix) weights[5] = 0.0
+                    normalizeWeights(weights)
+                    val resampled = sampleFromWeights(weights, rng)
+                    if (resampled in validFaces) {
+                        finalDice = resampled
+                        flavorTag = if (validFaces == listOf(6)) "UNLOCK_BOOST" else "STALL_BREAKER"
+                        assistedDelta = 1
+                    }
+                } else if (profile == GuardrailProfile.FULL_ORGANIC && !blockSix) {
+                    val myRolls = preRng.playerRollCount[uid] ?: 0
+                    val rollsSinceSix = preRng.rollsSinceSix[uid] ?: (preRollGame.pity[uid] ?: 0)
+                    val activeOut = myTokens.count { it in LudoEngine.START_STEP..homeLaneEnd }
+                    val opponentFinishing = isAnyOpponentInHomeStretchEndgame(
+                        game = preRollGame,
+                        seat = seat,
+                        activeSeats = activeSeats,
+                        isSixPlayer = bigBoard
+                    )
+                    if (myRolls >= pacing.openingGraceRolls) {
+                        val unlockTarget = pacing.unlockSixTargetProbability(rollsSinceSix, activeOut)
+                        if (unlockTarget != null && myTokens.any { it == LudoEngine.BASE_STEP } && finalDice != 6) {
+                            val weights = DoubleArray(6) { 1.0 / 6.0 }
+                            setFaceSixTarget(weights, unlockTarget)
+                            if (sampleFromWeights(weights, rng) == 6) {
+                                finalDice = 6
+                                flavorTag = "UNLOCK_BOOST"
+                                assistedDelta = 1
+                            }
+                        } else if (!opponentFinishing &&
+                            preRng.totalMatchRolls >= pacing.comebackMinTotalRolls &&
+                            activeUids.size >= 2
+                        ) {
+                            val mySixes = preRng.sixCount[uid] ?: 0
+                            val otherSixes = activeUids.filter { it != uid }.map { preRng.sixCount[it] ?: 0 }
+                            if (otherSixes.isNotEmpty()) {
+                                val avgOther = otherSixes.average()
+                                val diff = mySixes - avgOther
+                                val myProg = normalizedProgress(myTokens, homeStep)
+                                val runnerUpProg = activeSeats
+                                    .filter { it != seat && it !in preRollGame.finishOrder }
+                                    .maxOfOrNull { normalizedProgress(preRollGame.tokensForSeat(it), homeStep) } ?: 0.0
+                                if (diff >= pacing.leaderSixGapThreshold &&
+                                    myProg - runnerUpProg >= pacing.leaderSoftenGap &&
+                                    finalDice == 6
+                                ) {
+                                    // Gentle runaway softening: only 28% chance to convert excess leader 6 into 1..5
+                                    val draw = rng?.nextDouble() ?: secureRandom.nextDouble()
+                                    if (draw < 0.28) {
+                                        val weights = DoubleArray(6) { if (it == 5) 0.0 else 1.0 / 5.0 }
+                                        finalDice = sampleFromWeights(weights, rng)
+                                        flavorTag = ""
+                                    }
+                                } else if (-diff >= pacing.leaderSixGapThreshold &&
+                                    runnerUpProg - myProg >= pacing.comebackProgressGap &&
+                                    finalDice != 6
+                                ) {
+                                    val draw = rng?.nextDouble() ?: secureRandom.nextDouble()
+                                    if (draw < 0.14) {
+                                        finalDice = 6
+                                        flavorTag = "COMEBACK"
+                                        assistedDelta = 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sync counters cleanly (adjust sixCount/rollsSinceSix if guardrail modified the face).
+        val adjustedSixDiff = (if (finalDice == 6) 1 else 0) - (if (baseResult.dice == 6) 1 else 0)
+        val syncedSixCount = if (adjustedSixDiff != 0) {
+            val prev = baseResult.nextRngState.sixCount[uid] ?: (preRng.sixCount[uid] ?: 0)
+            baseResult.nextRngState.sixCount + (uid to (prev + adjustedSixDiff).coerceAtLeast(0))
+        } else {
+            baseResult.nextRngState.sixCount
+        }
+        val syncedRollsSinceSix = if (finalDice != baseResult.dice) {
+            val nextSince = if (finalDice == 6) 0 else ((preRng.rollsSinceSix[uid] ?: 0) + 1)
+            baseResult.nextRngState.rollsSinceSix + (uid to nextSince)
+        } else {
+            baseResult.nextRngState.rollsSinceSix
+        }
+        val syncedAssisted = if (assistedDelta > 0) {
+            baseResult.nextRngState.assistedCount + (
+                uid to ((baseResult.nextRngState.assistedCount[uid] ?: 0) + assistedDelta)
+                )
+        } else {
+            baseResult.nextRngState.assistedCount
+        }
+        val syncedRecent = if (finalDice != baseResult.dice) {
+            val prevRecent = preRng.recentRolls[uid].orEmpty().filter { it in 1..6 }
+            baseResult.nextRngState.recentRolls + (
+                uid to (prevRecent + finalDice).takeLast(LudoDiceRng.RECENT_HISTORY_LIMIT)
+                )
+        } else {
+            baseResult.nextRngState.recentRolls
+        }
+
         val synchronizedRng = baseResult.nextRngState.copy(
             totalMatchRolls = max(preRng.totalMatchRolls + 1, baseResult.nextRngState.totalMatchRolls),
             playerRollCount = baseResult.nextRngState.playerRollCount,
-            sixCount = baseResult.nextRngState.sixCount,
-            rollsSinceSix = baseResult.nextRngState.rollsSinceSix,
-            recentRolls = baseResult.nextRngState.recentRolls,
+            sixCount = syncedSixCount,
+            rollsSinceSix = syncedRollsSinceSix,
+            recentRolls = syncedRecent,
+            assistedCount = syncedAssisted,
             consecutiveInvalidTurns = preRng.consecutiveInvalidTurns,
             homeStretchStallTurns = preRng.homeStretchStallTurns
         )
@@ -69,8 +244,68 @@ object LudoUniversalFairnessGuard {
         return DirectorLudoDiceEngine.DirectorRollResult(
             dice = finalDice,
             nextRngState = synchronizedRng,
-            flavorTag = baseResult.flavorTag
+            flavorTag = if (flavorTag.isBlank() && finalDice == 6) "SIX" else flavorTag
         )
+    }
+
+    /**
+     * Normalized seat progress in `0.0..1.0` where base tokens count as `0` and Home counts as `homeStep`.
+     */
+    fun normalizedProgress(tokens: List<Int>, homeStep: Int): Double {
+        if (tokens.isEmpty() || homeStep <= 0) return 0.0
+        val maxTotal = (tokens.size * homeStep).toDouble()
+        val sum = tokens.sumOf { if (it < 0) 0 else it.coerceAtMost(homeStep) }
+        return (sum.toDouble() / maxTotal).coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * Returns true when any active unfinished opponent has all remaining tokens inside the home
+     * lane (`homeLaneStart..homeLaneEnd`) or has a single unfinished token within 6 steps of Home.
+     * Comeback boosts MUST be disabled whenever this returns true so deserved wins stay fair.
+     */
+    fun isAnyOpponentInHomeStretchEndgame(
+        game: LudoGameState,
+        seat: Int,
+        activeSeats: List<Int>,
+        isSixPlayer: Boolean = false
+    ): Boolean {
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
+        val laneStart = LudoEngine.homeLaneStartStep(isSixPlayer)
+        val laneEnd = LudoEngine.homeLaneEndStep(isSixPlayer)
+        return activeSeats.any { opp ->
+            if (opp == seat || opp in game.finishOrder) return@any false
+            val oppUnfinished = game.tokensForSeat(opp).filter { it < homeStep }
+            oppUnfinished.isNotEmpty() && (
+                oppUnfinished.all { it in laneStart..laneEnd } ||
+                    (oppUnfinished.size == 1 && oppUnfinished.first() >= homeStep - 6)
+                )
+        }
+    }
+
+    /**
+     * Returns true when [seat] leads the closest unfinished opponent by at least [leadStepsThreshold]
+     * total remaining steps.
+     */
+    fun isDecisiveLead(
+        game: LudoGameState,
+        seat: Int,
+        activeSeats: List<Int>,
+        leadStepsThreshold: Int,
+        isSixPlayer: Boolean = false
+    ): Boolean {
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
+        fun remainingSteps(s: Int): Int = game.tokensForSeat(s).sumOf { step ->
+            when {
+                step >= homeStep -> 0
+                step < 0 -> homeStep + 1
+                else -> (homeStep - step).coerceAtLeast(0)
+            }
+        }
+        val myRem = remainingSteps(seat)
+        val bestOppRem = activeSeats
+            .filter { it != seat && it !in game.finishOrder }
+            .minOfOrNull { remainingSteps(it) } ?: return false
+        return (bestOppRem - myRem) >= leadStepsThreshold
     }
 
     /**
