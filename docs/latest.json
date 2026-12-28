@@ -1,14 +1,23 @@
 {
-  "versionCode": 160,
-  "versionName": "2.31",
-  "fileName": "Morgan-v2.31-b160.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-160/Morgan-v2.31-b160.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-160/Morgan-v2.31-b160.apk",
+  "versionCode": 161,
+  "versionName": "2.34",
+  "fileName": "Morgan-v2.34-b161.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.34-161/Morgan-v2.34-b161.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.34-161/Morgan-v2.34-b161.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(chess): support prior position history in evaluation and refine chat scrolling",
-  "publishedAt": "2026-12-28T08:58:28Z",
-  "publishedAtIst": "28 Dec 2026, 02:28 PM IST",
+  "releaseNotes": "feat(audio): add uncapped high-quality game audio recorder and service\n\nIntroduce `GameAudioRecorder` and `RecordingForegroundService` to support continuous, uncapped in-game audio recordings using microphone capture and foreground service persistence. Also add UI options for glyph controls and message type handling for vault recordings.",
+  "publishedAt": "2026-12-28T12:49:02Z",
+  "publishedAtIst": "28 Dec 2026, 06:19 PM IST",
   "history": [
+    {
+      "versionName": "2.34",
+      "versionCode": 161,
+      "fileName": "Morgan-v2.34-b161.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.34-161/Morgan-v2.34-b161.apk",
+      "timestampIso": "2026-12-28T12:49:02Z",
+      "timestampIst": "28 Dec 2026, 06:19 PM IST",
+      "summary": "feat(audio): add uncapped high-quality game audio recorder and service\n\nIntroduce `GameAudioRecorder` and `RecordingForegroundService` to support continuous, uncapped in-game audio recordings using microphone capture and foreground service persistence. Also add UI options for glyph controls and message type handling for vault recordings."
+    },
     {
       "versionName": "2.31",
       "versionCode": 160,
