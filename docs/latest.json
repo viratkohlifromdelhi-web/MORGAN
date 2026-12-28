@@ -1,14 +1,23 @@
 {
-  "versionCode": 159,
+  "versionCode": 160,
   "versionName": "2.31",
-  "fileName": "Morgan-v2.31-b159.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-159/Morgan-v2.31-b159.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-159/Morgan-v2.31-b159.apk",
+  "fileName": "Morgan-v2.31-b160.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-160/Morgan-v2.31-b160.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-160/Morgan-v2.31-b160.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(call): add screen recording and mute options for incoming calls",
-  "publishedAt": "2026-12-28T07:56:27Z",
-  "publishedAtIst": "28 Dec 2026, 01:26 PM IST",
+  "releaseNotes": "feat(chess): support prior position history in evaluation and refine chat scrolling",
+  "publishedAt": "2026-12-28T08:58:28Z",
+  "publishedAtIst": "28 Dec 2026, 02:28 PM IST",
   "history": [
+    {
+      "versionName": "2.31",
+      "versionCode": 160,
+      "fileName": "Morgan-v2.31-b160.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-160/Morgan-v2.31-b160.apk",
+      "timestampIso": "2026-12-28T08:58:28Z",
+      "timestampIst": "28 Dec 2026, 02:28 PM IST",
+      "summary": "feat(chess): support prior position history in evaluation and refine chat scrolling"
+    },
     {
       "versionName": "2.31",
       "versionCode": 159,
