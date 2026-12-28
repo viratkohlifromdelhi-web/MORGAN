@@ -95,6 +95,9 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
     val colors = MorganTheme.colors
     val cinematic = colors.isCinematicTheme
     val isNothing = colors.isNothing
+    val isNothingDark = isNothing && colors.isDark
+    val isNothingLight = isNothing && !colors.isDark
+    val nothingTokens = nothingTokensFor(colors.isDark)
     val banner = gameHubBanners[safeIndex]
     val accent by animateColorAsState(
         targetValue = when {
@@ -107,7 +110,8 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
     )
     val accent2 by animateColorAsState(
         targetValue = when {
-            isNothing -> Color(0xFFE5E5EA)
+            isNothingLight -> nothingTokens.inkSecondary
+            isNothingDark -> Color(0xFFE5E5EA)
             cinematic -> colors.accentGold
             else -> banner.secondaryTint
         },
@@ -115,12 +119,14 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
         label = "hub_accent2"
     )
     val stageBg = when {
-        isNothing -> Color(0xFF000000)
+        isNothingLight -> nothingTokens.surfaceCard
+        isNothingDark -> Color(0xFF000000)
         cinematic -> colors.canvas
         else -> Color(0xFF10131C)
     }
     val dockBg = when {
-        isNothing -> Color(0xFF08080A)
+        isNothingLight -> nothingTokens.bgBase
+        isNothingDark -> Color(0xFF08080A)
         cinematic -> colors.surface
         else -> Color(0xFF161B27)
     }
@@ -135,7 +141,8 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
             .border(
                 width = 1.dp,
                 brush = if (isNothing) {
-                    Brush.linearGradient(listOf(Color(0xFF2A2A2E), Color(0xFF2A2A2E)))
+                    val b = if (isNothingLight) nothingTokens.hairlineStrong else Color(0xFF2A2A2E)
+                    Brush.linearGradient(listOf(b, b))
                 } else {
                     Brush.linearGradient(
                         listOf(
@@ -156,7 +163,8 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
                 .heightIn(min = 152.dp)
                 .background(
                     if (isNothing) {
-                        Brush.linearGradient(listOf(Color(0xFF000000), Color(0xFF060608)))
+                        val endBg = if (isNothingLight) nothingTokens.surfaceElevated else Color(0xFF060608)
+                        Brush.linearGradient(listOf(stageBg, endBg))
                     } else {
                         Brush.linearGradient(
                             0f to stageBg,
@@ -217,10 +225,18 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
                     // Eyebrow index badge
                     Surface(
                         shape = if (isNothing) RoundedCornerShape(6.dp) else CircleShape,
-                        color = if (isNothing) Color(0xFF121214) else accent.copy(alpha = 0.16f),
+                        color = when {
+                            isNothingLight -> nothingTokens.surfaceElevated
+                            isNothingDark -> Color(0xFF121214)
+                            else -> accent.copy(alpha = 0.16f)
+                        },
                         border = BorderStroke(
                             1.dp,
-                            if (isNothing) Color(0xFF2A2A2E) else accent.copy(alpha = 0.42f)
+                            when {
+                                isNothingLight -> nothingTokens.hairlineStrong
+                                isNothingDark -> Color(0xFF2A2A2E)
+                                else -> accent.copy(alpha = 0.42f)
+                            }
                         )
                     ) {
                         Row(
@@ -237,7 +253,11 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
                             Text(
                                 text = "GAME 0${safeIndex + 1} · ${banner.name.uppercase()}",
                                 fontFamily = if (isNothing) DotGothicFontFamily else BodyFontFamily,
-                                color = if (isNothing) Color(0xFFF5F5F5) else accent,
+                                color = when {
+                                    isNothingLight -> nothingTokens.inkPrimary
+                                    isNothingDark -> Color(0xFFF5F5F5)
+                                    else -> accent
+                                },
                                 fontSize = 10.sp,
                                 letterSpacing = 1.6.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -248,7 +268,11 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
 
                     Text(
                         text = if (isNothing) banner.title.uppercase() else banner.title,
-                        color = if (isNothing) Color(0xFFFFFFFF) else Color(0xFFFFF8E8),
+                        color = when {
+                            isNothingLight -> nothingTokens.inkPrimary
+                            isNothingDark -> Color(0xFFFFFFFF)
+                            else -> Color(0xFFFFF8E8)
+                        },
                         fontFamily = if (isNothing) DotGothicFontFamily else MorganEditorial,
                         fontSize = if (isNothing) 24.sp else 28.sp,
                         lineHeight = if (isNothing) 28.sp else 31.sp,
@@ -266,7 +290,11 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
 
                     Text(
                         text = banner.tagline,
-                        color = if (isNothing) Color(0xFF9A9A9E) else Color(0xFFD8D5CC),
+                        color = when {
+                            isNothingLight -> nothingTokens.inkSecondary
+                            isNothingDark -> Color(0xFF9A9A9E)
+                            else -> Color(0xFFD8D5CC)
+                        },
                         fontSize = 12.5.sp,
                         lineHeight = 17.sp,
                         maxLines = 2,
@@ -279,7 +307,14 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         HeroMetaChip(text = banner.playersLabel, tint = accent)
-                        HeroMetaChip(text = "4-DIGIT CODE", tint = if (isNothing) Color(0xFFD0D0D5) else Color(0xFFE8E2D2))
+                        HeroMetaChip(
+                            text = "4-DIGIT CODE",
+                            tint = when {
+                                isNothingLight -> nothingTokens.inkSecondary
+                                isNothingDark -> Color(0xFFD0D0D5)
+                                else -> Color(0xFFE8E2D2)
+                            }
+                        )
                         HeroMetaChip(text = "OFFLINE READY", tint = accent2)
                     }
                 }
@@ -308,7 +343,8 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
                 val active = i == safeIndex
                 val bg by animateColorAsState(
                     targetValue = when {
-                        isNothing && active -> Color(0xFF1A1A1E)
+                        isNothingLight && active -> nothingTokens.surfaceCard
+                        isNothingDark && active -> Color(0xFF1A1A1E)
                         active -> itemTint.copy(alpha = 0.18f)
                         else -> Color.Transparent
                     },
@@ -317,7 +353,11 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
                 )
                 val tabShape = RoundedCornerShape(if (isNothing) 10.dp else 16.dp)
                 val borderAlpha = if (active) 0.72f else if (isNothing) 0.35f else 0.0f
-                val borderColor = if (isNothing && !active) Color(0xFF222226) else itemTint.copy(alpha = borderAlpha)
+                val borderColor = when {
+                    isNothingLight && !active -> nothingTokens.hairline
+                    isNothingDark && !active -> Color(0xFF222226)
+                    else -> itemTint.copy(alpha = borderAlpha)
+                }
                 val indicatorWidth by animateDpAsState(
                     targetValue = if (active) 20.dp else 0.dp,
                     animationSpec = if (quiet) tween(0) else spring(stiffness = Spring.StiffnessMediumLow),
@@ -342,15 +382,23 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
                     GameMark(
                         index = i,
                         tint = if (active) {
-                            if (isNothing) Color.White else itemTint
+                            when {
+                                isNothingLight -> nothingTokens.inkPrimary
+                                isNothingDark -> Color.White
+                                else -> itemTint
+                            }
                         } else {
-                            Color(0xFF9BA3B4)
+                            if (isNothingLight) nothingTokens.inkTertiary else Color(0xFF9BA3B4)
                         }
                     )
                     Text(
                         text = if (isNothing) item.name.uppercase() else item.name,
                         fontFamily = if (isNothing) DotGothicFontFamily else BodyFontFamily,
-                        color = if (active) Color(0xFFFFFFFF) else Color(0xFFA7B0C0),
+                        color = if (active) {
+                            if (isNothingLight) nothingTokens.inkPrimary else Color(0xFFFFFFFF)
+                        } else {
+                            if (isNothingLight) nothingTokens.inkSecondary else Color(0xFFA7B0C0)
+                        },
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         fontSize = if (isNothing) 10.sp else 11.sp,
                         lineHeight = 14.sp,
@@ -388,13 +436,24 @@ fun GameBanners(index: Int, onSelect: (Int) -> Unit) {
 
 @Composable
 private fun HeroMetaChip(text: String, tint: Color) {
-    val isNothing = MorganTheme.colors.isNothing
+    val colors = MorganTheme.colors
+    val isNothing = colors.isNothing
+    val isNothingLight = isNothing && !colors.isDark
+    val nothingTokens = nothingTokensFor(colors.isDark)
     Surface(
         shape = RoundedCornerShape(if (isNothing) 4.dp else 8.dp),
-        color = if (isNothing) Color(0xFF0E0E10) else Color.White.copy(alpha = 0.07f),
+        color = when {
+            isNothingLight -> nothingTokens.surfaceElevated
+            isNothing -> Color(0xFF0E0E10)
+            else -> Color.White.copy(alpha = 0.07f)
+        },
         border = BorderStroke(
             if (isNothing) 1.dp else 0.75.dp,
-            if (isNothing) Color(0xFF2A2A2E) else tint.copy(alpha = 0.34f)
+            when {
+                isNothingLight -> nothingTokens.hairlineStrong
+                isNothing -> Color(0xFF2A2A2E)
+                else -> tint.copy(alpha = 0.34f)
+            }
         )
     ) {
         Text(

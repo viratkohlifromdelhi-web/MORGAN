@@ -512,7 +512,11 @@ fun WorldScreen(
                     onOpenRequestsSheet()
                 },
                 shape = RoundedCornerShape(18.dp),
-                color = if (colors.isDark) Color(0xFF241D1A) else Color(0xFFF6EBE2),
+                color = when {
+                    colors.isNothing -> colors.surfaceElevated
+                    colors.isDark -> Color(0xFF241D1A)
+                    else -> Color(0xFFF6EBE2)
+                },
                 border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.28f)),
                 modifier = Modifier
                     .fillMaxWidth()

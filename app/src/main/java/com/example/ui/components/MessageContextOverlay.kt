@@ -14,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -91,6 +92,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.lerp
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.NothingDarkTokens
+import com.example.ui.theme.NothingLightTokens
 import com.example.ui.theme.buildChatColors
 import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.withTabularDigits
@@ -99,7 +102,8 @@ import kotlinx.coroutines.delay
 private val MORE_EMOJIS = listOf("👍", "🎉", "💯", "😍", "🤯", "👏", "🤝", "👀")
 
 // Subtle semantic destructive accent; all other actions harmonize with the active MorganChatTheme
-private val CrimsonAccent = Color(0xFFF26678)
+private val CrimsonAccentDark = Color(0xFFF26678)
+private val CrimsonAccentLight = Color(0xFFC92E42)
 
 @Composable
 fun MessageContextOverlay(
@@ -127,65 +131,88 @@ fun MessageContextOverlay(
     val palette = remember(chatTheme) { buildChatColors(chatTheme) }
     val isLight = chatTheme.isLight
     val isNothing = palette.isNothing
+    val isNothingLight = isNothing && isLight
+    val isNothingDark = isNothing && !isLight
     val accentColor = palette.displayAccent
+    val destructiveAccent = if (isLight) CrimsonAccentLight else CrimsonAccentDark
+
+    // Subtle non-blurred translucent scrim keeps surrounding conversation clearly readable
     val scrimColor = when {
-        isNothing -> Color.Black.copy(alpha = 0.84f)
-        isLight -> lerp(Color(0xFF14110E), accentColor, 0.14f).copy(alpha = 0.56f)
-        else -> lerp(Color(0xFF060B10), palette.chatFeedCanvas, 0.45f).copy(alpha = 0.78f)
+        isNothingLight -> Color(0xFF141416).copy(alpha = 0.20f)
+        isNothingDark -> Color.Black.copy(alpha = 0.42f)
+        isLight -> lerp(Color(0xFF14110E), accentColor, 0.14f).copy(alpha = 0.26f)
+        else -> lerp(Color(0xFF060B10), palette.chatFeedCanvas, 0.45f).copy(alpha = 0.42f)
     }
     val topGlass = remember(chatTheme, isLight, isNothing) {
         when {
-            isNothing -> Color(0xFF0E0E10)
+            isNothingLight -> NothingLightTokens.surfaceCard
+            isNothingDark -> Color(0xFF0E0E10)
             isLight -> lerp(palette.opaqueBarBg, accentColor, 0.08f)
             else -> lerp(palette.opaqueBarBg, accentColor, 0.15f)
         }
     }
     val bottomGlass = remember(chatTheme, isLight, isNothing) {
         when {
-            isNothing -> Color(0xFF060608)
+            isNothingLight -> Color(0xFFF6F6F2)
+            isNothingDark -> Color(0xFF060608)
             isLight -> lerp(palette.chatFeedCanvas, Color.White, 0.62f)
             else -> lerp(palette.chatFeedCanvas, palette.opaqueBarBg, 0.50f)
         }
     }
     val capsuleBrush = Brush.horizontalGradient(
         colors = listOf(
-            topGlass.copy(alpha = if (isLight || isNothing) 0.99f else 0.96f),
-            bottomGlass.copy(alpha = if (isLight || isNothing) 0.99f else 0.95f)
+            topGlass.copy(alpha = if (isLight || isNothingDark) 0.99f else 0.96f),
+            bottomGlass.copy(alpha = if (isLight || isNothingDark) 0.99f else 0.95f)
         )
     )
     val cardBrush = Brush.verticalGradient(
         colors = listOf(
-            topGlass.copy(alpha = if (isLight || isNothing) 0.99f else 0.95f),
-            bottomGlass.copy(alpha = if (isLight || isNothing) 0.99f else 0.96f)
+            topGlass.copy(alpha = if (isLight || isNothingDark) 0.99f else 0.95f),
+            bottomGlass.copy(alpha = if (isLight || isNothingDark) 0.99f else 0.96f)
         )
     )
-    val plusButtonBg = accentColor.copy(alpha = if (isLight) 0.14f else 0.18f)
-    val chipBg = accentColor.copy(alpha = if (isLight) 0.12f else 0.15f)
-    val textPrimary = if (isLight) Color(0xFF1A1614) else Color(0xFFF6F7FA)
-    val textSecondary = if (isLight) Color(0xFF635A52) else if (isNothing) Color(0xFF9A9A9E) else Color(0xFFA6AEBE)
-    val insetHairline = if (isNothing) Color(0xFF222226) else if (isLight) accentColor.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.08f)
-    val capsuleBorder = if (isNothing) {
-        Brush.verticalGradient(listOf(Color(0xFF3A3A40), Color(0xFF2A2A2E)))
-    } else {
-        Brush.verticalGradient(
+    val plusButtonBg = accentColor.copy(alpha = if (isLight) 0.12f else 0.18f)
+    val chipBg = accentColor.copy(alpha = if (isLight) 0.11f else 0.15f)
+    val textPrimary = when {
+        isNothingLight -> NothingLightTokens.inkPrimary
+        isNothingDark -> NothingDarkTokens.inkPrimary
+        isLight -> Color(0xFF1A1614)
+        else -> Color(0xFFF6F7FA)
+    }
+    val textSecondary = when {
+        isNothingLight -> NothingLightTokens.inkSecondary
+        isNothingDark -> Color(0xFF9A9A9E)
+        isLight -> Color(0xFF635A52)
+        else -> Color(0xFFA6AEBE)
+    }
+    val insetHairline = when {
+        isNothingLight -> Color(0xFFE0E0DA)
+        isNothingDark -> Color(0xFF222226)
+        isLight -> accentColor.copy(alpha = 0.12f)
+        else -> Color.White.copy(alpha = 0.08f)
+    }
+    val capsuleBorder = when {
+        isNothingLight -> Brush.verticalGradient(listOf(Color(0xFFCFCFC7), Color(0xFFBDBDB5)))
+        isNothingDark -> Brush.verticalGradient(listOf(Color(0xFF3A3A40), Color(0xFF2A2A2E)))
+        else -> Brush.verticalGradient(
             listOf(
                 accentColor.copy(alpha = if (isLight) 0.36f else 0.44f),
                 if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.10f)
             )
         )
     }
-    val detailCardBorder = if (isNothing) {
-        Brush.verticalGradient(listOf(Color(0xFF3A3A40), Color(0xFF2A2A2E)))
-    } else {
-        Brush.verticalGradient(
+    val detailCardBorder = when {
+        isNothingLight -> Brush.verticalGradient(listOf(Color(0xFFCFCFC7), Color(0xFFBDBDB5)))
+        isNothingDark -> Brush.verticalGradient(listOf(Color(0xFF3A3A40), Color(0xFF2A2A2E)))
+        else -> Brush.verticalGradient(
             listOf(
                 accentColor.copy(alpha = if (isLight) 0.30f else 0.38f),
                 if (isLight) Color.Black.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.08f)
             )
         )
     }
-    val dangerWellBg = CrimsonAccent.copy(alpha = if (isLight) 0.09f else 0.11f)
-    val dangerWellBorder = CrimsonAccent.copy(alpha = if (isLight) 0.22f else 0.24f)
+    val dangerWellBg = destructiveAccent.copy(alpha = if (isLight) 0.08f else 0.11f)
+    val dangerWellBorder = destructiveAccent.copy(alpha = if (isLight) 0.24f else 0.24f)
 
     if (target != null) {
         BackHandler(onBack = onDismiss)
@@ -226,14 +253,14 @@ fun MessageContextOverlay(
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = if (isLight) 0.16f else 0.19f),
+                                accentColor.copy(alpha = if (isLight) 0.10f else 0.14f),
                                 Color.Transparent
                             ),
                             center = Offset(if (isOwn) size.width * 0.72f else size.width * 0.28f, size.height * 0.48f),
-                            radius = size.minDimension * 0.85f
+                            radius = size.minDimension * 0.75f
                         ),
                         center = Offset(if (isOwn) size.width * 0.72f else size.width * 0.28f, size.height * 0.48f),
-                        radius = size.minDimension * 0.85f
+                        radius = size.minDimension * 0.75f
                     )
                 }
                 .clickable(
@@ -271,6 +298,7 @@ fun MessageContextOverlay(
                         Row(
                             modifier = Modifier
                                 .height(48.dp)
+                                .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 9.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -327,7 +355,11 @@ fun MessageContextOverlay(
                                     .size(32.dp)
                                     .clip(CircleShape)
                                     .background(plusButtonBg)
-                                    .border(0.75.dp, Color.White.copy(alpha = if (isLight) 0.0f else 0.14f), CircleShape)
+                                    .border(
+                                        0.75.dp,
+                                        if (isLight) accentColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.14f),
+                                        CircleShape
+                                    )
                                     .morganBounceClick(pressedScale = 0.90f, haptic = true, playSound = false) {
                                         FeedbackManager.playUiTap()
                                         showMoreEmojis = !showMoreEmojis
@@ -359,7 +391,9 @@ fun MessageContextOverlay(
                                 .testTag("reaction_more_row")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -367,7 +401,7 @@ fun MessageContextOverlay(
                                     val userReacted = message.reactions[emoji]?.contains(currentUserId) == true
                                     Box(
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(40.dp)
                                             .clip(CircleShape)
                                             .then(
                                                 if (userReacted) {
@@ -397,23 +431,31 @@ fun MessageContextOverlay(
                     }
                 }
 
-                // PART 2: Focused Message Bubble with soft elevation glow
+                // PART 2: Focused Message Bubble with crisp elevated highlight rim (no whole-screen blur)
                 FocusedSpotlightBubble(
                     message = message,
                     isOwn = isOwn,
                     isGroupChat = isGroupChat,
                     receiptStatus = receiptStatus,
                     accentColor = accentColor,
+                    isLight = isLight,
+                    isNothing = isNothing,
                     modifier = Modifier.graphicsLayer {
                         val s = bubbleScale.value
                         scaleX = s
                         scaleY = s
+                        shadowElevation = 10.dp.toPx()
+                        shape = RoundedCornerShape(22.dp)
+                        clip = false
                     }
                 )
 
                 // PART 3 & PART 4: Luminous Theme-Tinted Quick Action Dock + Editorial Action Sheet
+                val panelShape = RoundedCornerShape(if (isNothing) 18.dp else 22.dp)
                 Column(
-                    modifier = Modifier.width(288.dp),
+                    modifier = Modifier
+                        .widthIn(max = 288.dp)
+                        .fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     // PART 3: Sculpted frosted quick-action dock with tinted icon badges (Reply highlighted)
@@ -422,14 +464,18 @@ fun MessageContextOverlay(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(bottomGlass.copy(alpha = 1f), RoundedCornerShape(22.dp))
-                                .background(cardBrush, RoundedCornerShape(22.dp))
-                                .border(1.dp, detailCardBorder, RoundedCornerShape(22.dp))
+                                .graphicsLayer {
+                                    shadowElevation = if (isLight) 8.dp.toPx() else 0f
+                                    shape = panelShape
+                                    clip = true
+                                }
+                                .background(bottomGlass.copy(alpha = 1f), panelShape)
+                                .background(cardBrush, panelShape)
+                                .border(1.dp, detailCardBorder, panelShape)
                                 .drawBehind {
                                     drawCircle(
                                         brush = Brush.radialGradient(
-                                            colors = listOf(accentColor.copy(alpha = if (isLight) 0.12f else 0.18f), Color.Transparent),
+                                            colors = listOf(accentColor.copy(alpha = if (isLight) 0.08f else 0.14f), Color.Transparent),
                                             center = Offset(size.width * 0.18f, 0f),
                                             radius = size.width * 0.55f
                                         ),
@@ -528,10 +574,14 @@ fun MessageContextOverlay(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(bottomGlass.copy(alpha = 1f), RoundedCornerShape(22.dp))
-                                .background(cardBrush, RoundedCornerShape(22.dp))
-                                .border(1.dp, detailCardBorder, RoundedCornerShape(22.dp))
+                                .graphicsLayer {
+                                    shadowElevation = if (isLight) 8.dp.toPx() else 0f
+                                    shape = panelShape
+                                    clip = true
+                                }
+                                .background(bottomGlass.copy(alpha = 1f), panelShape)
+                                .background(cardBrush, panelShape)
+                                .border(1.dp, detailCardBorder, panelShape)
                                 .testTag("message_context_destructive_card")
                         ) {
                             Column(
@@ -680,13 +730,13 @@ fun MessageContextOverlay(
                                             modifier = Modifier
                                                 .size(30.dp)
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(CrimsonAccent.copy(alpha = if (isLight) 0.12f else 0.16f)),
+                                                .background(destructiveAccent.copy(alpha = if (isLight) 0.12f else 0.16f)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Outlined.DeleteOutline,
                                                 contentDescription = null,
-                                                tint = CrimsonAccent,
+                                                tint = destructiveAccent,
                                                 modifier = Modifier.size(17.dp)
                                             )
                                         }
@@ -697,13 +747,13 @@ fun MessageContextOverlay(
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.Medium
                                             ),
-                                            color = CrimsonAccent,
+                                            color = destructiveAccent,
                                             modifier = Modifier.weight(1f)
                                         )
                                         Icon(
                                             imageVector = Icons.Rounded.KeyboardArrowDown,
                                             contentDescription = null,
-                                            tint = CrimsonAccent.copy(alpha = 0.80f),
+                                            tint = destructiveAccent.copy(alpha = 0.80f),
                                             modifier = Modifier
                                                 .size(19.dp)
                                                 .rotate(chevronRotation)
@@ -753,9 +803,9 @@ fun MessageContextOverlay(
                                                 SpotlightDetailRow(
                                                     label = if (isOwn) "Delete for Everyone" else "Delete for Everyone (Admin)",
                                                     icon = Icons.Outlined.DeleteOutline,
-                                                    iconTint = CrimsonAccent,
+                                                    iconTint = destructiveAccent,
                                                     badgeBg = Color.Transparent,
-                                                    textColor = CrimsonAccent,
+                                                    textColor = destructiveAccent,
                                                     isBold = true,
                                                     onClick = {
                                                         FeedbackManager.dispatchUi(
@@ -774,9 +824,9 @@ fun MessageContextOverlay(
                                     SpotlightDetailRow(
                                         label = "Delete for Me",
                                         icon = Icons.Outlined.VisibilityOff,
-                                        iconTint = CrimsonAccent,
-                                        badgeBg = CrimsonAccent.copy(alpha = if (isLight) 0.12f else 0.16f),
-                                        textColor = CrimsonAccent,
+                                        iconTint = destructiveAccent,
+                                        badgeBg = destructiveAccent.copy(alpha = if (isLight) 0.12f else 0.16f),
+                                        textColor = destructiveAccent,
                                         isBold = false,
                                         onClick = {
                                             FeedbackManager.dispatchUi(
@@ -838,7 +888,7 @@ private fun SpotlightQuickActionItem(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = null,
                 tint = tint,
                 modifier = Modifier.size(17.dp)
             )
@@ -930,12 +980,20 @@ private fun FocusedSpotlightBubble(
     isGroupChat: Boolean,
     receiptStatus: MessageDeliveryStatus,
     accentColor: Color,
+    isLight: Boolean = false,
+    isNothing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
     val bubbleShape = RoundedCornerShape(22.dp)
     val textColor = if (isOwn) chatColors.onOutgoingBubble else chatColors.onIncomingBubble
     val timeColor = if (isOwn) chatColors.outgoingTimestamp else chatColors.incomingTimestamp
+    val rimColor = when {
+        isOwn -> accentColor.copy(alpha = 0.55f)
+        isNothing && isLight -> NothingLightTokens.hairlineStrong.copy(alpha = 0.30f)
+        isLight -> Color.Black.copy(alpha = 0.14f)
+        else -> Color.White.copy(alpha = 0.22f)
+    }
     val resolvedMedia = remember(message.id, message.mediaItems, message.mediaUrls, message.mediaUrl) {
         if (message.messageType == MessageType.IMAGE || message.messageType == MessageType.VIDEO) {
             message.resolvedMediaItems()
@@ -958,8 +1016,8 @@ private fun FocusedSpotlightBubble(
                 }
             )
             .border(
-                width = 1.dp,
-                color = if (isOwn) accentColor.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.14f),
+                width = 1.25.dp,
+                color = rimColor,
                 shape = bubbleShape
             )
             .padding(horizontal = 15.dp, vertical = 10.dp)

@@ -111,7 +111,7 @@ fun MorganInAppNotificationBanner(
     AnimatedVisibility(
         visible = banner != null,
         enter = slideInVertically(
-            initialOffsetY = { -10.dp.value.toInt() - 24 },
+            initialOffsetY = { -it - 24 },
             animationSpec = tween(175, easing = com.example.ui.theme.MorganMotion.ArriveEasing)
         ) + fadeIn(tween(140)),
         exit = slideOutVertically(
@@ -123,6 +123,8 @@ fun MorganInAppNotificationBanner(
         val retained = remember { androidx.compose.runtime.mutableStateOf(banner) }
         if (banner != null) androidx.compose.runtime.SideEffect { retained.value = banner }
         val item = banner ?: retained.value ?: return@AnimatedVisibility
+        val isLight = !colors.isDark
+        val isNothing = colors.isNothing
         val isLudo = item.kind == InAppBannerKind.LUDO_INVITE
         val isSnakes = item.kind == InAppBannerKind.SNAKES_INVITE
         val isChess = item.kind == InAppBannerKind.CHESS_INVITE
@@ -130,11 +132,11 @@ fun MorganInAppNotificationBanner(
         val isStrike = item.kind == InAppBannerKind.STRIKE_INVITE
         val isGameInvite = isLudo || isSnakes || isChess || isDots || isStrike
         val accentStart = when {
-            isStrike -> Color(0xFF4ADE80)
-            isChess -> Color(0xFFE6B555)
-            isDots -> Color(0xFFE06B58)
-            isSnakes -> Color(0xFF34D399)
-            isLudo -> Color(0xFFF5B041)
+            isStrike -> if (isLight) Color(0xFF15803D) else Color(0xFF4ADE80)
+            isChess -> if (isLight) Color(0xFF9A6B16) else Color(0xFFE6B555)
+            isDots -> if (isLight) Color(0xFFC5411A) else Color(0xFFE06B58)
+            isSnakes -> if (isLight) Color(0xFF047857) else Color(0xFF34D399)
+            isLudo -> if (isLight) Color(0xFFC2410C) else Color(0xFFF5B041)
             else -> colors.primary
         }
         val accentEnd = when {
@@ -143,10 +145,50 @@ fun MorganInAppNotificationBanner(
             isDots -> Color(0xFFF29E6E)
             isSnakes -> Color(0xFFF5B041)
             isLudo -> Color(0xFFE86A33)
+            isNothing -> colors.secondary
             else -> Color(0xFFF59E0B)
         }
-        val cardBgStart = if (colors.isDark) Color(0xF51D1917) else Color(0xFA1F1A17)
-        val cardBgEnd = if (colors.isDark) Color(0xF5151210) else Color(0xFA171311)
+        val cardBgStart = when {
+            isNothing && isLight -> Color(0xFCFFFFFF)
+            isNothing -> Color(0xF50E0E10)
+            isLight -> colors.surface.copy(alpha = 0.98f)
+            else -> Color(0xF51D1917)
+        }
+        val cardBgEnd = when {
+            isNothing && isLight -> Color(0xFCF4F4F0)
+            isNothing -> Color(0xF5070709)
+            isLight -> colors.surfaceSubtle.copy(alpha = 0.98f)
+            else -> Color(0xF5151210)
+        }
+        val titleColor = if (isLight) colors.textPrimary else Color(0xFFFFFDF9)
+        val bodyColor = if (isLight) colors.textSecondary else Color(0xFFD6CCC2)
+        val dismissTint = if (isLight) colors.textSecondary else Color(0xFF9E938A)
+        val liveRingCutout = if (isLight) cardBgStart.copy(alpha = 1f) else Color(0xFF171311)
+        val borderMidColor = when {
+            isNothing && isLight -> colors.hairline
+            isLight -> Color.Black.copy(alpha = 0.10f)
+            else -> Color.White.copy(alpha = 0.14f)
+        }
+        val gameEmblemBg = when {
+            isLight && (isSnakes || isStrike) -> listOf(Color(0xFFE3F5EC), Color(0xFFD1EDE0))
+            isLight -> listOf(Color(0xFFF5EFE6), Color(0xFFEBE2D5))
+            isSnakes || isStrike -> listOf(Color(0xFF132A23), Color(0xFF0C1A16))
+            else -> listOf(Color(0xFF2E2218), Color(0xFF1A1410))
+        }
+        val badgeTextColor = when {
+            isLight && isChess -> Color(0xFF7C520C)
+            isLight && isDots -> Color(0xFF9A2F11)
+            isLight && (isSnakes || isStrike) -> Color(0xFF065F46)
+            isLight && isLudo -> Color(0xFF9A3412)
+            isLight && isNothing -> colors.secondary
+            isLight -> colors.primary
+            isChess -> Color(0xFFF5D07A)
+            isDots -> Color(0xFFFFA58A)
+            isSnakes -> Color(0xFF6EE7B7)
+            isLudo -> Color(0xFFF8C864)
+            isNothing -> Color(0xFFF5F5F7)
+            else -> Color(0xFFFFA57A)
+        }
 
         val pulseTransition = rememberInfiniteTransition(label = "notif_pulse")
         val pulseAlpha = pulseTransition.animateFloat(
@@ -160,16 +202,16 @@ fun MorganInAppNotificationBanner(
         )
 
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(if (isNothing) 18.dp else 22.dp),
             color = Color.Transparent,
-            shadowElevation = 14.dp,
+            shadowElevation = if (isNothing && !isLight) 0.dp else 10.dp,
             border = BorderStroke(
-                width = 1.15.dp,
+                width = 1.dp,
                 brush = Brush.linearGradient(
                     listOf(
-                        accentStart.copy(alpha = 0.75f),
-                        Color.White.copy(alpha = 0.14f),
-                        accentEnd.copy(alpha = 0.45f)
+                        accentStart.copy(alpha = if (isLight) 0.55f else 0.75f),
+                        borderMidColor,
+                        accentEnd.copy(alpha = if (isLight) 0.35f else 0.45f)
                     )
                 )
             ),
@@ -196,7 +238,7 @@ fun MorganInAppNotificationBanner(
                         }
                     )
                 }
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(if (isNothing) 18.dp else 22.dp))
                 .background(
                     Brush.linearGradient(
                         colors = listOf(cardBgStart, cardBgEnd),
@@ -232,7 +274,7 @@ fun MorganInAppNotificationBanner(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, top = 11.dp, end = 6.dp, bottom = 11.dp),
+                    .padding(start = 12.dp, top = 11.dp, end = 4.dp, bottom = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Leading Avatar or Custom Ludo Emblem with animated live ring
@@ -254,15 +296,7 @@ fun MorganInAppNotificationBanner(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        if (isSnakes || isStrike) {
-                                            listOf(Color(0xFF132A23), Color(0xFF0C1A16))
-                                        } else {
-                                            listOf(Color(0xFF2E2218), Color(0xFF1A1410))
-                                        }
-                                    )
-                                ),
+                                .background(Brush.linearGradient(gameEmblemBg)),
                             contentAlignment = Alignment.Center
                         ) {
                             if (isStrike) {
@@ -289,7 +323,7 @@ fun MorganInAppNotificationBanner(
                                 Icon(
                                     imageVector = Icons.Rounded.Casino,
                                     contentDescription = stringResource(R.string.ludo_invite_badge_desc),
-                                    tint = Color(0xFFF8C864),
+                                    tint = if (isLight) Color(0xFFB45309) else Color(0xFFF8C864),
                                     modifier = Modifier.size(21.dp)
                                 )
                             }
@@ -323,7 +357,7 @@ fun MorganInAppNotificationBanner(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.sp
                                 ),
-                                color = Color.White
+                                color = if (isNothing && !isLight) Color(0xFF0B0B0D) else Color.White
                             )
                         }
                     }
@@ -333,7 +367,7 @@ fun MorganInAppNotificationBanner(
                             .align(Alignment.BottomEnd)
                             .size(11.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF171311))
+                            .background(liveRingCutout)
                             .graphicsLayer { alpha = pulseAlpha.value }
                             .padding(2.dp)
                             .clip(CircleShape)
@@ -361,15 +395,15 @@ fun MorganInAppNotificationBanner(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp
                             ),
-                            color = Color(0xFFFFFDF9),
+                            color = titleColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         Surface(
                             shape = RoundedCornerShape(100.dp),
-                            color = accentStart.copy(alpha = 0.22f),
-                            border = BorderStroke(0.75.dp, accentStart.copy(alpha = 0.55f))
+                            color = accentStart.copy(alpha = if (isLight) 0.12f else 0.22f),
+                            border = BorderStroke(0.75.dp, accentStart.copy(alpha = if (isLight) 0.36f else 0.55f))
                         ) {
                             Text(
                                 text = item.badgeLabel,
@@ -379,13 +413,7 @@ fun MorganInAppNotificationBanner(
                                     fontFamily = if (isGameInvite) FontFamily.Monospace else FontFamily.Default,
                                     letterSpacing = 0.4.sp
                                 ),
-                                color = when {
-                                    isChess -> Color(0xFFF5D07A)
-                                    isDots -> Color(0xFFFFA58A)
-                                    isSnakes -> Color(0xFF6EE7B7)
-                                    isLudo -> Color(0xFFF8C864)
-                                    else -> Color(0xFFFFA57A)
-                                },
+                                color = badgeTextColor,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
                             )
                         }
@@ -396,7 +424,7 @@ fun MorganInAppNotificationBanner(
                             fontSize = 12.5.sp,
                             lineHeight = 16.sp
                         ),
-                        color = Color(0xFFD6CCC2),
+                        color = bodyColor,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -431,7 +459,11 @@ fun MorganInAppNotificationBanner(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 11.5.sp
                             ),
-                            color = if (isGameInvite) Color(0xFF1A120B) else Color.White
+                            color = when {
+                                isGameInvite && !isLight -> Color(0xFF1A120B)
+                                isGameInvite -> Color.White
+                                else -> colors.onPrimary
+                            }
                         )
                     }
                 }
@@ -445,13 +477,13 @@ fun MorganInAppNotificationBanner(
                         onDismiss(item.id)
                     },
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(44.dp)
                         .testTag("in_app_notification_dismiss")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.notif_banner_dismiss_desc),
-                        tint = Color(0xFF9E938A),
+                        tint = dismissTint,
                         modifier = Modifier.size(16.dp)
                     )
                 }

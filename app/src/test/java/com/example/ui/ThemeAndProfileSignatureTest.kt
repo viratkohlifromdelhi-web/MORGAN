@@ -34,7 +34,7 @@ class ThemeAndProfileSignatureTest {
     @Test
     fun themeModeRoundTripsAllModesAndLegacyAliases() {
         val modes = ThemeMode.entries
-        assertEquals(7, modes.size)
+        assertEquals(9, modes.size)
         for (mode in modes) {
             assertEquals(mode, ThemeMode.fromStored(mode.name))
             var walked = mode
@@ -45,9 +45,11 @@ class ThemeAndProfileSignatureTest {
         assertEquals(ThemeMode.ESPRESSO_DARK, ThemeMode.fromStored("ESPRESSO_DARK"))
         assertEquals(ThemeMode.ESPRESSO_DARK, ThemeMode.fromStored("dark"))
         assertEquals(ThemeMode.OAT_LIGHT, ThemeMode.fromStored("light"))
-        assertEquals(ThemeMode.DOOMSDAY, ThemeMode.fromStored("stale_unknown_value"))
-        assertEquals(ThemeMode.DOOMSDAY, ThemeMode.fromStored(null))
-        assertEquals(ThemeMode.DOOMSDAY, com.example.data.ThemeSettings().themeMode)
+        assertEquals(ThemeMode.NOTHING, ThemeMode.fromStored("nothing_os"))
+        assertEquals(ThemeMode.NOTHING_LIGHT, ThemeMode.fromStored("nothing_light"))
+        assertEquals(ThemeMode.NOTHING, ThemeMode.fromStored("stale_unknown_value"))
+        assertEquals(ThemeMode.NOTHING, ThemeMode.fromStored(null))
+        assertEquals(ThemeMode.NOTHING, com.example.data.ThemeSettings().themeMode)
     }
 
     @Test
@@ -59,14 +61,22 @@ class ThemeAndProfileSignatureTest {
             ThemeMode.DUNE to "Dune",
             ThemeMode.LOTR to "LOTR",
             ThemeMode.INCEPTION to "Inception",
+            ThemeMode.NOTHING to "Nothing Dark",
+            ThemeMode.NOTHING_LIGHT to "Nothing Light",
             ThemeMode.OAT_LIGHT to "Rice Paper"
+        )
+        val nonDrawableModes = setOf(
+            ThemeMode.ESPRESSO_DARK,
+            ThemeMode.OAT_LIGHT,
+            ThemeMode.NOTHING,
+            ThemeMode.NOTHING_LIGHT
         )
         for (mode in ThemeMode.entries) {
             val signature = profileAccentForTheme(mode)
             assertEquals(mode, signature.mode)
             assertEquals(expectedLabels.getValue(mode), signature.label)
             assertTrue(signature.accentColor != signature.secondaryColor)
-            if (mode == ThemeMode.ESPRESSO_DARK || mode == ThemeMode.OAT_LIGHT) {
+            if (mode in nonDrawableModes) {
                 assertEquals(null, signature.headerDrawableRes)
             } else {
                 assertNotNull(signature.headerDrawableRes)
@@ -77,7 +87,7 @@ class ThemeAndProfileSignatureTest {
     @Test
     fun chatThemeRoundTripsAllSevenModesAndExposesIsLight() {
         val themes = MorganChatTheme.entries
-        assertEquals(7, themes.size)
+        assertEquals(9, themes.size)
         for (theme in themes) {
             assertEquals(theme, MorganChatTheme.fromStored(theme.name))
             assertEquals(theme, MorganChatTheme.fromStored(theme.name.lowercase()))
@@ -87,13 +97,20 @@ class ThemeAndProfileSignatureTest {
         }
         assertEquals(MorganChatTheme.ESPRESSO_DARK, MorganChatTheme.fromStored("dark"))
         assertEquals(MorganChatTheme.OAT_LIGHT, MorganChatTheme.fromStored("light"))
-        assertEquals(MorganChatTheme.MIDNIGHT_CARNIVAL, MorganChatTheme.fromStored("unknown"))
-        assertEquals(MorganChatTheme.MIDNIGHT_CARNIVAL, MorganChatTheme.fromStored(null))
+        assertEquals(MorganChatTheme.NOTHING, MorganChatTheme.fromStored("nothing_os"))
+        assertEquals(MorganChatTheme.NOTHING_LIGHT, MorganChatTheme.fromStored("nothing_light"))
+        assertEquals(MorganChatTheme.NOTHING, MorganChatTheme.fromStored("unknown"))
+        assertEquals(MorganChatTheme.NOTHING, MorganChatTheme.fromStored(null))
 
+        val expectedLightThemes = setOf(
+            MorganChatTheme.OAT_LIGHT,
+            MorganChatTheme.MATCHA_PAPER,
+            MorganChatTheme.NOTHING_LIGHT
+        )
         val lightThemes = themes.filter { it.isLight }.toSet()
-        assertEquals(setOf(MorganChatTheme.OAT_LIGHT, MorganChatTheme.MATCHA_PAPER), lightThemes)
+        assertEquals(expectedLightThemes, lightThemes)
         for (theme in themes) {
-            if (theme == MorganChatTheme.OAT_LIGHT || theme == MorganChatTheme.MATCHA_PAPER) {
+            if (theme in expectedLightThemes) {
                 assertTrue("${theme.name} should be light", theme.isLight)
             } else {
                 assertFalse("${theme.name} should not be light", theme.isLight)

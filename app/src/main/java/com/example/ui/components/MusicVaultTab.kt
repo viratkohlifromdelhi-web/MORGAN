@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -195,6 +196,10 @@ fun MusicVaultTab(
         }
     }
 
+    remember(context) {
+        com.example.audio.VaultRecordingRepository.init(context)
+        true
+    }
     val vaultRecordingsFlow = remember { com.example.audio.VaultRecordingRepository.observeRecordings() }
     val allVaultRecordings by vaultRecordingsFlow.collectAsStateWithLifecycle(
         initialValue = com.example.audio.VaultRecordingRepository.getLastCached()
@@ -224,12 +229,13 @@ fun MusicVaultTab(
                             .height(40.dp)
                             .testTag("music_vault_section_songs")
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
                             Text(
                                 text = "Songs (${allTracks.size})",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 color = if (selectedVaultSection == 0) palette.accent else palette.textSecondary,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -246,19 +252,21 @@ fun MusicVaultTab(
                             .height(40.dp)
                             .testTag("music_vault_section_recordings")
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
                             Text(
                                 text = "Game Recordings (${allVaultRecordings.size})",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 color = if (selectedVaultSection == 1) palette.accent else palette.textSecondary,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
             if (com.example.ui.theme.MorganTheme.colors.isNothing) {
-                val tokens = com.example.ui.theme.nothingTokensFor(com.example.ui.theme.MorganTheme.colors.isDark)
+                // Follow the sheet palette polarity so dark chat sheets never get a white Nothing card.
+                val tokens = com.example.ui.theme.nothingTokensFor(palette.isDark)
                 val soloPlaying = com.example.data.SoloMusicPlayer.state.collectAsStateWithLifecycle().value.isPlaying
                 Row(
                     modifier = Modifier
@@ -283,13 +291,15 @@ fun MusicVaultTab(
                             text = if (soloPlaying) "VAULT OUTPUT • LIVE" else "AUDIO VAULT • READY",
                             style = com.example.ui.theme.NothingTextStyles.MonoPill,
                             color = if (soloPlaying) tokens.nothingRed else tokens.inkSecondary,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${allTracks.size} SONGS • ${allVaultRecordings.size} RECORDINGS",
                             style = com.example.ui.theme.NothingTextStyles.MonoTimestamp,
                             color = tokens.inkTertiary,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -318,12 +328,12 @@ fun MusicVaultTab(
                 color = palette.surfaceInput,
                 modifier = Modifier
                     .weight(1f)
-                    .height(42.dp)
+                    .heightIn(min = 42.dp)
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 13.dp),
+                        .fillMaxWidth()
+                        .padding(start = 13.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -371,6 +381,8 @@ fun MusicVaultTab(
                                 modifier = Modifier.size(15.dp)
                             )
                         }
+                    } else {
+                        Spacer(modifier = Modifier.width(8.dp))
                     }
                 }
             }
@@ -382,7 +394,7 @@ fun MusicVaultTab(
                 color = palette.accent.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
                 modifier = Modifier
-                    .height(42.dp)
+                    .heightIn(min = 42.dp)
                     .testTag("vault_add_mp3_button")
             ) {
                 Row(
@@ -410,7 +422,8 @@ fun MusicVaultTab(
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.5.sp
                         ),
-                        color = palette.accent
+                        color = palette.accent,
+                        maxLines = 1
                     )
                 }
             }
@@ -773,7 +786,8 @@ fun MusicVaultTab(
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textSecondary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                     OutlinedTextField(
@@ -787,7 +801,8 @@ fun MusicVaultTab(
                             focusedTextColor = palette.textPrimary,
                             unfocusedTextColor = palette.textPrimary,
                             focusedLabelColor = palette.accent,
-                            unfocusedLabelColor = palette.textSecondary
+                            unfocusedLabelColor = palette.textSecondary,
+                            cursorColor = palette.accent
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -804,7 +819,8 @@ fun MusicVaultTab(
                             focusedTextColor = palette.textPrimary,
                             unfocusedTextColor = palette.textPrimary,
                             focusedLabelColor = palette.accent,
-                            unfocusedLabelColor = palette.textSecondary
+                            unfocusedLabelColor = palette.textSecondary,
+                            cursorColor = palette.accent
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1269,7 +1285,7 @@ private fun VaultTrackRowCard(
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Delete track (Admin only)",
-                        tint = MorganTheme.colors.danger,
+                        tint = if (palette.isDark) Color(0xFFEF4444) else Color(0xFFD71921),
                         modifier = Modifier.size(19.dp)
                     )
                 }

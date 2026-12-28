@@ -113,6 +113,7 @@ import coil.compose.SubcomposeAsyncImage
 import com.example.R
 import com.example.data.ChatSchemaConstants
 import com.example.data.GifItem
+import com.example.ui.theme.MorganTheme
 
 private val ShareSheetBackground = Color(0xFF0F212C)
 private val ShareSheetCardSurface = Color(0xFF162E3D)
@@ -139,14 +140,32 @@ fun AttachmentPickerSheet(
     onTakePhoto: () -> Unit = {},
     onRecordVideo: () -> Unit = {}
 ) {
+    val colors = MorganTheme.colors
+    val isLight = !colors.isDark
+    val sheetBg = if (isLight || colors.isNothing) colors.surface else ShareSheetBackground
+    val cardBg = if (isLight || colors.isNothing) colors.surfaceElevated else ShareSheetCardSurface
+    val borderColor = if (isLight || colors.isNothing) colors.hairline else ShareSheetBorder
+    val primaryInk = if (isLight || colors.isNothing) colors.textPrimary else Color.White
+    val handleColor = if (isLight || colors.isNothing) colors.textSecondary.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.22f)
+    val closeBtnBg = if (isLight || colors.isNothing) colors.surfaceSubtle else Color.White.copy(alpha = 0.08f)
+    val closeBtnTint = if (isLight || colors.isNothing) colors.textPrimary.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.85f)
+    val secondaryInk = if (isLight || colors.isNothing) colors.textSecondary else Color.White.copy(alpha = 0.65f)
+    val galleryIcon = if (isLight) Color(0xFF0284C7) else ShareSheetGalleryIcon
+    val cameraIcon = if (isLight) Color(0xFF059669) else ShareSheetCameraIcon
+    val recordAccent = if (isLight) Color(0xFFEA580C) else ShareSheetRecordAccent
+    val videoAccent = if (isLight) Color(0xFF7C3AED) else ShareSheetVideoAccent
+    val fileAccent = if (isLight) Color(0xFFB45309) else ShareSheetFileAccent
+    val pollAccent = if (isLight) Color(0xFF059669) else ShareSheetPollAccent
+    val doodleAccent = if (isLight) Color(0xFFDB2777) else ShareSheetDoodleAccent
+
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ShareSheetBackground,
-        contentColor = Color.White,
+        containerColor = sheetBg,
+        contentColor = primaryInk,
         tonalElevation = 0.dp,
         shape = sheetShape,
         dragHandle = null
@@ -156,8 +175,8 @@ fun AttachmentPickerSheet(
                 .fillMaxWidth()
                 .wrapContentHeight()
                 .clip(sheetShape)
-                .background(ShareSheetBackground)
-                .border(BorderStroke(1.dp, ShareSheetBorder), sheetShape)
+                .background(sheetBg)
+                .border(BorderStroke(1.dp, borderColor), sheetShape)
                 .navigationBarsPadding()
                 .padding(bottom = 18.dp)
                 .testTag("share_in_chat_sheet")
@@ -174,7 +193,7 @@ fun AttachmentPickerSheet(
                         .width(36.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.22f))
+                        .background(handleColor)
                 )
             }
 
@@ -193,7 +212,7 @@ fun AttachmentPickerSheet(
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = (-0.2).sp
                     ),
-                    color = Color.White,
+                    color = primaryInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -204,7 +223,7 @@ fun AttachmentPickerSheet(
                         .clip(CircleShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
-                            indication = ripple(bounded = true, radius = 20.dp, color = Color.White)
+                            indication = ripple(bounded = true, radius = 20.dp, color = primaryInk)
                         ) {
                             com.example.data.FeedbackManager.playUiTap()
                             onDismiss()
@@ -216,13 +235,13 @@ fun AttachmentPickerSheet(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f)),
+                            .background(closeBtnBg),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = stringResource(R.string.close_desc),
-                            tint = Color.White.copy(alpha = 0.85f),
+                            tint = closeBtnTint,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -242,8 +261,12 @@ fun AttachmentPickerSheet(
                     title = "Gallery",
                     subtitle = "Photos & clips",
                     icon = Icons.Rounded.Image,
-                    badgeTint = ShareSheetGalleryAccent.copy(alpha = 0.16f),
-                    iconTint = ShareSheetGalleryIcon,
+                    badgeTint = (if (isLight) galleryIcon else ShareSheetGalleryAccent).copy(alpha = 0.16f),
+                    iconTint = galleryIcon,
+                    cardBg = cardBg,
+                    borderColor = borderColor,
+                    primaryInk = primaryInk,
+                    secondaryInk = secondaryInk,
                     testTag = "attach_option_photo",
                     modifier = Modifier.weight(1f),
                     onClick = {
@@ -256,8 +279,12 @@ fun AttachmentPickerSheet(
                     title = "Camera",
                     subtitle = "Take photo",
                     icon = Icons.Rounded.PhotoCamera,
-                    badgeTint = ShareSheetCameraAccent.copy(alpha = 0.16f),
-                    iconTint = ShareSheetCameraIcon,
+                    badgeTint = (if (isLight) cameraIcon else ShareSheetCameraAccent).copy(alpha = 0.16f),
+                    iconTint = cameraIcon,
+                    cardBg = cardBg,
+                    borderColor = borderColor,
+                    primaryInk = primaryInk,
+                    secondaryInk = secondaryInk,
                     testTag = "attach_option_take_photo",
                     modifier = Modifier.weight(1f),
                     onClick = {
@@ -280,7 +307,9 @@ fun AttachmentPickerSheet(
                 ShareQuickActionTile(
                     label = "Record",
                     icon = Icons.Rounded.Videocam,
-                    accent = ShareSheetRecordAccent,
+                    accent = recordAccent,
+                    cardBg = cardBg,
+                    labelColor = primaryInk.copy(alpha = 0.88f),
                     testTag = "attach_option_record_video",
                     modifier = Modifier.weight(1f),
                     onClick = {
@@ -292,7 +321,9 @@ fun AttachmentPickerSheet(
                 ShareQuickActionTile(
                     label = "Video",
                     icon = Icons.Rounded.VideoLibrary,
-                    accent = ShareSheetVideoAccent,
+                    accent = videoAccent,
+                    cardBg = cardBg,
+                    labelColor = primaryInk.copy(alpha = 0.88f),
                     testTag = "attach_option_video",
                     modifier = Modifier.weight(1f),
                     onClick = {
@@ -304,7 +335,9 @@ fun AttachmentPickerSheet(
                 ShareQuickActionTile(
                     label = "File",
                     icon = Icons.Rounded.AttachFile,
-                    accent = ShareSheetFileAccent,
+                    accent = fileAccent,
+                    cardBg = cardBg,
+                    labelColor = primaryInk.copy(alpha = 0.88f),
                     testTag = "attach_option_file",
                     modifier = Modifier.weight(1f),
                     onClick = {
@@ -316,7 +349,9 @@ fun AttachmentPickerSheet(
                 ShareQuickActionTile(
                     label = "Poll",
                     icon = Icons.Rounded.Poll,
-                    accent = ShareSheetPollAccent,
+                    accent = pollAccent,
+                    cardBg = cardBg,
+                    labelColor = primaryInk.copy(alpha = 0.88f),
                     testTag = "attach_option_poll",
                     modifier = Modifier.weight(1f),
                     onClick = {
@@ -328,7 +363,9 @@ fun AttachmentPickerSheet(
                 ShareQuickActionTile(
                     label = "Doodle",
                     icon = Icons.Rounded.Brush,
-                    accent = ShareSheetDoodleAccent,
+                    accent = doodleAccent,
+                    cardBg = cardBg,
+                    labelColor = primaryInk.copy(alpha = 0.88f),
                     testTag = "attach_option_doodle",
                     modifier = Modifier.weight(1f),
                     onClick = {
@@ -349,6 +386,10 @@ private fun ShareHeroActionCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     badgeTint: Color,
     iconTint: Color,
+    cardBg: Color,
+    borderColor: Color,
+    primaryInk: Color,
+    secondaryInk: Color,
     testTag: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
@@ -370,8 +411,8 @@ private fun ShareHeroActionCard(
                 scaleY = scale
             }
             .clip(cardShape)
-            .background(ShareSheetCardSurface)
-            .border(BorderStroke(1.dp, ShareSheetBorder), cardShape)
+            .background(cardBg)
+            .border(BorderStroke(1.dp, borderColor), cardShape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true, color = iconTint),
@@ -407,7 +448,7 @@ private fun ShareHeroActionCard(
                     fontWeight = FontWeight.SemiBold,
                     lineHeight = 18.sp
                 ),
-                color = Color.White,
+                color = primaryInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -417,7 +458,7 @@ private fun ShareHeroActionCard(
                     fontSize = 11.sp,
                     lineHeight = 14.sp
                 ),
-                color = Color.White.copy(alpha = 0.65f),
+                color = secondaryInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -430,6 +471,8 @@ private fun ShareQuickActionTile(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     accent: Color,
+    cardBg: Color,
+    labelColor: Color,
     testTag: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
@@ -464,7 +507,7 @@ private fun ShareQuickActionTile(
             modifier = Modifier
                 .size(50.dp)
                 .clip(tileShape)
-                .background(ShareSheetCardSurface)
+                .background(cardBg)
                 .background(accent.copy(alpha = 0.14f))
                 .border(BorderStroke(1.dp, accent.copy(alpha = 0.22f)), tileShape),
             contentAlignment = Alignment.Center
@@ -484,7 +527,7 @@ private fun ShareQuickActionTile(
                 fontWeight = FontWeight.Medium,
                 lineHeight = 14.sp
             ),
-            color = Color.White.copy(alpha = 0.88f),
+            color = labelColor,
             maxLines = 1,
             softWrap = false,
             textAlign = TextAlign.Center

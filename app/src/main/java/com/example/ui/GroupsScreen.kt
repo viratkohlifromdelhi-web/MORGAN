@@ -525,9 +525,21 @@ private fun GroupFloatingTonalTile(
     val memberCount = chat.participantIds.size.coerceAtLeast(1)
 
     val tileBg = when {
-        isSelected -> if (colors.isDark) Color(0xFF28201B) else Color(0xFFF3E6D8)
-        isVoiceLive -> if (colors.isDark) Color(0xFF17211C) else Color(0xFFEDF6F0)
-        hasUnread -> if (colors.isDark) Color(0xFF221C18) else Color(0xFFF7F0E6)
+        isSelected -> when {
+            colors.isNothing -> colors.surfaceElevated
+            colors.isDark -> Color(0xFF28201B)
+            else -> Color(0xFFF3E6D8)
+        }
+        isVoiceLive -> when {
+            colors.isNothing -> colors.secondaryContainer
+            colors.isDark -> Color(0xFF17211C)
+            else -> Color(0xFFEDF6F0)
+        }
+        hasUnread -> when {
+            colors.isNothing -> colors.surfaceElevated
+            colors.isDark -> Color(0xFF221C18)
+            else -> Color(0xFFF7F0E6)
+        }
         else -> colors.surface
     }
     val tileBorderColor = when {

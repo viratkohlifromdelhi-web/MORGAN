@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -300,6 +301,7 @@ fun RoomDjSheet(
                         )
                     )
                 }
+                .imePadding()
                 .navigationBarsPadding()
         ) {
             // 1. Sleek Header: Animated Equalizer + Room DJ + Live Mode Badge + 34.dp Close Pill
@@ -1643,7 +1645,7 @@ private fun DjDeckBar(
                                 Icons.AutoMirrored.Rounded.VolumeUp
                             },
                             contentDescription = if (isLocalMuted) "Unmute music for me" else "Mute music for me",
-                            tint = if (isLocalMuted) Color(0xFFFF6B7A) else palette.textSecondary,
+                            tint = if (isLocalMuted) (if (palette.isDark) Color(0xFFFF6B7A) else Color(0xFFDC2626)) else palette.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1676,7 +1678,7 @@ private fun DjDeckBar(
                             fontSize = 10.sp,
                             fontFeatureSettings = "tnum"
                         ),
-                        color = if (isLocalMuted) Color(0xFFFF6B7A) else palette.accent,
+                        color = if (isLocalMuted) (if (palette.isDark) Color(0xFFFF6B7A) else Color(0xFFDC2626)) else palette.accent,
                         modifier = Modifier
                             .padding(start = 4.dp)
                             .width(36.dp)

@@ -32,6 +32,18 @@ class ExampleRobolectricTest {
     fun coldStartFirebaseAndAuth() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         FirebaseApp.getApps(context).forEach { it.delete() }
+        val hasGoogleServices = context.resources.getIdentifier("google_app_id", "string", context.packageName) != 0
+        if (!hasGoogleServices) {
+            FirebaseApp.initializeApp(
+                context,
+                com.google.firebase.FirebaseOptions.Builder()
+                    .setApplicationId("1:123456789012:android:0123456789abcdef012345")
+                    .setApiKey("AIzaSyTestOnlyKeyNotReal00000000000000")
+                    .setProjectId("demo-morgan-test")
+                    .setDatabaseUrl("https://demo-morgan-test-default-rtdb.firebaseio.com")
+                    .build()
+            )
+        }
 
         // Robolectric API 36 reports an infinite lightZ to ThreadedRenderer on Windows.
         // Use software rendering for this auth semantics test only.

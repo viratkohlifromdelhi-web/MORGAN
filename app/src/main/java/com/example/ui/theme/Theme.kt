@@ -695,7 +695,7 @@ val OatLightOverlayColors = MorganOverlayColors(
 )
 
 val NothingOverlayColors = MorganOverlayColors(
-    scrim = Color(0xCC000000),
+    scrim = Color(0x6B000000),
     base = Color(0xFA050505),
     sheetBase = Color(0xFF0A0A0A),
     elevated = Color(0xFF141414),
@@ -708,6 +708,22 @@ val NothingOverlayColors = MorganOverlayColors(
     textSecondary = Color(0xFF9A9A9E),
     railPending = Color(0xFF2A2A2E),
     destructive = Color(0xFFFF3B30)
+)
+
+val NothingLightOverlayColors = MorganOverlayColors(
+    scrim = Color(0x33141416),
+    base = Color(0xFAFFFFFF),
+    sheetBase = Color(0xFFFFFFFF),
+    elevated = Color(0xFFF2F2EE),
+    stageRecessed = Color(0xFFE6E6E0),
+    hairline = NothingLightTokens.hairline,
+    insetDivider = Color(0xFFE2E2DC),
+    pillSurface = Color(0xFFECECE6),
+    accent = NothingSignalRed,
+    textPrimary = NothingLightTokens.inkPrimary,
+    textSecondary = NothingLightTokens.inkSecondary,
+    railPending = NothingLightTokens.hairline,
+    destructive = Color(0xFFC91820)
 )
 
 private fun buildEspressoDarkColorScheme(): ColorScheme = darkColorScheme(
@@ -1284,7 +1300,8 @@ object MorganThemeDefaults {
         @Composable get() {
             val chat = LocalMorganChatColors.current
             return when {
-                chat.isNothing -> NothingOverlayColors
+                chat.isNothing && chat.isNoirDark -> NothingOverlayColors
+                chat.isNothing -> NothingLightOverlayColors
                 chat.isMidnightCarnival -> MidnightCarnivalOverlayColors
                 chat.isNoirDark -> EspressoDarkOverlayColors
                 else -> OatLightOverlayColors

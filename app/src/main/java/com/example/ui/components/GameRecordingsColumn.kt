@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -55,6 +54,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,8 +69,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Dedicated "Game Recordings" column/tab inside the Music Vault.
- * Shows uncapped HQ game/voice recordings with inline ExoPlayer seeking, speed toggle,
- * recorder attribution, Send in Chat, View Match, Rename, and Delete (owner/Admin only).
+ * Shows locally saved HQ game/voice recordings (plus any legacy cloud entries) with inline
+ * ExoPlayer seeking, speed toggle, recorder attribution, View Match, Rename, and Delete.
  */
 @Composable
 fun GameRecordingsColumn(
@@ -81,7 +81,12 @@ fun GameRecordingsColumn(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    remember(context) {
+        VaultRecordingRepository.init(context)
+        true
+    }
     val currentUid = remember { FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty() }
+    val dangerTint = if (palette.isDark) Color(0xFFEF4444) else Color(0xFFD71921)
 
     val recordingsFlow = remember { VaultRecordingRepository.observeRecordings() }
     val allRecordings by recordingsFlow.collectAsStateWithLifecycle(
@@ -114,12 +119,12 @@ fun GameRecordingsColumn(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 6.dp)
-                .height(40.dp)
+                .heightIn(min = 42.dp)
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp),
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -135,7 +140,8 @@ fun GameRecordingsColumn(
                             text = "Search game recordings...",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.textSecondary.copy(alpha = 0.72f),
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     BasicTextField(
@@ -158,6 +164,8 @@ fun GameRecordingsColumn(
                             modifier = Modifier.size(16.dp)
                         )
                     }
+                } else {
+                    Spacer(modifier = Modifier.width(8.dp))
                 }
             }
         }
@@ -181,9 +189,14 @@ fun GameRecordingsColumn(
                         modifier = Modifier.size(34.dp)
                     )
                     Text(
-                        text = "No game recordings yet.\nRecord any match from the ⋮ menu or Voice sheet!",
+                        text = if (searchQuery.isNotBlank()) {
+                            "No recordings match \"$searchQuery\"."
+                        } else {
+                            "No game recordings yet.\nRecord any match from the ⋮ menu or Voice sheet — saved locally on this device."
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = palette.textSecondary
+                        color = palette.textSecondary,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
@@ -204,6 +217,7 @@ fun GameRecordingsColumn(
                         isActive = isActive,
                         isPlaying = isPlaying,
                         isBuffering = isActive && playback.isBuffering,
+                        playbackError = if (isActive) playback.error else null,
                         positionMs = if (isActive) playback.positionMs else 0L,
                         durationMs = if (isActive && playback.durationMs > 0L) playback.durationMs else rec.durationMs,
                         speed = playback.speed,
@@ -212,10 +226,12 @@ fun GameRecordingsColumn(
                         onTogglePlay = { VaultRecordingPlayer.togglePlay(context, rec) },
                         onSeek = { ms -> VaultRecordingPlayer.seekTo(rec.id, ms) },
                         onCycleSpeed = { VaultRecordingPlayer.cycleSpeed() },
-                        onSendInChat = {
-                            if (onSendInChat != null) onSendInChat(rec)
-                            else sendTarget = rec
-                        },
+                        onSendInChat = if (!rec.isLocal && rec.audioUrl.startsWith("http", ignoreCase = true)) {
+                            {
+                                if (onSendInChat != null) onSendInChat(rec)
+                                else sendTarget = rec
+                            }
+                        } else null,
                         onViewMatch = if (rec.matchId.isNotBlank() && onViewMatch != null) {
                             { onViewMatch(rec.matchId) }
                         } else null,
@@ -233,29 +249,49 @@ fun GameRecordingsColumn(
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            title = { Text("Rename Recording") },
+            containerColor = palette.sheetBg,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = { Text("Rename Recording", fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
                     value = renameDraft,
                     onValueChange = { renameDraft = it.take(120) },
                     singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.borderSubtle,
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary,
+                        cursorColor = palette.accent
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
                 TextButton(
+                    enabled = renameDraft.isNotBlank(),
                     onClick = {
                         val title = renameDraft.trim()
                         renameTarget = null
                         scope.launch {
                             VaultRecordingRepository.renameRecording(target.id, title)
+                                .onSuccess { Toast.makeText(context, "Recording renamed", Toast.LENGTH_SHORT).show() }
                                 .onFailure { Toast.makeText(context, it.message ?: "Rename failed", Toast.LENGTH_SHORT).show() }
                         }
                     }
-                ) { Text("Save") }
+                ) {
+                    Text(
+                        text = "Save",
+                        color = if (renameDraft.isNotBlank()) palette.accent else palette.textSecondary.copy(alpha = 0.5f),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
             }
         )
     }
@@ -263,8 +299,19 @@ fun GameRecordingsColumn(
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete Recording?") },
-            text = { Text("Remove \"${target.title}\" permanently from the Music Vault?") },
+            containerColor = palette.sheetBg,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = { Text("Delete Recording?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (target.isLocal) {
+                        "Delete \"${target.title}\" from this device's Music Vault?"
+                    } else {
+                        "Remove \"${target.title}\" permanently from the Music Vault?"
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -275,10 +322,12 @@ fun GameRecordingsColumn(
                                 .onFailure { Toast.makeText(context, it.message ?: "Delete failed", Toast.LENGTH_SHORT).show() }
                         }
                     }
-                ) { Text("Delete", color = Color(0xFFEF4444)) }
+                ) { Text("Delete", color = dangerTint, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
             }
         )
     }
@@ -287,7 +336,10 @@ fun GameRecordingsColumn(
         val rooms = cachedChats.take(25)
         AlertDialog(
             onDismissRequest = { sendTarget = null },
-            title = { Text("Send in Chat") },
+            containerColor = palette.sheetBg,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = { Text("Send in Chat", fontWeight = FontWeight.Bold) },
             text = {
                 if (rooms.isEmpty()) {
                     Text("No recent chats found.")
@@ -322,6 +374,7 @@ fun GameRecordingsColumn(
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 color = palette.cardBg,
+                                border = BorderStroke(0.8.dp, palette.borderSubtle),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -342,7 +395,9 @@ fun GameRecordingsColumn(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { sendTarget = null }) { Text("Close") }
+                TextButton(onClick = { sendTarget = null }) {
+                    Text("Close", color = palette.accent, fontWeight = FontWeight.Bold)
+                }
             }
         )
     }
@@ -354,6 +409,7 @@ private fun GameRecordingCard(
     isActive: Boolean,
     isPlaying: Boolean,
     isBuffering: Boolean,
+    playbackError: String?,
     positionMs: Long,
     durationMs: Long,
     speed: Float,
@@ -367,12 +423,16 @@ private fun GameRecordingCard(
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val skyTint = if (palette.isDark) Color(0xFF38BDF8) else Color(0xFF0369A1)
+    val emeraldTint = if (palette.isDark) Color(0xFF10B981) else Color(0xFF047857)
+    val dangerTint = if (palette.isDark) Color(0xFFEF4444) else Color(0xFFD71921)
+
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = palette.cardBg,
         border = BorderStroke(
             width = if (isActive) 1.2.dp else 0.8.dp,
-            color = if (isActive) palette.accent else palette.textPrimary.copy(alpha = 0.08f)
+            color = if (isActive) palette.accent else palette.borderSubtle
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -421,7 +481,7 @@ private fun GameRecordingCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Recorded by @${item.recordedByUsername} • ${item.formattedDuration} • ${item.formattedSize}",
+                        text = "by @${item.recordedByUsername} • ${item.formattedDuration} • ${item.formattedSize}",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary,
                         maxLines = 1,
@@ -430,7 +490,7 @@ private fun GameRecordingCard(
                 }
                 if (item.uploadStatus == "UPLOADING") {
                     Text(
-                        text = "Uploading…",
+                        text = "Processing…",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = palette.accent
                     )
@@ -443,8 +503,19 @@ private fun GameRecordingCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 RecordingMiniBadge(item.gameType.uppercase(), palette.accent)
-                RecordingMiniBadge(item.captureModeEnum.badge, Color(0xFF38BDF8))
-                RecordingMiniBadge(item.qualityBadge, Color(0xFF10B981))
+                RecordingMiniBadge(item.captureModeEnum.badge, skyTint)
+                RecordingMiniBadge(item.qualityBadge, emeraldTint)
+                if (item.isLocal) {
+                    RecordingMiniBadge("LOCAL", palette.textSecondary)
+                }
+            }
+
+            if (!playbackError.isNullOrBlank()) {
+                Text(
+                    text = playbackError,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = dangerTint
+                )
             }
 
             // Inline Seek Slider & Speed toggle when active
@@ -464,7 +535,8 @@ private fun GameRecordingCard(
                         valueRange = 0f..durationMs.toFloat(),
                         colors = SliderDefaults.colors(
                             thumbColor = palette.accent,
-                            activeTrackColor = palette.accent
+                            activeTrackColor = palette.accent,
+                            inactiveTrackColor = palette.borderSubtle
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -491,7 +563,7 @@ private fun GameRecordingCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (onSendInChat != null && item.audioUrl.isNotBlank()) {
+                if (onSendInChat != null) {
                     Surface(
                         onClick = onSendInChat,
                         shape = RoundedCornerShape(10.dp),
@@ -516,6 +588,12 @@ private fun GameRecordingCard(
                             )
                         }
                     }
+                } else if (item.isLocal) {
+                    Text(
+                        text = "Saved on device",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary
+                    )
                 }
                 if (onViewMatch != null) {
                     Surface(
@@ -557,7 +635,7 @@ private fun GameRecordingCard(
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
                             contentDescription = "Delete recording",
-                            tint = Color(0xFFEF4444),
+                            tint = dangerTint,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -577,6 +655,7 @@ private fun RecordingMiniBadge(text: String, tint: Color) {
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
             color = tint,
+            maxLines = 1,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
     }

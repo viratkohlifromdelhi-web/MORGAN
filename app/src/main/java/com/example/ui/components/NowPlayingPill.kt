@@ -144,6 +144,24 @@ data class RoomDjPalette(
         fun forCurrentTheme(isChatMidnight: Boolean): RoomDjPalette {
             if (isChatMidnight) return midnightCarnival()
             val colors = MorganTheme.colors
+            if (colors.isNothing) {
+                val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
+                return RoomDjPalette(
+                    sheetBg = tokens.bgBase,
+                    cardBg = tokens.surfaceCard,
+                    surfaceInput = tokens.surfaceElevated,
+                    cardActiveBg = tokens.nothingRedDim,
+                    pillBg = tokens.surfaceGlass,
+                    accent = tokens.nothingRed,
+                    accentSoft = tokens.nothingRedDim,
+                    onAccent = Color.White,
+                    textPrimary = tokens.inkPrimary,
+                    textSecondary = tokens.inkSecondary,
+                    borderSubtle = tokens.hairline,
+                    deckBg = tokens.surfaceCard,
+                    isDark = tokens.isDark
+                )
+            }
             return if (colors.isDark) {
                 espressoGame()
             } else {

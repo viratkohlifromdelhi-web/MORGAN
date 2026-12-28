@@ -683,6 +683,7 @@ fun LudoBoardThemePickerOverlay(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    androidx.activity.compose.BackHandler(enabled = true, onBack = onDismiss)
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -708,7 +709,10 @@ fun LudoBoardThemePickerOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
                             imageVector = Icons.Filled.Palette,
                             contentDescription = null,
@@ -716,19 +720,23 @@ fun LudoBoardThemePickerOverlay(
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Choose Ludo Board",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = DisplayFontFamily,
                                     fontWeight = FontWeight.ExtraBold
                                 ),
-                                color = colors.textPrimary
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "Switches live without interrupting the match",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

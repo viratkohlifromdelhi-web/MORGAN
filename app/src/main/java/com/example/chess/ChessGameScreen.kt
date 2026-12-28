@@ -1220,7 +1220,7 @@ fun ChessGameScreen(
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 10.sp
                                     ),
-                                    color = Color.White,
+                                    color = colors.onPrimary,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
                             }
@@ -1368,7 +1368,13 @@ fun ChessGameScreen(
                                 Text(
                                     text = if (isResignOffer) "Accept Resign" else "Accept Draw",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = Color.White,
+                                    color = if (isResignOffer) {
+                                        colors.onPrimary
+                                    } else {
+                                        val sec = colors.secondary
+                                        val luma = 0.299f * sec.red + 0.587f * sec.green + 0.114f * sec.blue
+                                        if (luma > 0.55f) Color(0xFF0B0B0D) else Color.White
+                                    },
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
                             }
@@ -2340,6 +2346,11 @@ fun ChessGameScreen(
     }
 
     if (showLeaveDialog) {
+        val onDangerColor = if (0.299f * colors.danger.red + 0.587f * colors.danger.green + 0.114f * colors.danger.blue > 0.55f) {
+            Color(0xFF1A0909)
+        } else {
+            Color.White
+        }
         AlertDialog(
             onDismissRequest = { showLeaveDialog = false },
             containerColor = colors.surface,
@@ -2357,7 +2368,7 @@ fun ChessGameScreen(
                         onLeaveRoom()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.danger)
-                ) { Text("Leave", color = Color.White) }
+                ) { Text("Leave", color = onDangerColor) }
             },
             dismissButton = {
                 TextButton(onClick = { showLeaveDialog = false }) { Text("Stay") }
@@ -2367,6 +2378,11 @@ fun ChessGameScreen(
 
     if (showResignDialog) {
         val isOnlineMatch = !room.meta.isLocalPassAndPlay && roomCode.isNotBlank()
+        val onDangerColor = if (0.299f * colors.danger.red + 0.587f * colors.danger.green + 0.114f * colors.danger.blue > 0.55f) {
+            Color(0xFF1A0909)
+        } else {
+            Color.White
+        }
         AlertDialog(
             onDismissRequest = { showResignDialog = false },
             containerColor = colors.surface,
@@ -2394,7 +2410,7 @@ fun ChessGameScreen(
                         onResign()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.danger)
-                ) { Text(if (isOnlineMatch) "Send Offer" else "Resign", color = Color.White) }
+                ) { Text(if (isOnlineMatch) "Send Offer" else "Resign", color = onDangerColor) }
             },
             dismissButton = {
                 TextButton(onClick = { showResignDialog = false }) { Text("Cancel") }
@@ -2506,10 +2522,11 @@ private fun ChessCompactPlayerStrip(
                     maxLines = 1
                 )
                 if (isTypingInChat || isInChat) {
+                    val chatGreen = if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)
                     Surface(
                         shape = CircleShape,
-                        color = Color(0xFF34D399).copy(alpha = 0.16f),
-                        border = BorderStroke(0.7.dp, Color(0xFF34D399).copy(alpha = 0.55f))
+                        color = chatGreen.copy(alpha = 0.16f),
+                        border = BorderStroke(0.7.dp, chatGreen.copy(alpha = 0.55f))
                     ) {
                         Text(
                             text = if (isTypingInChat) "Typing..." else "In chat",
@@ -2517,7 +2534,7 @@ private fun ChessCompactPlayerStrip(
                                 fontSize = 9.sp,
                                 fontWeight = if (isTypingInChat) FontWeight.Bold else FontWeight.SemiBold
                             ),
-                            color = Color(0xFF34D399),
+                            color = chatGreen,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
@@ -2566,7 +2583,8 @@ private fun ChessCompactPlayerStrip(
         }
         val clockFg = when {
             isUnlimited -> if (isTurn) colors.primary else colors.textSecondary
-            isTurn -> Color.White
+            isLowTime && isTurn -> if (0.299f * colors.danger.red + 0.587f * colors.danger.green + 0.114f * colors.danger.blue > 0.55f) Color(0xFF1A0909) else Color.White
+            isTurn -> colors.onPrimary
             else -> colors.textPrimary
         }
 

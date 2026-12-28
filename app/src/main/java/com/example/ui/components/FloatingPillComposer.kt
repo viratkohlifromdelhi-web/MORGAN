@@ -565,7 +565,7 @@ fun FloatingPillComposer(
                             else -> colors.primary.copy(alpha = 0.20f)
                         }
                     ),
-                    shadowElevation = if (colors.isDark) 3.dp else 2.dp,
+                    shadowElevation = if (colors.isNothing) 0.dp else if (colors.isDark) 3.dp else 2.dp,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 52.dp)
@@ -640,10 +640,7 @@ fun FloatingPillComposer(
                                 if (composerText.isEmpty()) {
                                     Text(
                                         text = stringResource(R.string.chats_message_placeholder),
-                                        style = ChatMessageBodyStyle.copy(
-                                            fontSize = 15.5.sp,
-                                            lineHeight = 21.sp
-                                        ),
+                                        style = inputStyle,
                                         color = colors.textSecondary.copy(alpha = 0.82f),
                                         maxLines = 1,
                                         softWrap = false,

@@ -209,12 +209,38 @@ object FairDiceDeckEngine {
         uid: String,
         rng: Xoshiro256PlusPlus = Xoshiro256PlusPlus()
     ): DirectorLudoDiceEngine.DirectorRollResult {
+        val key = uid.ifBlank { "player" }
         val forcedBlockedFace = if (game.consecutiveSixes >= 2) 6 else null
-        val (face, nextRng) = LudoDiceRng.rollForPlayerBag(
-            rngState = game.rngState,
-            key = uid,
-            forcedBlockedFace = forcedBlockedFace
+        val cleanRecent = game.rngState.recentRolls[key].orEmpty()
+            .filter { it in 1..6 }
+            .takeLast(LudoDiceRng.RECENT_HISTORY_LIMIT)
+        val blockedFace = LudoDiceRng.resolveBlockedFace(cleanRecent, forcedBlockedFace)
+
+        val (deck, threshold) = ensureDeckWithThreshold(
+            existing = game.rngState.bags[key],
+            existingThreshold = game.rngState.reshuffleAt[key],
+            rng = rng
         )
+        if (blockedFace != null && deck[0] == blockedFace) {
+            val swapCandidates = (1 until deck.size).filter { deck[it] != blockedFace }
+            if (swapCandidates.isNotEmpty()) {
+                val swapIdx = swapCandidates[rng.nextInt(swapCandidates.size)]
+                val tmp = deck[0]
+                deck[0] = deck[swapIdx]
+                deck[swapIdx] = tmp
+            }
+        }
+        val face = deck.removeAt(0)
+        val (finalDeck, nextThreshold) = finalizeDeckAfterDraw(deck, threshold, rng)
+        val nextRecent = (cleanRecent + face).takeLast(LudoDiceRng.RECENT_HISTORY_LIMIT)
+        val nextRng = LudoDiceRng.updateRngStateAfterDraw(
+            rngState = game.rngState,
+            key = key,
+            rolled = face,
+            nextBag = PlayerDiceBag(remaining = finalDeck, recentRolls = nextRecent)
+        ).let { updated ->
+            updated.copy(reshuffleAt = updated.reshuffleAt + (key to nextThreshold))
+        }
         return DirectorLudoDiceEngine.DirectorRollResult(
             dice = face,
             nextRngState = nextRng,
@@ -224,8 +250,8 @@ object FairDiceDeckEngine {
 }
 
 /**
- * Compatibility facade delegating directly to [LudoDiceRng]'s board-blind 18-die shoe
- * with symmetric anti-triple blocking.
+ * Pure unbiased [Xoshiro256PlusPlus] control engine with zero artificial nudges.
+ * Only enforces `forcedBlockedFace = 6` after `6 -> 6` so triple-6 forfeit stays prevented.
  */
 object PureXoshiroDiceEngine {
     fun roll(
@@ -233,11 +259,24 @@ object PureXoshiroDiceEngine {
         uid: String,
         rng: Xoshiro256PlusPlus = Xoshiro256PlusPlus()
     ): DirectorLudoDiceEngine.DirectorRollResult {
-        val forcedBlockedFace = if (game.consecutiveSixes >= 2) 6 else null
-        val (face, nextRng) = LudoDiceRng.rollForPlayerBag(
+        val key = uid.ifBlank { "player" }
+        val face = if (game.consecutiveSixes >= 2) {
+            rng.nextInt(5) + 1
+        } else {
+            rng.nextDieFace()
+        }
+        val cleanRecent = game.rngState.recentRolls[key].orEmpty()
+            .filter { it in 1..6 }
+            .takeLast(LudoDiceRng.RECENT_HISTORY_LIMIT)
+        val nextRecent = (cleanRecent + face).takeLast(LudoDiceRng.RECENT_HISTORY_LIMIT)
+        val nextRng = LudoDiceRng.updateRngStateAfterDraw(
             rngState = game.rngState,
-            key = uid,
-            forcedBlockedFace = forcedBlockedFace
+            key = key,
+            rolled = face,
+            nextBag = PlayerDiceBag(
+                remaining = game.rngState.bags[key].orEmpty(),
+                recentRolls = nextRecent
+            )
         )
         return DirectorLudoDiceEngine.DirectorRollResult(
             dice = face,
@@ -444,16 +483,73 @@ object LudoDiceEngineRouter {
         isSixPlayer: Boolean = false
     ): DirectorLudoDiceEngine.DirectorRollResult {
         val key = uid.ifBlank { "seat_$seat" }
-        val forcedBlockedFace = if (game.consecutiveSixes >= 2) 6 else null
-        val (rolled, nextRngState) = LudoDiceRng.rollForPlayerBag(
-            rngState = game.rngState,
-            key = key,
-            forcedBlockedFace = forcedBlockedFace
-        )
-        return DirectorLudoDiceEngine.DirectorRollResult(
-            dice = rolled,
-            nextRngState = nextRngState,
-            flavorTag = if (rolled == 6) "SIX" else ""
+        val bigBoard = isSixPlayer || activeSeats.distinct().size >= 5
+        val resolvedUids = if (activeUids.isNotEmpty()) activeUids else activeSeats.map { "seat_$it" }
+
+        val (rawResult, profile, alreadyPaced) = if (!cfg.enabled) {
+            Triple(
+                DirectorLudoDiceEngine.rollDiceDeterministic(
+                    game = game,
+                    seat = seat,
+                    uid = key,
+                    activeSeats = activeSeats,
+                    activeUids = resolvedUids,
+                    shieldedSeats = shieldedSeats,
+                    xoshiro = rng,
+                    isSixPlayer = bigBoard
+                ),
+                LudoUniversalFairnessGuard.GuardrailProfile.FULL_ORGANIC,
+                true
+            )
+        } else {
+            when (cfg.engineMode) {
+                LudoDiceEngineMode.PLOT_TWIST_REALISTIC -> Triple(
+                    PlotTwistLudoDiceEngine.rollDice(
+                        game = game,
+                        seat = seat,
+                        uid = key,
+                        activeSeats = activeSeats,
+                        activeUids = resolvedUids,
+                        tokensToWin = tokensToWin,
+                        shieldedSeats = shieldedSeats,
+                        rng = rng,
+                        isSixPlayer = bigBoard
+                    ),
+                    LudoUniversalFairnessGuard.GuardrailProfile.FULL_ORGANIC,
+                    true
+                )
+                LudoDiceEngineMode.FAIR_DICE_DECK -> Triple(
+                    FairDiceDeckEngine.roll(
+                        game = game,
+                        uid = key,
+                        rng = rng
+                    ),
+                    LudoUniversalFairnessGuard.GuardrailProfile.ANTI_SOFTLOCK_ONLY,
+                    false
+                )
+                LudoDiceEngineMode.PURE_XOSHIRO -> Triple(
+                    PureXoshiroDiceEngine.roll(
+                        game = game,
+                        uid = key,
+                        rng = rng
+                    ),
+                    LudoUniversalFairnessGuard.GuardrailProfile.NONE,
+                    false
+                )
+            }
+        }
+
+        return LudoUniversalFairnessGuard.applyGuardrailsInternal(
+            baseResult = rawResult,
+            preRollGame = game,
+            seat = seat,
+            uid = key,
+            activeSeats = activeSeats,
+            activeUids = resolvedUids,
+            profile = profile,
+            rng = rng,
+            isSixPlayer = bigBoard,
+            alreadyPaced = alreadyPaced
         )
     }
 
@@ -471,13 +567,14 @@ object LudoDiceEngineRouter {
         // Normal rolls start config sync. Resolving a local forced move needs no network.
         val cfg = _config.value
         if (!cfg.enabled) {
-            return DirectorLudoDiceEngine.onMoveResolved(
+            return LudoPacingEvaluator.updatePostMoveTelemetry(
                 rngState = rngState,
                 uid = uid,
                 captured = captured,
                 landedSafeStar = landedSafeStar,
                 reachedHome = reachedHome,
-                unlockedTokenIdx = unlockedTokenIdx
+                unlockedTokenIdx = unlockedTokenIdx,
+                movedOffSafeStar = movedOffSafeStar
             )
         }
         return when (cfg.engineMode) {

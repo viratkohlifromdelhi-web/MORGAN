@@ -33,6 +33,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -139,8 +140,13 @@ fun ChatLockScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val colors = MorganTheme.colors
+    val nothingTokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
 
-    val vaultBg = if (colors.isDark) Color(0xFF0E0D0D) else Color(0xFFF6EFE4)
+    val vaultBg = when {
+        colors.isNothing -> colors.canvas
+        colors.isDark -> Color(0xFF0E0D0D)
+        else -> Color(0xFFF6EFE4)
+    }
     val accentPrimary = MaterialTheme.colorScheme.primary
 
     var currentMode by remember(chatId, initialMode) { mutableStateOf(initialMode) }
@@ -439,7 +445,6 @@ fun ChatLockScreen(
             .testTag("chat_lock_screen")
     ) {
         // Ambient radial wash (+ crisp dot-grid backdrop in Nothing OS mode) behind Vault Orb
-        val nothingTokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -645,11 +650,19 @@ fun ChatLockScreen(
             ) { confirmDelete ->
                 if (confirmDelete) {
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = if (colors.isDark) Color(0xFF1A1717) else Color.White,
+                        shape = RoundedCornerShape(if (colors.isNothing) 18.dp else 24.dp),
+                        color = when {
+                            colors.isNothing -> nothingTokens.surfaceCard
+                            colors.isDark -> Color(0xFF1A1717)
+                            else -> Color.White
+                        },
                         border = BorderStroke(
                             1.dp,
-                            if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+                            when {
+                                colors.isNothing -> nothingTokens.hairline
+                                colors.isDark -> Color.White.copy(alpha = 0.12f)
+                                else -> Color.Black.copy(alpha = 0.08f)
+                            }
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -699,12 +712,13 @@ fun ChatLockScreen(
                                     onClick = onDismiss,
                                     enabled = !isProcessing,
                                     shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
                                         .testTag("chat_lock_keep_locked_button")
                                 ) {
-                                    Text("Keep Locked", maxLines = 1)
+                                    Text("Keep Locked", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Button(
                                     onClick = {
@@ -729,12 +743,13 @@ fun ChatLockScreen(
                                         contentColor = Color.White
                                     ),
                                     shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
                                         .testTag("chat_lock_confirm_remove_button")
                                 ) {
-                                    Text("Remove PIN", fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Text("Remove PIN", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -1162,11 +1177,13 @@ private fun PinOrbNode(
         }
     }
 
+    val colors = MorganTheme.colors
     val fillColor by animateColorAsState(
         targetValue = when {
             isError && isFilled -> VaultCrimson
             isSuccess -> VaultEmerald
             isFilled -> accentColor
+            colors.isNothing -> colors.surfaceElevated
             else -> if (isDark) Color(0xFF1A1717) else Color(0xFFF3ECE2)
         },
         animationSpec = tween(140),

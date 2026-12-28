@@ -103,6 +103,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stairs
@@ -148,7 +149,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -1370,15 +1370,7 @@ fun ConversationPane(
         // Strict 3-tier vertical layout: Opaque Top Bar -> Clipped Message Feed -> Opaque Bottom Composer.
         // Guarantees messages NEVER bleed behind the header or system navigation bar.
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (actionTargetMessage != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        Modifier.blur(12.dp)
-                    } else {
-                        Modifier
-                    }
-                )
+            modifier = Modifier.fillMaxSize()
         ) {
             // 1. Elevated Single-Row Opaque Top Header harmonized with the active chat & app theme
             val isCinematicGlobal = MorganTheme.colors.isCinematicTheme
@@ -1405,12 +1397,14 @@ fun ConversationPane(
                 )
             )
             val topBarHairlineColor = when {
-                chatColors.isNothing -> Color(0xFF2A2A2E)
+                chatColors.isNothing && !chatTheme.isLight -> Color(0xFF2A2A2E)
+                chatColors.isNothing -> chatColors.barHairline
                 chatTheme.isLight -> headerAccentColor.copy(alpha = 0.22f)
                 else -> headerAccentColor.copy(alpha = 0.26f)
             }
             val actionPillBg = when {
-                chatColors.isNothing -> Color(0xFF141416)
+                chatColors.isNothing && !chatTheme.isLight -> Color(0xFF141416)
+                chatColors.isNothing -> MorganTheme.colors.surfaceElevated
                 chatTheme.isLight -> headerAccentColor.copy(alpha = 0.09f)
                 else -> headerAccentColor.copy(alpha = 0.12f)
             }
@@ -1974,6 +1968,8 @@ fun ConversationPane(
                                 val idx = reversedMessages.indexOfFirst { it.id == pinnedId }
                                 if (idx >= 0) {
                                     scope.launch { listState.animateScrollToItem(idx) }
+                                } else if (searchQuery.isNotBlank()) {
+                                    onShowSnackbar("Clear search to jump to pinned message.")
                                 }
                             }
                         },
@@ -2079,6 +2075,28 @@ fun ConversationPane(
                                     text = stringResource(R.string.chats_no_messages_yet),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    searchQuery.isNotBlank() && filteredMessages.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = chatColors.datePillBg
+                            ) {
+                                Text(
+                                    text = "No messages match \"${searchQuery.trim()}\"",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                                 )
                             }
@@ -2229,12 +2247,6 @@ fun ConversationPane(
                                         }
                                     }
                                 }
-                                .then(
-                                    when {
-                                        (actionTargetMessage != null || infoTargetMessage != null) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> Modifier.blur(10.dp)
-                                        else -> Modifier
-                                    }
-                                )
                         )
                     }
                 }
@@ -2576,6 +2588,8 @@ fun ConversationPane(
                     val idx = reversedMessages.indexOfFirst { it.id == pinnedId }
                     if (idx >= 0) {
                         scope.launch { listState.animateScrollToItem(idx) }
+                    } else if (searchQuery.isNotBlank()) {
+                        onShowSnackbar("Clear search to jump to pinned message.")
                     } else {
                         onShowSnackbar("Pinned: ${chat.pinnedMessageText.orEmpty()}")
                     }
@@ -5485,6 +5499,14 @@ private fun StandaloneGameInviteCard(
                                 modifier = Modifier.size(22.dp)
                             )
                         }
+                        com.example.data.GameInviteCodec.TYPE_STRIKE -> {
+                            Icon(
+                                imageVector = Icons.Rounded.SportsSoccer,
+                                contentDescription = "Strike Pitch",
+                                tint = badgeIconTint,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
                         else -> {
                             Icon(
                                 imageVector = Icons.Rounded.GridOn,
@@ -6065,7 +6087,7 @@ private fun ActiveChatVoiceBar(
                             .clip(MorganSquircleShape)
                             .border(
                                 width = if (isSpeaking) 2.dp else 1.dp,
-                                color = if (isSpeaking) colors.secondary else Color.White.copy(alpha = 0.10f),
+                                color = if (isSpeaking) colors.secondary else if (colors.isDark) Color.White.copy(alpha = 0.10f) else colors.hairline,
                                 shape = MorganSquircleShape
                             )
                             .padding(2.dp),
@@ -6229,8 +6251,16 @@ private fun GroupGamesAndPartySheet(
     onDismiss: () -> Unit
 ) {
     val colors = MorganTheme.colors
-    val sheetBg = if (colors.isDark) Color(0xFF141C24) else Color(0xFFFBF6EE)
-    val cardBg = if (colors.isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.045f)
+    val sheetBg = when {
+        colors.isNothing -> colors.surface
+        colors.isDark -> Color(0xFF141C24)
+        else -> Color(0xFFFBF6EE)
+    }
+    val cardBg = when {
+        colors.isNothing -> colors.surfaceElevated
+        colors.isDark -> Color.White.copy(alpha = 0.06f)
+        else -> Color.Black.copy(alpha = 0.045f)
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(

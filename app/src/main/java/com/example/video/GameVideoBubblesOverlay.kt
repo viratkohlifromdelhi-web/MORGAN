@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.VoiceCallManager
+import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -106,6 +108,7 @@ fun GameVideoBubblesOverlay(
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val colors = MorganTheme.colors
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
     val screenRecState by LocalScreenRecorder.state.collectAsStateWithLifecycle()
     val screenRecLauncher = rememberLauncherForActivityResult(
@@ -157,6 +160,10 @@ fun GameVideoBubblesOverlay(
 
     if (activeVideoList.isEmpty() && !screenRecState.isRecording) return
 
+    val chipBg = if (colors.isDark) Color(0xFF14181F).copy(alpha = 0.92f) else colors.surface.copy(alpha = 0.96f)
+    val chipFg = if (colors.isDark) Color.White else colors.textPrimary
+    val chipBorder = if (colors.isDark) Color.White.copy(alpha = 0.14f) else colors.hairline
+
     val remoteCamCount = activeVideoList.count { !it.second }
     var expandedAgoraUid by remember { mutableStateOf<Int?>(null) }
     var pinnedAgoraUid by remember { mutableStateOf<Int?>(null) }
@@ -181,7 +188,9 @@ fun GameVideoBubblesOverlay(
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var isDragging by remember { mutableStateOf(false) }
 
-    val topInsetPx = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density) + with(density) { 58.dp.toPx() }
+    val baseTopInsetPx = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density) + with(density) { 58.dp.toPx() }
+    val showHiddenChip = voiceState.hideAllRemoteVideo && remoteCamCount > 0
+    val topInsetPx = baseTopInsetPx + if (screenRecState.isRecording || showHiddenChip) with(density) { 44.dp.toPx() } else 0f
     val bottomInsetPx = WindowInsets.navigationBars.getBottom(density) + with(density) { 96.dp.toPx() }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -195,7 +204,9 @@ fun GameVideoBubblesOverlay(
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(top = with(density) { topInsetPx.toDp() }, start = 12.dp)
+                    .padding(top = with(density) { baseTopInsetPx.toDp() }, start = 12.dp)
+                    .minimumInteractiveComponentSize()
+                    .heightIn(min = 34.dp)
                     .clickable { LocalScreenRecorder.stopRecording(context) }
                     .testTag("game_screen_rec_pill"),
                 shape = RoundedCornerShape(999.dp),
@@ -203,7 +214,7 @@ fun GameVideoBubblesOverlay(
                 shadowElevation = 6.dp
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -228,15 +239,18 @@ fun GameVideoBubblesOverlay(
         if (activeVideoList.isEmpty()) return@BoxWithConstraints
 
         // When Data Saver / Hide All Video is active, show compact recovery chip
-        if (voiceState.hideAllRemoteVideo && remoteCamCount > 0) {
+        if (showHiddenChip) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = with(density) { topInsetPx.toDp() }, end = 12.dp)
+                    .padding(top = with(density) { baseTopInsetPx.toDp() }, end = 12.dp)
+                    .minimumInteractiveComponentSize()
+                    .heightIn(min = 34.dp)
                     .clickable { VoiceCallManager.setHideAllRemoteVideo(false) }
                     .testTag("game_video_hidden_chip"),
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xFF14181F).copy(alpha = 0.90f),
+                color = chipBg,
+                border = androidx.compose.foundation.BorderStroke(1.dp, chipBorder),
                 shadowElevation = 6.dp
             ) {
                 Row(
@@ -247,13 +261,13 @@ fun GameVideoBubblesOverlay(
                     Icon(
                         imageVector = Icons.Filled.VideocamOff,
                         contentDescription = null,
-                        tint = Color(0xFFF5B041),
+                        tint = if (colors.isDark) Color(0xFFF5B041) else colors.accentGold,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "Video Hidden ($remoteCamCount cam) • Show",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White
+                        color = chipFg
                     )
                 }
             }
@@ -320,7 +334,7 @@ fun GameVideoBubblesOverlay(
                         onDragEnd = {
                             val finalX = baseX + dragOffsetX
                             val finalY = baseY + dragOffsetY
-                            snappedRight = finalX >= maxW / 2f
+                            snappedRight = (finalX + measuredW * 0.5f) >= maxW / 2f
                             verticalFraction = ((finalY - topInsetPx) / usableH).coerceIn(0f, 1f)
                             prefs.edit()
                                 .putBoolean("${gameKey}_right", snappedRight)
@@ -354,6 +368,10 @@ fun GameVideoBubblesOverlay(
                     isLocal = isLocal,
                     isExpanded = isExpanded,
                     isSpeaking = isSpeaking,
+                    actionBarBg = chipBg,
+                    actionBarFg = chipFg,
+                    actionBarBorder = chipBorder,
+                    dangerTint = colors.danger,
                     onTap = {
                         expandedAgoraUid = if (isExpanded) null else meta.agoraUid
                     },
@@ -384,13 +402,14 @@ fun GameVideoBubblesOverlay(
                         .clickable { pageOffset = (pageOffset + 1) % activeVideoList.size }
                         .testTag("game_video_cycle_chip"),
                     shape = RoundedCornerShape(999.dp),
-                    color = Color(0xFF14181F).copy(alpha = 0.92f),
+                    color = chipBg,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, chipBorder),
                     shadowElevation = 4.dp
                 ) {
                     Text(
                         text = "+$extraCount cam",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
+                        color = chipFg,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
@@ -405,6 +424,10 @@ private fun SingleGameVideoBubble(
     isLocal: Boolean,
     isExpanded: Boolean,
     isSpeaking: Boolean,
+    actionBarBg: Color,
+    actionBarFg: Color,
+    actionBarBorder: Color,
+    dangerTint: Color,
     onTap: () -> Unit,
     onFlip: () -> Unit,
     onCamOff: () -> Unit,
@@ -483,7 +506,8 @@ private fun SingleGameVideoBubble(
             Surface(
                 modifier = Modifier.padding(top = 4.dp),
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xFF14181F).copy(alpha = 0.94f),
+                color = actionBarBg,
+                border = androidx.compose.foundation.BorderStroke(1.dp, actionBarBorder),
                 shadowElevation = 6.dp
             ) {
                 Row(
@@ -492,19 +516,19 @@ private fun SingleGameVideoBubble(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     if (isLocal) {
-                        MiniBubbleAction(Icons.Filled.Cameraswitch, "Flip camera", onFlip)
-                        MiniBubbleAction(Icons.Filled.VideocamOff, "Turn camera off", onCamOff, tint = Color(0xFFF87171))
+                        MiniBubbleAction(Icons.Filled.Cameraswitch, "Flip camera", onFlip, tint = actionBarFg)
+                        MiniBubbleAction(Icons.Filled.VideocamOff, "Turn camera off", onCamOff, tint = dangerTint)
                     } else {
-                        MiniBubbleAction(Icons.Filled.MicOff, "Mute player", onMutePeer)
-                        MiniBubbleAction(Icons.Filled.PushPin, "Pin video", onPin)
+                        MiniBubbleAction(Icons.Filled.MicOff, "Mute player", onMutePeer, tint = actionBarFg)
+                        MiniBubbleAction(Icons.Filled.PushPin, "Pin video", onPin, tint = actionBarFg)
                     }
                     MiniBubbleAction(
                         icon = if (isScreenRecording) Icons.Rounded.StopCircle else Icons.Rounded.FiberManualRecord,
                         description = if (isScreenRecording) "Stop recording" else "Record full screen video",
                         onClick = onToggleRecordVideo,
-                        tint = if (isScreenRecording) Color(0xFFEF4444) else Color(0xFFF87171)
+                        tint = dangerTint
                     )
-                    MiniBubbleAction(Icons.Filled.CloseFullscreen, "Shrink bubble", onTap)
+                    MiniBubbleAction(Icons.Filled.CloseFullscreen, "Shrink bubble", onTap, tint = actionBarFg)
                 }
             }
         }

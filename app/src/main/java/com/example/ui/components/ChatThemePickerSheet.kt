@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FeedbackManager
 import com.example.data.MorganChatTheme
+import com.example.ui.theme.NothingLightTokens
 import com.example.ui.theme.buildChatColors
 import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.morganDisplayFont
@@ -68,22 +69,30 @@ fun ChatThemePickerSheet(
     val isLight = currentTheme.isLight
     val isNothing = activeColors.isNothing
     val sheetBg = when {
+        isNothing && isLight -> NothingLightTokens.bgBase
         isNothing -> Color(0xFF060607)
         isLight -> Color(0xFFFAF6F0)
         else -> activeColors.opaqueBarBg
     }
-    val textPrimary = if (isLight) Color(0xFF1D1916) else Color(0xFFF5F6F8)
+    val textPrimary = when {
+        isNothing && isLight -> NothingLightTokens.inkPrimary
+        isLight -> Color(0xFF1D1916)
+        else -> Color(0xFFF5F6F8)
+    }
     val textMuted = when {
+        isNothing && isLight -> NothingLightTokens.inkSecondary
         isLight -> Color(0xFF6B625A)
         isNothing -> Color(0xFF9A9AA0)
         else -> Color(0xFF9EA5B4)
     }
     val pillBg = when {
+        isNothing && isLight -> NothingLightTokens.surfaceCard
         isNothing -> Color(0xFF151518)
         isLight -> Color.Black.copy(alpha = 0.06f)
         else -> Color.White.copy(alpha = 0.08f)
     }
     val pillBorder = when {
+        isNothing && isLight -> NothingLightTokens.hairline
         isNothing -> Color(0xFF2C2C32)
         isLight -> Color.Black.copy(alpha = 0.08f)
         else -> Color.White.copy(alpha = 0.10f)
@@ -147,7 +156,7 @@ fun ChatThemePickerSheet(
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold
                                     ),
-                                    color = if (isNothing) Color.White else activeColors.displayAccent,
+                                    color = if (isNothing && !isLight) Color.White else activeColors.displayAccent,
                                     maxLines = 1
                                 )
                             }
@@ -227,6 +236,7 @@ private fun ThemeGalleryCard(
     val palette = remember(option) { buildChatColors(option) }
     val borderColor = when {
         isSelected -> palette.displayAccent
+        palette.isNothing && option.isLight -> NothingLightTokens.hairline
         palette.isNothing -> Color(0xFF2E2E34)
         option.isLight -> Color.Black.copy(alpha = 0.12f)
         else -> Color.White.copy(alpha = 0.12f)
@@ -333,9 +343,12 @@ private fun ThemeGalleryCard(
                         color = palette.incomingBubble,
                         border = BorderStroke(
                             0.6.dp,
-                            if (palette.isNothing) Color(0xFF2C2C32)
-                            else if (option.isLight) Color.Black.copy(alpha = 0.08f)
-                            else Color.White.copy(alpha = 0.09f)
+                            when {
+                                palette.isNothing && option.isLight -> NothingLightTokens.hairline
+                                palette.isNothing -> Color(0xFF2C2C32)
+                                option.isLight -> Color.Black.copy(alpha = 0.08f)
+                                else -> Color.White.copy(alpha = 0.09f)
+                            }
                         ),
                         modifier = Modifier
                             .align(Alignment.Start)

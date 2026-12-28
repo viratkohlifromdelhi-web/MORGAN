@@ -408,6 +408,11 @@ object LudoEngine {
     ): Boolean {
         val myGlobal = toGlobalOuterIndex(seat, step, isSixPlayer) ?: return false
         if (isSafeGlobalTile(myGlobal, isSixPlayer)) return false
+        // Protected same-color stack (2+ tokens on the same outer square cannot be captured)
+        val sameTileCount = tokens[seat].orEmpty().count { s ->
+            toGlobalOuterIndex(seat, s, isSixPlayer) == myGlobal
+        }
+        if (sameTileCount >= 2) return false
         val loopSize = outerLoopSize(isSixPlayer)
         val lastOuter = outerLastStep(isSixPlayer)
         for ((oppSeat, oppTokens) in tokens) {

@@ -487,4 +487,236 @@ class LudoDiceBalanceTest {
             pureSummary.openingSixRate in 0.08..0.28
         )
     }
+
+    @Test
+    fun playerCountScaling_2PThrough6P_profilesUnlockDroughtsAndStallsStayTight() {
+        val p2 = LudoPacingProfile.forPlayerCount(2)
+        val p3 = LudoPacingProfile.forPlayerCount(3)
+        val p4 = LudoPacingProfile.forPlayerCount(4)
+        val p5 = LudoPacingProfile.forPlayerCount(5, isSixPlayerBoard = true)
+        val p6 = LudoPacingProfile.forPlayerCount(6, isSixPlayerBoard = true)
+
+        assertTrue("Opening grace stays pure 2 rolls across 2P-6P", listOf(p2, p3, p4, p5, p6).all { it.openingGraceRolls == 2 })
+        assertTrue("6P should start unlock pity no later than 2P", p6.baseUnlockDroughtStart <= p2.baseUnlockDroughtStart)
+        assertTrue("6P soft unlock cap must be tighter than 2P", p6.baseUnlockSoftCap < p2.baseUnlockSoftCap)
+        assertTrue("6P decisiveLeadSteps should scale for 78-tile board", p6.decisiveLeadSteps > p4.decisiveLeadSteps)
+        assertTrue("5P decisiveLeadSteps should match 78-tile board", p5.decisiveLeadSteps == p6.decisiveLeadSteps)
+        assertTrue("2P capture utility should stay sharper than crowded 6P board", p2.captureUtility > p6.captureUtility)
+        assertTrue("6P home finish utility should be stronger than 2P to curb marathons", p6.homeFinishUtility > p2.homeFinishUtility)
+        assertTrue("3P multi-piece drought start should not exceed 2P", p3.multiPieceDroughtStart <= p2.multiPieceDroughtStart)
+
+        // Simulate 1,500 yard-unlock attempts per player count under Standard vs Pure Xoshiro
+        fun measureUnlockTurns(playerCount: Int, cfg: LudoDiceEngineConfig, trials: Int = 1500): Pair<Double, Int> {
+            val seats = LudoEngine.seatOrderForMaxPlayers(playerCount)
+            val uids = seats.map { "p$it" }
+            val isSix = playerCount >= 5
+            val turns = mutableListOf<Int>()
+            for (t in 0 until trials) {
+                val rng = Xoshiro256PlusPlus(0xA11CE_0000L + playerCount * 97L + t * 31L)
+                var game = LudoGameState(
+                    turnSeat = seats.first(),
+                    phase = LudoGamePhase.ROLL,
+                    tokens = seats.associateWith { listOf(-1, -1, -1, -1) }
+                )
+                var rolledTurns = 0
+                while (rolledTurns < 40) {
+                    rolledTurns++
+                    val res = LudoDiceEngineRouter.rollDiceWithConfig(
+                        cfg = cfg,
+                        game = game,
+                        seat = seats.first(),
+                        uid = uids.first(),
+                        activeSeats = seats,
+                        activeUids = uids,
+                        rng = rng,
+                        isSixPlayer = isSix
+                    )
+                    game = game.copy(rngState = res.nextRngState)
+                    if (res.dice == 6) {
+                        turns.add(rolledTurns)
+                        break
+                    }
+                }
+            }
+            return turns.average() to (turns.maxOrNull() ?: 99)
+        }
+
+        val (pureMean, _) = measureUnlockTurns(6, LudoDiceEngineConfig(enabled = true, engineMode = LudoDiceEngineMode.PURE_XOSHIRO))
+        val (twoMean, twoMax) = measureUnlockTurns(2, LudoDiceEngineConfig(enabled = false))
+        val (fourMean, fourMax) = measureUnlockTurns(4, LudoDiceEngineConfig(enabled = false))
+        val (sixMean, sixMax) = measureUnlockTurns(6, LudoDiceEngineConfig(enabled = false))
+        println(
+            "UNLOCK_2P_TO_6P: pure6=${"%.2f".format(pureMean)} | " +
+                "2P=${"%.2f".format(twoMean)} (max=$twoMax) | " +
+                "4P=${"%.2f".format(fourMean)} (max=$fourMax) | " +
+                "6P=${"%.2f".format(sixMean)} (max=$sixMax)"
+        )
+        assertTrue("6P Standard should unlock meaningfully faster than Pure Xoshiro ($sixMean vs $pureMean)", sixMean < pureMean - 1.2)
+        assertTrue("6P Standard should unlock at least as fast as 2P ($sixMean vs $twoMean)", sixMean <= twoMean)
+        assertTrue("6P max unlock drought must stay tightly capped (got $sixMax)", sixMax <= 10)
+        assertTrue("4P max unlock drought must stay capped (got $fourMax)", fourMax <= 11)
+        assertTrue("2P max unlock drought must stay capped (got $twoMax)", twoMax <= 12)
+    }
+
+    @Test
+    fun allFourModes_distinctBehaviorAndFairEndgame_6PlayerBoard() {
+        val seats6 = listOf(0, 1, 2, 3, 4, 5)
+        val uids6 = seats6.map { "u$it" }
+        val baseGame = LudoGameState(
+            turnSeat = 0,
+            phase = LudoGamePhase.ROLL,
+            tokens = seats6.associateWith { listOf(-1, -1, -1, -1) }
+        )
+
+        // FairDiceDeck uses 24-card jittered deck (23 left after 1 draw) and stores reshuffleAt in 6..11
+        val deckRes = LudoDiceEngineRouter.rollDiceWithConfig(
+            cfg = LudoDiceEngineConfig(enabled = true, engineMode = LudoDiceEngineMode.FAIR_DICE_DECK),
+            game = baseGame,
+            seat = 0,
+            uid = "u0",
+            activeSeats = seats6,
+            activeUids = uids6,
+            rng = Xoshiro256PlusPlus(1234L),
+            isSixPlayer = true
+        )
+        assertEquals(23, deckRes.nextRngState.bags["u0"]?.size)
+        val thresh = deckRes.nextRngState.reshuffleAt["u0"] ?: -1
+        assertTrue("FairDiceDeck reshuffleAt should be in 6..11, got $thresh", thresh in 6..11)
+
+        // PureXoshiro leaves bag empty and never sets assistedCount
+        val pureRes = LudoDiceEngineRouter.rollDiceWithConfig(
+            cfg = LudoDiceEngineConfig(enabled = true, engineMode = LudoDiceEngineMode.PURE_XOSHIRO),
+            game = baseGame,
+            seat = 0,
+            uid = "u0",
+            activeSeats = seats6,
+            activeUids = uids6,
+            rng = Xoshiro256PlusPlus(1234L),
+            isSixPlayer = true
+        )
+        assertTrue(pureRes.nextRngState.bags["u0"].isNullOrEmpty())
+        assertEquals(0, pureRes.nextRngState.assistedCount["u0"] ?: 0)
+
+        // 6P endgame fairness: seat 0 at [82, 82, 82, 81] vs 5 opponents all in base -> zero comeback tags & wins 100/100
+        val seatToUid = seats6.associateWith { "u$it" }
+        var wins = 0
+        var illegalComebacks = 0
+        for (trial in 0 until 100) {
+            val rng = Xoshiro256PlusPlus(0x6600_0000L + trial * 4099L)
+            var game = LudoGameState(
+                seq = 120L,
+                turnSeat = 0,
+                phase = LudoGamePhase.ROLL,
+                tokens = mapOf(
+                    0 to listOf(82, 82, 82, 81),
+                    1 to listOf(-1, -1, -1, -1),
+                    2 to listOf(-1, -1, -1, -1),
+                    3 to listOf(-1, -1, -1, -1),
+                    4 to listOf(-1, -1, -1, -1),
+                    5 to listOf(-1, -1, -1, -1)
+                ),
+                rngState = LudoRngState(
+                    totalMatchRolls = 120,
+                    playerRollCount = uids6.associateWith { 20 }
+                )
+            )
+            var guard = 0
+            while (game.phase != LudoGamePhase.FINISHED && guard < 120) {
+                guard++
+                val s = game.turnSeat
+                val u = seatToUid[s]!!
+                val pre = game
+                val res = LudoDiceEngineRouter.rollDiceWithConfig(
+                    cfg = LudoDiceEngineConfig(enabled = true, engineMode = LudoDiceEngineMode.PLOT_TWIST_REALISTIC),
+                    game = pre,
+                    seat = s,
+                    uid = u,
+                    activeSeats = seats6,
+                    activeUids = uids6,
+                    rng = rng,
+                    isSixPlayer = true
+                )
+                if (s != 0 && 0 !in pre.finishOrder &&
+                    (res.flavorTag.contains("COMEBACK", ignoreCase = true) || res.flavorTag.contains("MERCY", ignoreCase = true))
+                ) {
+                    illegalComebacks++
+                }
+                val rollOut = LudoEngine.applyRoll(pre.copy(rngState = res.nextRngState), s, res.dice, seats6, guard * 1000L, isSixPlayer = true) ?: break
+                var next = rollOut.nextState
+                val (uRng, uStats) = LudoUniversalFairnessGuard.updateAfterRoll(pre, next, res.nextRngState, s, u, res.dice, rollOut.wasTripleSix, rollOut.validTokenIndices, seatToUid, isSixPlayer = true)
+                next = next.copy(rngState = uRng, matchStats = uStats)
+                if (rollOut.validTokenIndices.isEmpty()) {
+                    next = LudoEngine.applySkipNoMoves(next, seats6, guard * 1000L + 50L, isSixPlayer = true) ?: break
+                } else {
+                    val idx = LudoEngine.chooseSmartAutoMove(next, s, res.dice, isSixPlayer = true) ?: rollOut.validTokenIndices.first()
+                    val mv = LudoEngine.applyMove(next, s, idx, seats6, guard * 1000L + 50L, isSixPlayer = true) ?: break
+                    next = mv.nextState
+                }
+                game = next
+            }
+            if (game.finishOrder.firstOrNull() == 0) wins++
+        }
+        assertEquals("6P decisive leader on step 81 must win 100/100", 100, wins)
+        assertEquals("6P comeback boosts must stay disabled when leader is in home stretch", 0, illegalComebacks)
+    }
+
+    @Test
+    fun captureAndEscapeExcitement_boostWithinFairnessBounds() {
+        val seats = listOf(0, 2)
+        val uids = listOf("p0", "p2")
+        // Seat 0 at step 25 can capture Seat 2 at step 2 (global 28) by rolling 3!
+        // Seat 0 also has a vulnerable token at step 20 threatened by Seat 2 at step 42? Keep single clear capture case.
+        val captureGame = LudoGameState(
+            turnSeat = 0,
+            phase = LudoGamePhase.ROLL,
+            tokens = mapOf(
+                0 to listOf(25, -1, -1, -1),
+                2 to listOf(2, 10, -1, -1)
+            ),
+            rngState = LudoRngState(
+                totalMatchRolls = 20,
+                playerRollCount = mapOf("p0" to 10, "p2" to 10),
+                quietBoardTurns = 8
+            )
+        )
+        val plan = LudoPacingEvaluator.buildRollPlan(
+            game = captureGame,
+            seat = 0,
+            uid = "p0",
+            activeSeats = seats,
+            activeUids = uids,
+            isSixPlayer = false,
+            isPlotTwist = false
+        )
+        assertTrue("Capture face 3 should receive positive uplift (> 1.0), got ${plan.multipliers[3]}", plan.multipliers[3] > 1.0)
+        assertTrue("Capture uplift must stay strictly bounded (<= 2.0), got ${plan.multipliers[3]}", plan.multipliers[3] <= 2.0)
+        assertTrue("All face multipliers must stay inside fair floor/ceiling", (1..6).all { plan.multipliers[it] in 0.50..2.0 })
+        assertEquals("CAPTURE_MOMENT", plan.flavorTag)
+
+        // Comeback disabled when opponent is in home stretch (4P: 51..55, 6P: 77..81)
+        val laneEnd4P = LudoGameState(
+            turnSeat = 2,
+            phase = LudoGamePhase.ROLL,
+            tokens = mapOf(
+                0 to listOf(56, 56, 56, 54),
+                2 to listOf(10, 5, -1, -1)
+            ),
+            rngState = LudoRngState(
+                totalMatchRolls = 50,
+                playerRollCount = mapOf("p0" to 25, "p2" to 25),
+                sixCount = mapOf("p0" to 10, "p2" to 2)
+            )
+        )
+        assertTrue(LudoUniversalFairnessGuard.isAnyOpponentInHomeStretchEndgame(laneEnd4P, seat = 2, activeSeats = seats, isSixPlayer = false))
+        val trailingPlan = LudoPacingEvaluator.buildRollPlan(
+            game = laneEnd4P,
+            seat = 2,
+            uid = "p2",
+            activeSeats = seats,
+            activeUids = uids,
+            isSixPlayer = false,
+            isPlotTwist = true
+        )
+        assertTrue("Comeback tag must be suppressed during opponent home-stretch endgame", !trailingPlan.flavorTag.contains("COMEBACK", ignoreCase = true))
+    }
 }

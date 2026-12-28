@@ -279,16 +279,17 @@ private fun TactileKeypadButton(
         animationSpec = tween(durationMillis = if (isPressed) 60 else 210),
         label = "keypad_glow_alpha"
     )
+    val nothingTokens = com.example.ui.theme.nothingTokensFor(isDark)
     val borderColor by animateColorAsState(
         targetValue = when {
             isPressed && enabled -> accentColor.copy(alpha = 0.78f)
+            colors.isNothing -> nothingTokens.hairline
             isSpecial -> if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
             else -> if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.11f)
         },
         animationSpec = tween(140),
         label = "keypad_border"
     )
-    val nothingTokens = com.example.ui.theme.nothingTokensFor(isDark)
     val haloElevation by animateDpAsState(
         targetValue = if (isPressed && enabled && !colors.isNothing) 12.dp else 0.dp,
         animationSpec = tween(120),

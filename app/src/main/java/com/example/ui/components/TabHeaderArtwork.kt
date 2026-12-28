@@ -697,7 +697,7 @@ fun TabHeaderArtwork(
             val shown = transientPillEntry ?: activeEntry
             Surface(
                 shape = CircleShape,
-                color = Color(0xFF0E0D0D).copy(alpha = 0.84f),
+                color = if (isDarkSurface) Color(0xFF0E0D0D).copy(alpha = 0.88f) else colors.surface.copy(alpha = 0.94f),
                 border = BorderStroke(1.dp, shown.accentColor.copy(alpha = 0.48f))
             ) {
                 Row(
@@ -718,7 +718,7 @@ fun TabHeaderArtwork(
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.5.sp
                         ),
-                        color = HeaderTitleInk,
+                        color = if (isDarkSurface) HeaderTitleInk else colors.textPrimary,
                         maxLines = 1
                     )
                 }
@@ -882,7 +882,7 @@ private fun NothingGlyphHeaderBackdrop(
             style = dimStroke
         )
         drawArc(
-            color = Color.White.copy(alpha = 0.58f + 0.26f * breath),
+            color = arcInk.copy(alpha = if (isDark) 0.58f + 0.26f * breath else 0.42f + 0.24f * breath),
             startAngle = pulse * 360f,
             sweepAngle = 46f,
             useCenter = false,
@@ -894,7 +894,7 @@ private fun NothingGlyphHeaderBackdrop(
         // Inner micro matrix ring & signature red telemetry dot
         val innerR = maxR * 0.46f
         drawCircle(
-            color = Color.White.copy(alpha = 0.16f),
+            color = arcInk.copy(alpha = 0.16f),
             radius = innerR,
             center = center,
             style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
@@ -913,7 +913,7 @@ private fun NothingGlyphHeaderBackdrop(
         // Lower-left hairline registration bar & red accent pip
         val barY = h * 0.78f
         drawLine(
-            color = Color.White.copy(alpha = 0.14f),
+            color = arcInk.copy(alpha = 0.14f),
             start = Offset(18.dp.toPx(), barY),
             end = Offset(w * 0.36f, barY),
             strokeWidth = 1.dp.toPx()

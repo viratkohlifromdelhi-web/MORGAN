@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -50,7 +51,7 @@ import com.example.ui.theme.MorganTheme
 /**
  * Flagship in-chat HQ Game Recording bubble (`MessageType.VAULT_RECORDING`) adaptive to
  * Dark / Light / Nothing OS themes. Uses the shared singleton [VaultRecordingPlayer] so
- * only one recording plays at a time and supports HTTP Range seeking + 1x/1.5x/2x speed.
+ * only one recording plays at a time and supports seeking + 1x/1.5x/2x speed.
  */
 @Composable
 fun ChatRecordingBubble(
@@ -63,11 +64,31 @@ fun ChatRecordingBubble(
     val colors = MorganTheme.colors
     val playback by VaultRecordingPlayer.state.collectAsStateWithLifecycle()
 
-    val item = remember(message.id, message.mediaUrl, message.fileName, message.mediaDurationMs, message.fileSize) {
+    val item = remember(
+        message.id,
+        message.text,
+        message.mediaUrl,
+        message.fileName,
+        message.mediaDurationMs,
+        message.durationSec,
+        message.fileSize,
+        message.metaLabel,
+        message.gameType,
+        message.roomCode,
+        message.roomId,
+        message.storageKey
+    ) {
         val parts = message.metaLabel.split("|")
         val recId = parts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: message.id
         val quality = parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: "HQ"
         val recorder = parts.getOrNull(2)?.takeIf { it.isNotBlank() } ?: "member"
+        val storageKey = message.storageKey.orEmpty()
+        val mediaUrl = message.mediaUrl.orEmpty()
+        val storageProvider = when {
+            storageKey.startsWith("supabase:") -> "supabase"
+            mediaUrl.startsWith("file:", ignoreCase = true) -> VaultRecordingItem.LOCAL_STORAGE_PROVIDER
+            else -> "b2"
+        }
         VaultRecordingItem(
             id = recId,
             title = message.text.ifBlank { message.fileName?.ifBlank { "Game Recording" } ?: "Game Recording" },
@@ -77,9 +98,9 @@ fun ChatRecordingBubble(
             qualityLabel = quality,
             durationMs = message.mediaDurationMs.takeIf { it > 0L } ?: ((message.durationSec ?: 0L) * 1000L),
             fileSizeBytes = message.fileSize ?: 0L,
-            audioUrl = message.mediaUrl.orEmpty(),
-            storageProvider = if (message.storageKey.orEmpty().startsWith("supabase:")) "supabase" else "b2",
-            storagePath = message.storageKey.orEmpty().removePrefix("supabase:"),
+            audioUrl = mediaUrl,
+            storageProvider = storageProvider,
+            storagePath = storageKey.removePrefix("supabase:"),
             recordedByUsername = recorder
         )
     }
@@ -91,12 +112,14 @@ fun ChatRecordingBubble(
     val positionMs = if (isActive) playback.positionMs.coerceIn(0L, durationMs) else 0L
 
     val accent = if (isOutgoing) colors.accentGold else colors.primary
-    val bgColor = if (isOutgoing) colors.primary.copy(alpha = 0.16f) else colors.surface
+    val onAccentIcon = if (accent.luminance() > 0.5f) Color(0xFF0B0B0D) else Color.White
+    val emeraldTint = if (colors.isDark) Color(0xFF10B981) else Color(0xFF047857)
+    val bgColor = if (isOutgoing) colors.surfaceElevated else colors.surface
 
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = bgColor,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
         modifier = modifier
             .widthIn(min = 240.dp, max = 300.dp)
             .testTag("chat_recording_bubble_${message.id}")
@@ -122,16 +145,17 @@ fun ChatRecordingBubble(
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = accent,
                     modifier = Modifier.weight(1f),
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFF10B981).copy(alpha = 0.16f)
+                    color = emeraldTint.copy(alpha = 0.14f)
                 ) {
                     Text(
                         text = item.qualityBadge,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, fontSize = 9.sp),
-                        color = Color(0xFF10B981),
+                        color = emeraldTint,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -156,14 +180,14 @@ fun ChatRecordingBubble(
                         if (isBuffering) {
                             CircularProgressIndicator(
                                 strokeWidth = 2.dp,
-                                color = colors.onPrimary,
+                                color = onAccentIcon,
                                 modifier = Modifier.size(20.dp)
                             )
                         } else {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = if (isPlaying) "Pause recording" else "Play recording",
-                                tint = colors.onPrimary
+                                tint = onAccentIcon
                             )
                         }
                     }
@@ -180,9 +204,18 @@ fun ChatRecordingBubble(
                         text = "by @${item.recordedByUsername} • ${formatRecordingBytes(item.fileSizeBytes)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            if (isActive && !playback.error.isNullOrBlank()) {
+                Text(
+                    text = playback.error.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.danger
+                )
             }
 
             // Seek slider + speed chip
@@ -202,7 +235,11 @@ fun ChatRecordingBubble(
                     enabled = isActive,
                     colors = SliderDefaults.colors(
                         thumbColor = accent,
-                        activeTrackColor = accent
+                        activeTrackColor = accent,
+                        inactiveTrackColor = colors.hairline,
+                        disabledThumbColor = accent.copy(alpha = 0.55f),
+                        disabledActiveTrackColor = accent.copy(alpha = 0.45f),
+                        disabledInactiveTrackColor = colors.hairline.copy(alpha = 0.8f)
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -211,7 +248,8 @@ fun ChatRecordingBubble(
                 Surface(
                     onClick = { VaultRecordingPlayer.cycleSpeed() },
                     shape = RoundedCornerShape(8.dp),
-                    color = colors.canvas.copy(alpha = 0.7f),
+                    color = colors.canvas,
+                    border = BorderStroke(0.8.dp, colors.hairline),
                     modifier = Modifier.heightIn(min = 28.dp)
                 ) {
                     Box(
@@ -231,7 +269,8 @@ fun ChatRecordingBubble(
                 Surface(
                     onClick = { onOpenMatchAnalysis(item.matchId) },
                     shape = RoundedCornerShape(10.dp),
-                    color = colors.canvas.copy(alpha = 0.65f),
+                    color = colors.canvas,
+                    border = BorderStroke(0.8.dp, colors.hairline),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(

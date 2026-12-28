@@ -32,6 +32,11 @@ class RecordingForegroundService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_PAUSE -> {
+                if (!GameAudioRecorder.sessionState.value.isRecording) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 GameAudioRecorder.togglePause(applicationContext)
             }
             ACTION_STOP_AND_SAVE -> {
@@ -46,10 +51,11 @@ class RecordingForegroundService : Service() {
         val title = intent?.getStringExtra(EXTRA_LABEL)?.takeIf { it.isNotBlank() }
             ?: if (state.isPaused) "Game Recording Paused" else "Recording Game Audio"
         val subtitle = "${state.mode.badge} • ${state.quality.badge} • Tap to return"
+        val elapsedMs = GameAudioRecorder.currentElapsedMs()
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_morgan)
-            .setColor(0xFFEF4444.toInt())
+            .setColor(0xFFD71921.toInt())
             .setContentTitle(title)
             .setContentText(subtitle)
             .setOngoing(true)
@@ -57,7 +63,7 @@ class RecordingForegroundService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setUsesChronometer(!state.isPaused)
             .setWhen(
-                if (state.startedAtMs > 0L) state.startedAtMs else System.currentTimeMillis()
+                if (state.isRecording) System.currentTimeMillis() - elapsedMs else System.currentTimeMillis()
             )
             .setContentIntent(
                 PendingIntent.getActivity(
@@ -110,7 +116,8 @@ class RecordingForegroundService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        GameAudioRecorder.stopAndStage(applicationContext)
+        // Save locally before process termination so recordings are never lost when swiped away.
+        runCatching { GameAudioRecorder.stopAndSaveLocallyBlocking(applicationContext) }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

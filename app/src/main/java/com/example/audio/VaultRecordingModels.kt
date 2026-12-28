@@ -5,6 +5,8 @@ import androidx.compose.runtime.Immutable
 import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 
+import java.util.Locale
+
 enum class RecordingCaptureMode(val wire: String, val label: String, val badge: String) {
     CHANNEL_MIX("CHANNEL_MIX", "Voice Channel Mix", "Voice Mix"),
     MIC_ONLY("MIC_ONLY", "Mic Only", "Mic Only");
@@ -67,15 +69,20 @@ data class VaultRecordingItem(
     val bitrateKbps: Int = 256,
     val sampleRateHz: Int = 48_000,
     val audioUrl: String = "",
-    val storageProvider: String = "b2",
+    val storageProvider: String = LOCAL_STORAGE_PROVIDER,
     val storagePath: String = "",
     val recordedByUid: String = "",
     val recordedByUsername: String = "",
     val recordedByPhotoUrl: String = "",
     val participantNames: List<String> = emptyList(),
     val createdAtMs: Long = 0L,
-    val uploadStatus: String = "READY" // "UPLOADING" | "READY" | "FAILED"
+    val uploadStatus: String = "READY" // "READY" | "UPLOADING" | "FAILED"
 ) {
+    @get:Exclude
+    val isLocal: Boolean
+        get() = storageProvider.equals(LOCAL_STORAGE_PROVIDER, ignoreCase = true) ||
+            audioUrl.startsWith("file:", ignoreCase = true)
+
     @get:Exclude
     val captureModeEnum: RecordingCaptureMode
         get() = RecordingCaptureMode.fromWire(captureMode)
@@ -93,6 +100,10 @@ data class VaultRecordingItem(
     @get:Exclude
     val formattedSize: String
         get() = formatRecordingBytes(fileSizeBytes)
+
+    companion object {
+        const val LOCAL_STORAGE_PROVIDER = "local"
+    }
 }
 
 @Immutable
@@ -142,15 +153,19 @@ fun formatRecordingDuration(durationMs: Long): String {
     val h = totalSec / 3600L
     val m = (totalSec % 3600L) / 60L
     val s = totalSec % 60L
-    return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+    return if (h > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%02d:%02d", m, s)
+    }
 }
 
 fun formatRecordingBytes(bytes: Long): String {
     if (bytes <= 0L) return "0 KB"
     val mb = bytes / (1024.0 * 1024.0)
     return when {
-        mb >= 1024.0 -> "%.2f GB".format(mb / 1024.0)
-        mb >= 1.0 -> "%.1f MB".format(mb)
+        mb >= 1024.0 -> String.format(Locale.US, "%.2f GB", mb / 1024.0)
+        mb >= 1.0 -> String.format(Locale.US, "%.1f MB", mb)
         else -> "${(bytes / 1024L).coerceAtLeast(1L)} KB"
     }
 }

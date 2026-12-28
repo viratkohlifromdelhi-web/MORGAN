@@ -182,7 +182,7 @@ fun GameTopBar(
     }
     val cutoutColor = if (isNothing) nothingTokens.bgBase else if (isOnDarkSurface) Color(0xFF141820) else Color(0xFFF5EFE4)
     val menuBg = colors.surfaceElevated
-    val emeraldTint = if (isNothing) nothingTokens.nothingRed else if (isOnDarkSurface) Color(0xFF34D399) else Color(0xFF047857)
+    val emeraldTint = if (isNothing) nothingTokens.monoSuccess else if (isOnDarkSurface) Color(0xFF34D399) else Color(0xFF047857)
     val skyTint = if (isNothing) nothingTokens.inkPrimary else if (isOnDarkSurface) Color(0xFF38BDF8) else Color(0xFF0369A1)
     val errorTint = if (isNothing) nothingTokens.nothingRed else if (isOnDarkSurface) Color(0xFFF87171) else Color(0xFFB91C1C)
     val unreadBadgeTint = if (isNothing) nothingTokens.nothingRed else if (isOnDarkSurface) Color(0xFFF97316) else Color(0xFFC2410C)
@@ -434,6 +434,24 @@ fun GameTopBar(
             "%02d:%02d".format(mins, secs)
         }
         val gameRecSession by com.example.audio.GameAudioRecorder.sessionState.collectAsStateWithLifecycle()
+        var gameRecElapsedSec by remember { mutableLongStateOf(0L) }
+        LaunchedEffect(gameRecSession.isRecording, gameRecSession.isPaused, gameRecSession.startedAtMs) {
+            if (!gameRecSession.isRecording) {
+                gameRecElapsedSec = 0L
+                return@LaunchedEffect
+            }
+            while (gameRecSession.isRecording) {
+                gameRecElapsedSec = (com.example.audio.GameAudioRecorder.currentElapsedMs() / 1000L).coerceAtLeast(0L)
+                kotlinx.coroutines.delay(500L)
+            }
+        }
+        val activeRecLabel = remember(gameRecSession.isRecording, gameRecElapsedSec, recLabel) {
+            if (gameRecSession.isRecording) {
+                "%02d:%02d".format(gameRecElapsedSec / 60L, gameRecElapsedSec % 60L)
+            } else {
+                recLabel
+            }
+        }
         val pendingSavedRec by com.example.audio.GameAudioRecorder.pendingSave.collectAsStateWithLifecycle()
         val isAnyRecording = gameRecSession.isRecording || voiceState.isRecordingCall || screenRecState.isRecording
         if (gameRecSession.isRecording) {
@@ -453,7 +471,7 @@ fun GameTopBar(
                 onSavedToVault = {
                     android.widget.Toast.makeText(
                         topBarContext,
-                        "Uploading HQ recording to Music Vault…",
+                        "Saved recording to Music Vault",
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
                 },
@@ -482,6 +500,7 @@ fun GameTopBar(
                         imageVector = Icons.Rounded.MoreVert,
                         contentDescription = when {
                             screenRecState.isRecording -> "Game menu (Video recording $videoRecLabel)"
+                            gameRecSession.isRecording -> "Game menu (Audio recording $activeRecLabel)"
                             voiceState.isRecordingCall -> "Game menu (Recording $recLabel)"
                             else -> "Game menu"
                         },
@@ -610,7 +629,7 @@ fun GameTopBar(
                             onCheckedChange = { toggleVoiceAction() },
                             enabled = !isVoiceConnecting,
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
+                                checkedThumbColor = if (isNothing) nothingTokens.bgBase else Color.White,
                                 checkedTrackColor = emeraldTint,
                                 uncheckedThumbColor = colors.textSecondary,
                                 uncheckedTrackColor = colors.textPrimary.copy(alpha = 0.14f),
@@ -741,12 +760,11 @@ fun GameTopBar(
                             modifier = Modifier.testTag("game_overflow_voice_mute")
                         )
 
-                        val gameRecState by com.example.audio.GameAudioRecorder.sessionState.collectAsStateWithLifecycle()
-                        val isGameRecActive = gameRecState.isRecording || voiceState.isRecordingCall
+                        val isGameRecActive = gameRecSession.isRecording || voiceState.isRecordingCall
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = if (isGameRecActive) "Stop Recording ($recLabel)" else "Record Game Audio",
+                                    text = if (isGameRecActive) "Stop Recording ($activeRecLabel)" else "Record Game Audio",
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.5.sp,
                                     color = if (isGameRecActive) errorTint else colors.textPrimary
@@ -763,7 +781,7 @@ fun GameTopBar(
                             onClick = {
                                 overflowExpanded = false
                                 FeedbackManager.playUiTap()
-                                if (gameRecState.isRecording) {
+                                if (gameRecSession.isRecording) {
                                     com.example.audio.GameAudioRecorder.stopAndStage(topBarContext)
                                 } else if (voiceState.isRecordingCall) {
                                     VoiceCallManager.stopCallRecording(exportToMediaStore = true)
@@ -1048,8 +1066,11 @@ fun GameAudioTopPill(
     isOnDarkSurface: Boolean = MorganTheme.colors.isDark,
     modifier: Modifier = Modifier
 ) {
-    val barFg = if (isOnDarkSurface) Color(0xFFF6F7FA) else Color(0xFF1A1412)
-    val borderPill = if (isOnDarkSurface) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.10f)
+    val colors = MorganTheme.colors
+    val isNothing = colors.isNothing
+    val nothingTokens = com.example.ui.theme.nothingTokensFor(isOnDarkSurface)
+    val barFg = if (isNothing) nothingTokens.inkPrimary else if (isOnDarkSurface) Color(0xFFF6F7FA) else Color(0xFF1A1412)
+    val borderPill = if (isNothing) nothingTokens.hairline else if (isOnDarkSurface) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.10f)
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
     val localDj by VoiceCallManager.djState.collectAsStateWithLifecycle()
     val soloState by SoloMusicPlayer.state.collectAsStateWithLifecycle()
@@ -1103,9 +1124,9 @@ fun GameAudioTopPill(
         else -> false
     }
 
-    val emerald = if (isOnDarkSurface) Color(0xFF34D399) else Color(0xFF047857)
+    val emerald = if (isNothing) nothingTokens.monoSuccess else if (isOnDarkSurface) Color(0xFF34D399) else Color(0xFF047857)
     val warmAccent = if (isOnDarkSurface) Color(0xFFF97316) else Color(0xFFC2410C)
-    val crimson = if (isOnDarkSurface) Color(0xFFF87171) else Color(0xFFB91C1C)
+    val crimson = if (isNothing) nothingTokens.nothingRed else if (isOnDarkSurface) Color(0xFFF87171) else Color(0xFFB91C1C)
 
     val voiceTint by animateColorAsState(
         targetValue = when {
@@ -1360,7 +1381,7 @@ fun GameAudioTopPill(
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.Headphones,
-                                        contentDescription = "Enable Voice Chat",
+                                        contentDescription = null,
                                         tint = emerald,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -1530,7 +1551,7 @@ fun GameAudioTopPill(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = "Open Music and Room DJ",
+                                contentDescription = null,
                                 tint = djPalette.accent,
                                 modifier = Modifier.size(18.dp)
                             )

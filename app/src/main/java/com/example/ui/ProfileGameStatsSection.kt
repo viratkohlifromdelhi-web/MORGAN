@@ -273,9 +273,43 @@ private fun CareerOverviewHeroCard(
     strikeTint: Color
 ) {
     val colors = MorganTheme.colors
-    val stageBg = if (colors.isCinematicTheme) colors.canvas else Color(0xFF10131D)
-    val trackColor = Color.White.copy(alpha = 0.12f)
-    val ringColor = if (totalMatches > 0) colors.accentGold else Color.White.copy(alpha = 0.25f)
+    val isDark = colors.isDark
+    val stageBg = when {
+        !isDark -> colors.surface
+        colors.isNothing -> colors.surface
+        colors.isCinematicTheme -> colors.canvas
+        else -> Color(0xFF10131D)
+    }
+    val cardGradient = when {
+        !isDark -> listOf(colors.surface, colors.surfaceElevated, colors.surface)
+        colors.isNothing -> listOf(colors.surface, colors.surfaceElevated, colors.surface)
+        else -> listOf(stageBg, Color(0xFF181D2B), Color(0xFF1D1824))
+    }
+    val borderBrush = if (isDark) {
+        Brush.linearGradient(
+            listOf(
+                colors.accentGold.copy(alpha = 0.45f),
+                Color.White.copy(alpha = 0.08f),
+                colors.primary.copy(alpha = 0.3f)
+            )
+        )
+    } else {
+        Brush.linearGradient(
+            listOf(
+                colors.accentGold.copy(alpha = 0.35f),
+                colors.hairline,
+                colors.primary.copy(alpha = 0.22f)
+            )
+        )
+    }
+    val titleInk = if (isDark) Color(0xFFFFF8E8) else colors.textPrimary
+    val mutedInk = if (isDark) Color(0xFFB7BED0) else colors.textSecondary
+    val legendInk = if (isDark) Color(0xFFD0D6E2) else colors.textSecondary
+    val badgeBg = if (isDark) Color.White.copy(alpha = 0.08f) else colors.surfaceElevated
+    val badgeBorder = if (isDark) Color.White.copy(alpha = 0.16f) else colors.hairline
+    val badgeIconTint = if (isDark) Color(0xFFDCE3F0) else colors.textPrimary
+    val trackColor = if (isDark) Color.White.copy(alpha = 0.12f) else colors.hairline.copy(alpha = 0.65f)
+    val ringColor = if (totalMatches > 0) colors.accentGold else if (isDark) Color.White.copy(alpha = 0.25f) else colors.textSecondary.copy(alpha = 0.45f)
 
     Box(
         modifier = Modifier
@@ -283,24 +317,10 @@ private fun CareerOverviewHeroCard(
             .clip(RoundedCornerShape(24.dp))
             .border(
                 width = 1.dp,
-                brush = Brush.linearGradient(
-                    listOf(
-                        colors.accentGold.copy(alpha = 0.45f),
-                        Color.White.copy(alpha = 0.08f),
-                        colors.primary.copy(alpha = 0.3f)
-                    )
-                ),
+                brush = borderBrush,
                 shape = RoundedCornerShape(24.dp)
             )
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        stageBg,
-                        Color(0xFF181D2B),
-                        Color(0xFF1D1824)
-                    )
-                )
-            )
+            .background(Brush.linearGradient(cardGradient))
             .padding(18.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -325,15 +345,15 @@ private fun CareerOverviewHeroCard(
                             fontFamily = MorganEditorial,
                             fontWeight = FontWeight.SemiBold
                         ).withTabularDigits(),
-                        color = Color(0xFFFFF8E8)
+                        color = titleInk
                     )
                 }
 
                 // Friends badge kept cleanly separate from game win/match totals
                 Surface(
                     shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.08f),
-                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f))
+                    color = badgeBg,
+                    border = BorderStroke(0.75.dp, badgeBorder)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -343,13 +363,13 @@ private fun CareerOverviewHeroCard(
                         Icon(
                             imageVector = Icons.Rounded.Groups,
                             contentDescription = "Friends",
-                            tint = Color(0xFFDCE3F0),
+                            tint = badgeIconTint,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = "$friendsCount",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold).withTabularDigits(),
-                            color = Color(0xFFFFF8E8)
+                            color = titleInk
                         )
                     }
                 }
@@ -409,12 +429,12 @@ private fun CareerOverviewHeroCard(
                                 letterSpacing = 0.8.sp,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = Color(0xFFB7BED0)
+                            color = mutedInk
                         )
                     }
                 }
 
-                // Trio of crisp dark KPI columns
+                // Trio of crisp KPI columns
                 Row(
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -422,7 +442,7 @@ private fun CareerOverviewHeroCard(
                     HeroStatPill(
                         value = totalMatches.toString(),
                         label = "Played",
-                        tint = Color(0xFFFFF8E8),
+                        tint = titleInk,
                         modifier = Modifier.weight(1f)
                     )
                     HeroStatPill(
@@ -448,7 +468,7 @@ private fun CareerOverviewHeroCard(
                             .fillMaxWidth()
                             .height(7.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.1f))
+                            .background(trackColor)
                     ) {
                         if (ludoGames > 0) {
                             Box(
@@ -479,9 +499,9 @@ private fun CareerOverviewHeroCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        LegendDotLabel("Ludo $ludoGames", ludoTint, Color(0xFFD0D6E2))
-                        LegendDotLabel("Chess $chessGames", chessTint, Color(0xFFD0D6E2))
-                        LegendDotLabel("Strike $strikeGames", strikeTint, Color(0xFFD0D6E2))
+                        LegendDotLabel("Ludo $ludoGames", ludoTint, legendInk)
+                        LegendDotLabel("Chess $chessGames", chessTint, legendInk)
+                        LegendDotLabel("Strike $strikeGames", strikeTint, legendInk)
                     }
                 }
             }
@@ -496,11 +516,15 @@ private fun HeroStatPill(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
+    val colors = MorganTheme.colors
+    val pillBg = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surfaceElevated
+    val pillBorder = if (colors.isDark) Color.White.copy(alpha = 0.09f) else colors.hairline
+    val labelInk = if (colors.isDark) Color(0xFFAAB2C4) else colors.textSecondary
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.06f))
-            .border(0.75.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(14.dp))
+            .background(pillBg)
+            .border(0.75.dp, pillBorder, RoundedCornerShape(14.dp))
             .padding(vertical = 10.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -517,7 +541,7 @@ private fun HeroStatPill(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            color = Color(0xFFAAB2C4),
+            color = labelInk,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

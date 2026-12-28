@@ -56,8 +56,9 @@ object LudoDiceRng {
      *    - `blockedFace` = [forcedBlockedFace] if in `1..6`,
      *    - else `bag.recentRolls[0]` if `bag.recentRolls.size == 2 && bag.recentRolls[0] == bag.recentRolls[1]`,
      *    - else `null`.
-     * 3. Hard swap guarantee: if `blockedFace != null && pool[0] == blockedFace`, swap `pool[0]`
-     *    with the first index `i > 0` where `pool[i] != blockedFace`.
+     * 3. Uniform random swap guarantee: if `blockedFace != null && pool[0] == blockedFace`, swap
+     *    `pool[0]` with a uniformly random index `i > 0` where `pool[i] != blockedFace` so the
+     *    deferred face does not clump at the front of the shoe on the very next roll.
      * 4. Pop index 0 and update `recentRolls = (bag.recentRolls + rolled).takeLast(2)`.
      */
     fun drawNextRoll(
@@ -74,15 +75,12 @@ object LudoDiceRng {
             cleanRemaining.toMutableList()
         }
 
-        val blockedFace: Int? = when {
-            forcedBlockedFace != null && forcedBlockedFace in 1..6 -> forcedBlockedFace
-            cleanRecent.size == RECENT_HISTORY_LIMIT && cleanRecent[0] == cleanRecent[1] -> cleanRecent[0]
-            else -> null
-        }
+        val blockedFace: Int? = resolveBlockedFace(cleanRecent, forcedBlockedFace)
 
         if (blockedFace != null && pool[0] == blockedFace) {
-            val swapIdx = (1 until pool.size).firstOrNull { pool[it] != blockedFace }
-            if (swapIdx != null) {
+            val swapCandidates = (1 until pool.size).filter { pool[it] != blockedFace }
+            if (swapCandidates.isNotEmpty()) {
+                val swapIdx = swapCandidates[random.nextInt(swapCandidates.size)]
                 val tmp = pool[0]
                 pool[0] = pool[swapIdx]
                 pool[swapIdx] = tmp
@@ -95,6 +93,105 @@ object LudoDiceRng {
             remaining = pool,
             recentRolls = nextRecent
         )
+    }
+
+    /**
+     * Draws a card from the player's 18-die shoe using soft per-face [faceMultipliers]
+     * (indices `1..6`, default `1.0`). When all multipliers are equal, this is mathematically
+     * identical to a uniform draw from the remaining shoe.
+     *
+     * Preserves shoe-level variance damping (drawing a boosted face removes one copy from the
+     * shoe, naturally softening immediate repeats) and symmetric anti-triple blocking.
+     * If [urgentFaces] is non-empty and none of the eligible urgent faces remain in a shoe with
+     * `size <= urgentRefillThreshold`, refills a fresh balanced 18-die shoe first.
+     */
+    fun drawWeightedFromShoe(
+        bag: PlayerDiceBag,
+        faceMultipliers: DoubleArray,
+        forcedBlockedFace: Int? = null,
+        urgentFaces: Set<Int> = emptySet(),
+        urgentRefillThreshold: Int = 12,
+        nextInt: (Int) -> Int,
+        nextDouble: () -> Double
+    ): Pair<Int, PlayerDiceBag> {
+        val cleanRemaining = bag.remaining.filter { it in 1..6 }
+        val cleanRecent = bag.recentRolls.filter { it in 1..6 }.takeLast(RECENT_HISTORY_LIMIT)
+        val blockedFace: Int? = resolveBlockedFace(cleanRecent, forcedBlockedFace)
+
+        val eligibleUrgent = urgentFaces.filter { it in 1..6 && it != blockedFace }
+        val needsUrgentRefill = eligibleUrgent.isNotEmpty() &&
+            cleanRemaining.size <= urgentRefillThreshold &&
+            cleanRemaining.none { it in eligibleUrgent }
+
+        val pool: MutableList<Int> = if (cleanRemaining.size <= REFILL_THRESHOLD || needsUrgentRefill) {
+            createShuffledShoeWith(nextInt)
+        } else {
+            cleanRemaining.toMutableList()
+        }
+
+        val eligibleIndices = pool.indices.filter { pool[it] != blockedFace }
+            .ifEmpty { pool.indices.toList() }
+
+        var totalWeight = 0.0
+        val weights = DoubleArray(eligibleIndices.size)
+        for (k in eligibleIndices.indices) {
+            val face = pool[eligibleIndices[k]]
+            val w = faceMultipliers.getOrElse(face) { 1.0 }
+                .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+            weights[k] = w
+            totalWeight += w
+        }
+
+        val chosenIdx = if (totalWeight <= 0.0 || !totalWeight.isFinite()) {
+            eligibleIndices[nextInt(eligibleIndices.size)]
+        } else {
+            val target = nextDouble().coerceIn(0.0, 0.999999999999) * totalWeight
+            var acc = 0.0
+            var picked = eligibleIndices.last()
+            for (k in eligibleIndices.indices) {
+                acc += weights[k]
+                if (target <= acc) {
+                    picked = eligibleIndices[k]
+                    break
+                }
+            }
+            picked
+        }
+
+        val rolled = pool.removeAt(chosenIdx)
+        val nextRecent = (cleanRecent + rolled).takeLast(RECENT_HISTORY_LIMIT)
+        return rolled to PlayerDiceBag(
+            remaining = pool,
+            recentRolls = nextRecent
+        )
+    }
+
+    /**
+     * Creates a fresh 18-die shoe shuffled with an arbitrary unbiased [nextInt] source.
+     */
+    fun createShuffledShoeWith(nextInt: (Int) -> Int): MutableList<Int> {
+        val pool = ArrayList<Int>(SHOE_SIZE)
+        repeat(COPIES_PER_FACE) {
+            for (face in 1..6) {
+                pool.add(face)
+            }
+        }
+        for (i in pool.size - 1 downTo 1) {
+            val j = nextInt(i + 1)
+            val tmp = pool[i]
+            pool[i] = pool[j]
+            pool[j] = tmp
+        }
+        return pool
+    }
+
+    internal fun resolveBlockedFace(
+        cleanRecent: List<Int>,
+        forcedBlockedFace: Int?
+    ): Int? = when {
+        forcedBlockedFace != null && forcedBlockedFace in 1..6 -> forcedBlockedFace
+        cleanRecent.size == RECENT_HISTORY_LIMIT && cleanRecent[0] == cleanRecent[1] -> cleanRecent[0]
+        else -> null
     }
 
     /**
@@ -117,7 +214,42 @@ object LudoDiceRng {
             forcedBlockedFace = forcedBlockedFace,
             random = random
         )
+        return rolled to updateRngStateAfterDraw(rngState, key, rolled, nextBag)
+    }
 
+    /**
+     * Draws a soft-weighted roll from the active player's 18-die shoe and updates [rngState].
+     */
+    fun rollWeightedForPlayerBag(
+        rngState: LudoRngState,
+        key: String,
+        faceMultipliers: DoubleArray,
+        forcedBlockedFace: Int? = null,
+        urgentFaces: Set<Int> = emptySet(),
+        nextInt: (Int) -> Int,
+        nextDouble: () -> Double
+    ): Pair<Int, LudoRngState> {
+        val currentBag = PlayerDiceBag(
+            remaining = rngState.bags[key].orEmpty(),
+            recentRolls = rngState.recentRolls[key].orEmpty().takeLast(RECENT_HISTORY_LIMIT)
+        )
+        val (rolled, nextBag) = drawWeightedFromShoe(
+            bag = currentBag,
+            faceMultipliers = faceMultipliers,
+            forcedBlockedFace = forcedBlockedFace,
+            urgentFaces = urgentFaces,
+            nextInt = nextInt,
+            nextDouble = nextDouble
+        )
+        return rolled to updateRngStateAfterDraw(rngState, key, rolled, nextBag)
+    }
+
+    internal fun updateRngStateAfterDraw(
+        rngState: LudoRngState,
+        key: String,
+        rolled: Int,
+        nextBag: PlayerDiceBag
+    ): LudoRngState {
         val nextPlayerCount = (rngState.playerRollCount[key] ?: 0) + 1
         val nextSixCount = if (rolled == 6) {
             rngState.sixCount + (key to ((rngState.sixCount[key] ?: 0) + 1))
@@ -129,7 +261,7 @@ object LudoDiceRng {
         } else {
             (rngState.rollsSinceSix[key] ?: 0) + 1
         }
-        val nextRngState = rngState.copy(
+        return rngState.copy(
             bags = rngState.bags + (key to nextBag.remaining),
             recentRolls = rngState.recentRolls + (key to nextBag.recentRolls),
             rollsSinceSix = rngState.rollsSinceSix + (key to nextRollsSinceSix),
@@ -137,7 +269,6 @@ object LudoDiceRng {
             playerRollCount = rngState.playerRollCount + (key to nextPlayerCount),
             sixCount = nextSixCount
         )
-        return rolled to nextRngState
     }
 
     /**
