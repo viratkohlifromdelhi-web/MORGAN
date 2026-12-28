@@ -43,6 +43,7 @@ fun TabHeaderArtwork(
     @Suppress("UNUSED_PARAMETER") selectionMode: String = LocalMorganHeaderArtworkMode.current,
     tabOffset: Int = 0,
     selectedTabIndex: Int = tabOffset,
+    alignDoomExtremeRight: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     UnifiedTabHeaderArtwork(
@@ -53,6 +54,7 @@ fun TabHeaderArtwork(
         extraFadeTail = extraFadeTail,
         isDarkSurface = colors.isDark,
         enableGyroParallax = false,
+        alignDoomExtremeRight = alignDoomExtremeRight,
         modifier = modifier
     )
 }

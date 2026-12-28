@@ -3,6 +3,7 @@ package com.example.ui
 import com.example.BuildConfig
 import com.example.ui.theme.morganArrival
 import com.example.ui.components.BuiltInHeaderTheme
+import com.example.ui.components.GlyphNotificationSettingsCard
 import com.example.ui.components.GyroParallaxController
 import com.example.ui.components.MorganLogoBadge
 import com.example.ui.components.SessionHeaderManager
@@ -239,6 +240,8 @@ fun MagazineProfileScreen(
     onUpdateQuickBio: (String, () -> Unit) -> Unit = { _, done -> done() },
     onToggleShowInWorld: (Boolean) -> Unit = {},
     onOpenChatLockFlow: (com.example.data.ChatRoom, com.example.data.PinFlowMode) -> Unit = { _, _ -> },
+    onToggleShowGlyphStrip: (Boolean) -> Unit = {},
+    onToggleGlyphAutoCycle: (Boolean) -> Unit = {},
     selectedTabIndex: Int = 3,
     modifier: Modifier = Modifier
 ) {
@@ -1221,26 +1224,69 @@ fun MagazineProfileScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(2.dp))
-                    SectionLabel("Monochrome / Dot-Matrix")
+                    SectionLabel("Nothing OS · Default")
                     val nothingPalette = morganColorsForMode(ThemeMode.NOTHING)
-                    AppearancePillCard(
-                        title = ThemeMode.NOTHING.fullTitle,
-                        subtitle = "${ThemeMode.NOTHING.subtitle} · Auto-applies to chats",
-                        swatchBg = nothingPalette.canvas,
-                        swatchSurface = nothingPalette.surfaceElevated,
-                        swatchAccent = nothingPalette.primary,
-                        swatchSecondary = nothingPalette.secondary,
-                        selected = themeSettings.themeMode == ThemeMode.NOTHING,
-                        onClick = { selectTheme(ThemeMode.NOTHING) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_theme_nothing_card")
-                    )
+                    val nothingLightPalette = morganColorsForMode(ThemeMode.NOTHING_LIGHT)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AppearancePillCard(
+                            title = ThemeMode.NOTHING.fullTitle,
+                            subtitle = "OLED black · Default",
+                            swatchBg = nothingPalette.canvas,
+                            swatchSurface = nothingPalette.surfaceElevated,
+                            swatchAccent = nothingPalette.primary,
+                            swatchSecondary = nothingPalette.secondary,
+                            selected = themeSettings.themeMode == ThemeMode.NOTHING,
+                            onClick = { selectTheme(ThemeMode.NOTHING) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_theme_nothing_card")
+                        )
+                        AppearancePillCard(
+                            title = ThemeMode.NOTHING_LIGHT.fullTitle,
+                            subtitle = "Matte ceramic light",
+                            swatchBg = nothingLightPalette.canvas,
+                            swatchSurface = nothingLightPalette.surfaceElevated,
+                            swatchAccent = nothingLightPalette.primary,
+                            swatchSecondary = nothingLightPalette.secondary,
+                            selected = themeSettings.themeMode == ThemeMode.NOTHING_LIGHT,
+                            onClick = { selectTheme(ThemeMode.NOTHING_LIGHT) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_theme_nothing_light_card")
+                        )
+                    }
+                    if (!themeSettings.themeMode.isNothingFamily || themeSettings.chatThemeOverridesGlobal) {
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiSelect()
+                                selectTheme(ThemeMode.NOTHING)
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(1.dp, colors.hairline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 42.dp)
+                                .testTag("profile_theme_reset_default_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                Text(
+                                    text = "RESET TO DEFAULT (NOTHING OS)",
+                                    style = com.example.ui.theme.NothingTextStyles.MonoPill,
+                                    color = colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     val effectiveChat = themeSettings.effectiveChatTheme
-                    val chatSubtitle = if (themeSettings.themeMode == ThemeMode.NOTHING && !themeSettings.chatThemeOverridesGlobal) {
-                        "${effectiveChat.displayLabel} · Synced with Nothing OS"
-                    } else if (themeSettings.themeMode == ThemeMode.NOTHING && themeSettings.chatThemeOverridesGlobal) {
+                    val chatSubtitle = if (themeSettings.themeMode.isNothingFamily && !themeSettings.chatThemeOverridesGlobal) {
+                        "${effectiveChat.displayLabel} · Synced with ${themeSettings.themeMode.displayLabel}"
+                    } else if (themeSettings.themeMode.isNothingFamily && themeSettings.chatThemeOverridesGlobal) {
                         "${effectiveChat.displayLabel} · Custom override"
                     } else {
                         "${effectiveChat.displayLabel} · Change chat appearance"
@@ -1394,6 +1440,14 @@ fun MagazineProfileScreen(
                     switchTag = "profile_gyro_motion_wallpaper_switch"
                 )
             }
+
+            // 5.8 Glyph Notification Strip Settings & Interactive Tester
+            GlyphNotificationSettingsCard(
+                showGlyphStrip = themeSettings.showGlyphStrip,
+                glyphAutoCycle = themeSettings.glyphAutoCycle,
+                onToggleShowGlyphStrip = onToggleShowGlyphStrip,
+                onToggleGlyphAutoCycle = onToggleGlyphAutoCycle
+            )
 
             // 6. Inset Grouped Settings Block: Account & Security
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

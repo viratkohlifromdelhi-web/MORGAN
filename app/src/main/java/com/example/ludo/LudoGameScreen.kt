@@ -694,6 +694,24 @@ fun LudoGameScreen(
     // One result per match after last board movement; no automatic encore
     val isLocalWinner = isMatchFinished && (game.finishOrder.firstOrNull() == mySeat || isFullSandbox)
     var victoryWaveStage by remember(diceRoomKey) { mutableIntStateOf(0) }
+    LaunchedEffect(diceRoomKey, game.lastRoll.rollId) {
+        if (game.lastRoll.rollId > 0L && game.lastRoll.value in 1..6) {
+            com.example.history.MatchHistoryRecorder.observeLudoRoll(
+                roomKey = diceRoomKey,
+                game = game,
+                players = boardState.players
+            )
+        }
+    }
+    LaunchedEffect(diceRoomKey, game.lastAction.seq) {
+        if (game.lastAction.seq > 0L) {
+            com.example.history.MatchHistoryRecorder.observeLudoAction(
+                roomKey = diceRoomKey,
+                game = game,
+                players = boardState.players
+            )
+        }
+    }
     LaunchedEffect(diceRoomKey, isMatchFinished) {
         if (!isMatchFinished) {
             victoryWaveStage = 0
@@ -706,6 +724,14 @@ fun LudoGameScreen(
             FeedbackManager.playVictoryFanfare(
                 matchResultId = "${diceRoomKey}_win",
                 isLocalWin = isLocalWinner
+            )
+            com.example.history.MatchHistoryRecorder.saveLudoFinishIfReady(
+                roomKey = diceRoomKey,
+                meta = meta,
+                game = game,
+                players = boardState.players,
+                isSoloMode = isLocalTestMode,
+                savedByUid = currentUserId
             )
         }
     }

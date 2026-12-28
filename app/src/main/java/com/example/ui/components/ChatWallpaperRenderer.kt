@@ -359,6 +359,9 @@ fun ChatThemeWallpaper(
                     MorganChatTheme.NOTHING -> Brush.verticalGradient(
                         colors = listOf(Color(0xFF000000), Color(0xFF020203), Color(0xFF000000))
                     )
+                    MorganChatTheme.NOTHING_LIGHT -> Brush.verticalGradient(
+                        colors = listOf(Color(0xFFF2F2EE), Color(0xFFECECE7), Color(0xFFF2F2EE))
+                    )
                 }
 
                 // Cached static radial glow & geometry per theme/size.
@@ -534,7 +537,8 @@ fun ChatThemeWallpaper(
                             cycle = cycle,
                             path = scratchPath
                         )
-                        MorganChatTheme.NOTHING -> drawNothingOsArtwork(
+                        MorganChatTheme.NOTHING,
+                        MorganChatTheme.NOTHING_LIGHT -> drawNothingOsArtwork(
                             compact = compactPreview,
                             cycle = cycle
                         )

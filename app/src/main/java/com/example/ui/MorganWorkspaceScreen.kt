@@ -172,6 +172,8 @@ fun MorganWorkspaceScreen(
     onSelectAccentPalette: (AccentPalette) -> Unit,
     onToggleOledPureBlack: (Boolean) -> Unit,
     onSelectHeaderArtwork: (String) -> Unit = {},
+    onToggleShowGlyphStrip: (Boolean) -> Unit = {},
+    onToggleGlyphAutoCycle: (Boolean) -> Unit = {},
     pendingDeepLink: com.example.DeepLinkTarget? = null,
     onDeepLinkConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -299,6 +301,56 @@ fun MorganWorkspaceScreen(
     }
 
     val updates = remember(viewModel.currentUserId) { com.example.data.UpdateManager(context, viewModel.currentUserId, scope) }
+    val lockedChatIdsForGlyph by com.example.data.ChatLockManager.lockedChatIds.collectAsStateWithLifecycle()
+    val typingByChatForGlyph by viewModel.homeTypingByChatId.collectAsStateWithLifecycle()
+    val glyphDismissedKeys by com.example.ui.components.GlyphDismissStore.dismissedKeys.collectAsStateWithLifecycle()
+    val glyphSoloMusicState by com.example.data.SoloMusicPlayer.state.collectAsStateWithLifecycle()
+    var glyphPeekItemKey by remember { mutableStateOf<String?>(null) }
+    val glyphGameInviteBanners = remember(inAppNotificationBanner) {
+        val banner = inAppNotificationBanner
+        if (banner != null && banner.kind != com.example.data.InAppBannerKind.CHAT_MESSAGE) {
+            listOf(banner)
+        } else {
+            emptyList()
+        }
+    }
+    val glyphUpdateAlert = remember(updates.approved, updates.until) {
+        val rel = updates.approved
+        if (rel != null && rel.needsPrompt(com.example.BuildConfig.VERSION_CODE, System.currentTimeMillis(), updates.until)) {
+            com.example.ui.components.GlyphUpdateAlert(
+                versionCode = rel.code,
+                versionName = rel.name,
+                notes = rel.notes
+            )
+        } else {
+            null
+        }
+    }
+    val glyphChatsForFeed = (chatsState as? UiState.Success)?.data.orEmpty()
+    val glyphItems = remember(
+        viewModel.currentUserId,
+        glyphChatsForFeed,
+        lockedChatIdsForGlyph,
+        typingByChatForGlyph,
+        glyphGameInviteBanners,
+        glyphUpdateAlert,
+        glyphSoloMusicState.activeTrack?.id,
+        glyphSoloMusicState.isPlaying,
+        glyphDismissedKeys,
+        deletedUserIds
+    ) {
+        com.example.ui.components.buildGlyphFeed(
+            currentUserId = viewModel.currentUserId,
+            chats = glyphChatsForFeed,
+            lockedChatIds = lockedChatIdsForGlyph,
+            typingByChatId = typingByChatForGlyph,
+            gameInviteBanners = glyphGameInviteBanners,
+            updateAlert = glyphUpdateAlert,
+            soloMusicState = glyphSoloMusicState,
+            dismissedKeys = glyphDismissedKeys,
+            deletedUserIds = deletedUserIds
+        )
+    }
     val isCurrentUserAdmin = SuperAdminIdentity.isSuperAdminUser(currentUser)
     val adminPreferences = remember(context, viewModel.currentUserId) {
         AdminPreferences(context, viewModel.currentUserId)
@@ -1044,6 +1096,8 @@ fun MorganWorkspaceScreen(
                                     onUpdateQuickBio = viewModel::updateQuickBio,
                                     onToggleShowInWorld = { visible -> viewModel.updateWorldVisibility(context, visible) },
                                     onOpenChatLockFlow = { chat, mode -> activePinFlow = Triple(chat, mode, false) },
+                                    onToggleShowGlyphStrip = onToggleShowGlyphStrip,
+                                    onToggleGlyphAutoCycle = onToggleGlyphAutoCycle,
                                     selectedTabIndex = activeTab.ordinal,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -1095,6 +1149,45 @@ fun MorganWorkspaceScreen(
                                     onOpenRequestsSheet = { isRequestsSheetOpen = true },
                                     uiChatRows = uiChatRows,
                                     selectedTabIndex = activeTab.ordinal,
+                                    showGlyphStrip = themeSettings.showGlyphStrip,
+                                    glyphAutoCycle = themeSettings.glyphAutoCycle,
+                                    glyphItems = glyphItems,
+                                    onTapGlyphItem = { item ->
+                                        when (item.actionTarget) {
+                                            com.example.ui.components.GlyphActionTarget.OPEN_CHAT -> {
+                                                val cid = item.chatId.orEmpty()
+                                                if (cid.isNotBlank()) openChatWithLockGate(cid)
+                                            }
+                                            com.example.ui.components.GlyphActionTarget.JOIN_ROOM -> {
+                                                val code = item.roomCode.orEmpty().trim().uppercase()
+                                                if (code.isNotBlank()) {
+                                                    selectedGameHub = when (item.gameKind) {
+                                                        com.example.ui.components.GlyphGameKind.SNAKES -> 1
+                                                        com.example.ui.components.GlyphGameKind.CHESS -> 2
+                                                        com.example.ui.components.GlyphGameKind.DOTS -> 3
+                                                        com.example.ui.components.GlyphGameKind.STRIKE -> 4
+                                                        else -> 0
+                                                    }
+                                                    isLudoOverlayOpen = true
+                                                    val profile = currentUser
+                                                    when (item.gameKind) {
+                                                        com.example.ui.components.GlyphGameKind.SNAKES -> snakesViewModel.joinOnlineRoom(code, profile?.username.orEmpty(), profile?.displayName.orEmpty(), profile?.photoURL.orEmpty())
+                                                        com.example.ui.components.GlyphGameKind.CHESS -> chessViewModel.joinRoom(code, profile)
+                                                        com.example.ui.components.GlyphGameKind.DOTS -> dotsViewModel.joinRoom(code, profile)
+                                                        com.example.ui.components.GlyphGameKind.STRIKE -> strikePitchViewModel.joinRoom(code, profile)
+                                                        else -> ludoViewModel.joinRoom(code, profile?.username.orEmpty(), profile?.displayName.orEmpty(), profile?.photoURL.orEmpty())
+                                                    }
+                                                }
+                                            }
+                                            com.example.ui.components.GlyphActionTarget.OPEN_UPDATE -> {
+                                                com.example.data.UpdateManager.openFromNotification()
+                                            }
+                                            com.example.ui.components.GlyphActionTarget.OPEN_VAULT,
+                                            com.example.ui.components.GlyphActionTarget.NONE -> Unit
+                                        }
+                                    },
+                                    onLongPressGlyphItem = { item -> glyphPeekItemKey = item.key },
+                                    onDismissGlyphItem = { item -> com.example.ui.components.GlyphDismissStore.dismiss(item.key) },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -1345,6 +1438,47 @@ fun MorganWorkspaceScreen(
                                         onOpenRequestsSheet = { isRequestsSheetOpen = true },
                                         uiChatRows = uiChatRows,
                                         selectedTabIndex = activeTab.ordinal,
+                                        showGlyphStrip = themeSettings.showGlyphStrip,
+                                        glyphAutoCycle = themeSettings.glyphAutoCycle,
+                                        glyphItems = glyphItems,
+                                        onTapGlyphItem = { item ->
+                                            when (item.actionTarget) {
+                                                com.example.ui.components.GlyphActionTarget.OPEN_CHAT -> {
+                                                    val cid = item.chatId.orEmpty()
+                                                    if (cid.isNotBlank()) handleSelectChatDebounced(cid)
+                                                }
+                                                com.example.ui.components.GlyphActionTarget.JOIN_ROOM -> {
+                                                    val code = item.roomCode.orEmpty().trim().uppercase()
+                                                    if (code.isNotBlank()) {
+                                                        selectedGameHub = when (item.gameKind) {
+                                                            com.example.ui.components.GlyphGameKind.SNAKES -> 1
+                                                            com.example.ui.components.GlyphGameKind.CHESS -> 2
+                                                            com.example.ui.components.GlyphGameKind.DOTS -> 3
+                                                            com.example.ui.components.GlyphGameKind.STRIKE -> 4
+                                                            else -> 0
+                                                        }
+                                                        isLudoOverlayOpen = true
+                                                        val profile = currentUser
+                                                        when (item.gameKind) {
+                                                            com.example.ui.components.GlyphGameKind.SNAKES -> snakesViewModel.joinOnlineRoom(code, profile?.username.orEmpty(), profile?.displayName.orEmpty(), profile?.photoURL.orEmpty())
+                                                            com.example.ui.components.GlyphGameKind.CHESS -> chessViewModel.joinRoom(code, profile)
+                                                            com.example.ui.components.GlyphGameKind.DOTS -> dotsViewModel.joinRoom(code, profile)
+                                                            com.example.ui.components.GlyphGameKind.STRIKE -> strikePitchViewModel.joinRoom(code, profile)
+                                                            else -> ludoViewModel.joinRoom(code, profile?.username.orEmpty(), profile?.displayName.orEmpty(), profile?.photoURL.orEmpty())
+                                                        }
+                                                    }
+                                                }
+                                                com.example.ui.components.GlyphActionTarget.OPEN_UPDATE -> {
+                                                    com.example.data.UpdateManager.openFromNotification()
+                                                }
+                                                com.example.ui.components.GlyphActionTarget.OPEN_VAULT -> {
+                                                    showRootVaultSheet = true
+                                                }
+                                                com.example.ui.components.GlyphActionTarget.NONE -> Unit
+                                            }
+                                        },
+                                        onLongPressGlyphItem = { item -> glyphPeekItemKey = item.key },
+                                        onDismissGlyphItem = { item -> com.example.ui.components.GlyphDismissStore.dismiss(item.key) },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1455,6 +1589,8 @@ fun MorganWorkspaceScreen(
                                         onUpdateQuickBio = viewModel::updateQuickBio,
                                         onToggleShowInWorld = { visible -> viewModel.updateWorldVisibility(context, visible) },
                                         onOpenChatLockFlow = { chat, mode -> activePinFlow = Triple(chat, mode, false) },
+                                        onToggleShowGlyphStrip = onToggleShowGlyphStrip,
+                                        onToggleGlyphAutoCycle = onToggleGlyphAutoCycle,
                                         selectedTabIndex = activeTab.ordinal,
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -2878,6 +3014,68 @@ fun MorganWorkspaceScreen(
                 .widthIn(max = 560.dp)
                 .padding(horizontal = 14.dp, vertical = 8.dp)
         )
+
+        val peekKey = glyphPeekItemKey
+        if (peekKey != null) {
+            val peekIndex = glyphItems.indexOfFirst { it.key == peekKey }.takeIf { it >= 0 } ?: 0
+            val peekItem = glyphItems.getOrNull(peekIndex)
+            if (peekItem != null) {
+                com.example.ui.components.GlyphNotificationPeekSheet(
+                    item = peekItem,
+                    totalCount = glyphItems.size,
+                    onOpen = { target ->
+                        when (target.actionTarget) {
+                            com.example.ui.components.GlyphActionTarget.OPEN_CHAT -> {
+                                val cid = target.chatId.orEmpty()
+                                if (cid.isNotBlank()) handleSelectChatDebounced(cid)
+                            }
+                            com.example.ui.components.GlyphActionTarget.JOIN_ROOM -> {
+                                val code = target.roomCode.orEmpty().trim().uppercase()
+                                if (code.isNotBlank()) {
+                                    selectedGameHub = when (target.gameKind) {
+                                        com.example.ui.components.GlyphGameKind.SNAKES -> 1
+                                        com.example.ui.components.GlyphGameKind.CHESS -> 2
+                                        com.example.ui.components.GlyphGameKind.DOTS -> 3
+                                        com.example.ui.components.GlyphGameKind.STRIKE -> 4
+                                        else -> 0
+                                    }
+                                    isLudoOverlayOpen = true
+                                    val profile = currentUser
+                                    when (target.gameKind) {
+                                        com.example.ui.components.GlyphGameKind.SNAKES -> snakesViewModel.joinOnlineRoom(code, profile?.username.orEmpty(), profile?.displayName.orEmpty(), profile?.photoURL.orEmpty())
+                                        com.example.ui.components.GlyphGameKind.CHESS -> chessViewModel.joinRoom(code, profile)
+                                        com.example.ui.components.GlyphGameKind.DOTS -> dotsViewModel.joinRoom(code, profile)
+                                        com.example.ui.components.GlyphGameKind.STRIKE -> strikePitchViewModel.joinRoom(code, profile)
+                                        else -> ludoViewModel.joinRoom(code, profile?.username.orEmpty(), profile?.displayName.orEmpty(), profile?.photoURL.orEmpty())
+                                    }
+                                }
+                            }
+                            com.example.ui.components.GlyphActionTarget.OPEN_UPDATE -> {
+                                com.example.data.UpdateManager.openFromNotification()
+                            }
+                            com.example.ui.components.GlyphActionTarget.OPEN_VAULT,
+                            com.example.ui.components.GlyphActionTarget.NONE -> Unit
+                        }
+                    },
+                    onMarkRead = { target ->
+                        if (!target.isLocked && target.canMarkRead) {
+                            val cid = target.chatId.orEmpty()
+                            if (cid.isNotBlank()) viewModel.markChatRoomRead(cid)
+                        }
+                    },
+                    onDismissAlert = { target ->
+                        com.example.ui.components.GlyphDismissStore.dismiss(target.key)
+                    },
+                    onNextAlert = {
+                        val nextIdx = com.example.ui.components.nextGlyphIndex(peekIndex, glyphItems.size)
+                        glyphPeekItemKey = glyphItems.getOrNull(nextIdx)?.key
+                    },
+                    onDismissSheet = { glyphPeekItemKey = null }
+                )
+            } else {
+                glyphPeekItemKey = null
+            }
+        }
 
         SnackbarHost(
             hostState = snackbarHostState,

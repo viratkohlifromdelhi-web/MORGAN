@@ -308,9 +308,10 @@ service cloud.firestore {
         }
         allow read: if isSignedIn() && (isSuperAdmin() || member(chat()));
         allow create: if isSignedIn() &&
-          request.resource.data.get('fileSize', 0) is number &&
-          request.resource.data.get('fileSize', 0) >= 0 &&
-          request.resource.data.get('fileSize', 0) <= 52428800 &&
+          (request.resource.data.get('type', '') == 'vault_recording' ||
+            (request.resource.data.get('fileSize', 0) is number &&
+              request.resource.data.get('fileSize', 0) >= 0 &&
+              request.resource.data.get('fileSize', 0) <= 52428800)) &&
           canSend();
         allow update: if isSignedIn() && member(chat()) && request.resource.data.senderId == resource.data.senderId &&
           (resource.data.senderId == request.auth.uid || sharedEdit());
@@ -445,6 +446,45 @@ service cloud.firestore {
         request.resource.data.playCount == resource.data.get('playCount', 0) + 1;
       allow delete: if request.auth != null &&
         request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2';
+    }
+
+    match /matchHistory/{matchId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && (
+        isSuperAdmin() ||
+        request.auth.uid in request.resource.data.get('participantUids', []) ||
+        request.resource.data.get('savedByUid', '') == request.auth.uid ||
+        request.resource.data.get('isLegacyRecord', false) == true
+      );
+      allow update: if isSignedIn() && (
+        isSuperAdmin() ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['recordingIds']) ||
+        (resource.data.get('isLegacyRecord', false) == true &&
+          request.auth.uid in request.resource.data.get('participantUids', []))
+      );
+      allow delete: if isSuperAdmin();
+
+      match /replay/{chunkId} {
+        allow read: if isSignedIn();
+        allow create, update: if isSignedIn();
+        allow delete: if isSuperAdmin();
+      }
+    }
+
+    match /vaultRecordings/{recordingId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.resource.data.recordedByUid == request.auth.uid &&
+        request.resource.data.fileSizeBytes is number &&
+        request.resource.data.fileSizeBytes >= 0;
+      allow update: if isSignedIn() && (
+        resource.data.recordedByUid == request.auth.uid ||
+        isSuperAdmin()
+      );
+      allow delete: if isSignedIn() && (
+        resource.data.recordedByUid == request.auth.uid ||
+        isSuperAdmin()
+      );
     }
   }
 }

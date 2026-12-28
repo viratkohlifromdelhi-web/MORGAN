@@ -1938,17 +1938,32 @@ object VoiceCallManager {
 
         val rc = synchronized(engineLock) {
             val engine = rtcEngine ?: return@synchronized -1
-            val config = AudioRecordingConfiguration().apply {
+            val hqConfig = AudioRecordingConfiguration().apply {
                 filePath = outFile.absolutePath
                 codec = true
-                sampleRate = 32000
+                sampleRate = 48000
                 fileRecordOption = Constants.AUDIO_FILE_RECORDING_MIXED
                 quality = Constants.AUDIO_RECORDING_QUALITY_HIGH
                 recordingChannel = 1
             }
-            runCatching { engine.startAudioRecording(config) }
-                .onFailure { Log.e(TAG, "startAudioRecording threw", it) }
+            val firstTry = runCatching { engine.startAudioRecording(hqConfig) }
+                .onFailure { Log.w(TAG, "48kHz startAudioRecording fallback: ${it.message}") }
                 .getOrDefault(-2)
+            if (firstTry == 0) {
+                0
+            } else {
+                val fallbackConfig = AudioRecordingConfiguration().apply {
+                    filePath = outFile.absolutePath
+                    codec = true
+                    sampleRate = 32000
+                    fileRecordOption = Constants.AUDIO_FILE_RECORDING_MIXED
+                    quality = Constants.AUDIO_RECORDING_QUALITY_HIGH
+                    recordingChannel = 1
+                }
+                runCatching { engine.startAudioRecording(fallbackConfig) }
+                    .onFailure { Log.e(TAG, "startAudioRecording threw", it) }
+                    .getOrDefault(-2)
+            }
         }
 
         return if (rc == 0) {

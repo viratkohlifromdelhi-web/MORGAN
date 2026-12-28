@@ -230,6 +230,7 @@ fun ContactProfileScreen(
     var showBlockConfirm by remember { mutableStateOf(false) }
     var showReportSheet by remember { mutableStateOf(false) }
     var showAllMediaModal by remember { mutableStateOf(false) }
+    var showMatchHistoryModal by remember { mutableStateOf(false) }
     var avatarViewerOpen by remember { mutableStateOf(false) }
     var selectedProfileTab by remember(contact.uid) { mutableIntStateOf(0) }
 
@@ -1256,6 +1257,34 @@ fun ContactProfileScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    showMatchHistoryModal = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.primary.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.42f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("contact_view_game_history_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "View Game History & Key Analysis",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                     }
@@ -1870,6 +1899,19 @@ fun ContactProfileScreen(
     }
 
     // Block Confirmation Dialog
+    if (showMatchHistoryModal) {
+        Dialog(
+            onDismissRequest = { showMatchHistoryModal = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            com.example.history.GameHistoryScreen(
+                onBack = { showMatchHistoryModal = false },
+                initialFocusPlayerUid = contact.uid,
+                initialFocusPlayerName = displayName
+            )
+        }
+    }
+
     if (showBlockConfirm) {
         AlertDialog(
             onDismissRequest = { showBlockConfirm = false },

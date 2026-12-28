@@ -176,7 +176,10 @@ fun AuthScreen(
             .testTag("auth_screen"),
         contentAlignment = Alignment.TopCenter
     ) {
-        com.example.ui.theme.MorganTabHeaderBackdrop(height = 230.dp)
+        com.example.ui.theme.MorganTabHeaderBackdrop(
+            height = 230.dp,
+            alignDoomExtremeRight = true
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()

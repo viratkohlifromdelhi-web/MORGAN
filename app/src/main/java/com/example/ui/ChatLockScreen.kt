@@ -103,6 +103,7 @@ import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.PinKeypad
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingHardwareDotGrid
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -437,11 +438,24 @@ fun ChatLockScreen(
             )
             .testTag("chat_lock_screen")
     ) {
-        // Ambient radial wash behind Vault Orb
+        // Ambient radial wash (+ crisp dot-grid backdrop in Nothing OS mode) behind Vault Orb
+        val nothingTokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(subtleBackdropBrush)
+                .then(
+                    if (colors.isNothing) {
+                        Modifier
+                            .background(nothingTokens.bgBase)
+                            .nothingHardwareDotGrid(
+                                dotSpacing = 18.dp,
+                                dotRadius = 0.85.dp,
+                                color = nothingTokens.dotGridColor
+                            )
+                    } else {
+                        Modifier.background(subtleBackdropBrush)
+                    }
+                )
         )
 
         Column(

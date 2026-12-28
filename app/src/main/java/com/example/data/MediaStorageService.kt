@@ -323,6 +323,190 @@ class MediaStorageService {
     }
 
     /**
+     * Uncapped streaming upload for Music Vault Game Recordings (`vault_recordings/{id}.{ext}`).
+     * - ZERO app-level file-size cap and ZERO `readBytes()` allocation.
+     * - Attempts S3/B2 multipart upload (6 MB chunks) if `B2_PRESIGN_URL` returns `multipart: true`
+     *   with `uploadId` and `partUrls`; otherwise falls back cleanly to single-request streaming PUT
+     *   via [FileProgressRequestBody] (and Supabase Storage fallback for small files).
+     */
+    suspend fun uploadVaultRecordingStream(
+        recordingId: String,
+        sourceFile: File,
+        fileExtension: String,
+        contentType: String,
+        onProgress: (Float) -> Unit
+    ): Result<VaultUploadResult> = withContext(Dispatchers.IO) {
+        try {
+            if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+                return@withContext Result.failure(IllegalArgumentException("Recording file is missing or empty."))
+            }
+            val safeId = recordingId.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "rec" }
+            val safeExt = fileExtension.trim().lowercase().removePrefix(".").ifBlank { "m4a" }
+            val safeMime = contentType.trim().ifBlank { "audio/mp4" }
+            val objectPath = "game_recordings/${safeId}.$safeExt"
+            val totalBytes = sourceFile.length()
+            val bodyFactory: () -> RequestBody = {
+                FileProgressRequestBody(
+                    file = sourceFile,
+                    mediaType = safeMime.toMediaTypeOrNull(),
+                    onProgress = onProgress
+                )
+            }
+
+            if (isBackblazeConfigured) {
+                val multipartAttempt = tryMultipartBackblazeUpload(
+                    objectPath = objectPath,
+                    sourceFile = sourceFile,
+                    contentType = safeMime,
+                    onProgress = onProgress
+                )
+                if (multipartAttempt != null && multipartAttempt.isSuccess) {
+                    return@withContext multipartAttempt
+                }
+
+                val streamPutAttempt = uploadVaultToBackblaze(
+                    objectPath = objectPath,
+                    fileName = "${safeId}.$safeExt",
+                    contentType = safeMime,
+                    payloadSize = totalBytes,
+                    bodyFactory = bodyFactory,
+                    onProgress = onProgress
+                )
+                if (streamPutAttempt.isSuccess) {
+                    return@withContext streamPutAttempt
+                }
+                Log.w(TAG, "B2 recording stream upload failed: ${streamPutAttempt.exceptionOrNull()?.message}")
+                if (totalBytes > 50L * 1024L * 1024L) {
+                    return@withContext streamPutAttempt
+                }
+            }
+
+            // Fallback for <=50 MB recordings when B2 is unconfigured or transiently unavailable
+            val ownerScopedPath = "${ownerFolder()}/$objectPath"
+            uploadVaultToSupabaseAtPath(
+                objectPath = ownerScopedPath,
+                contentType = safeMime,
+                bodyFactory = bodyFactory,
+                onProgress = onProgress
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Uncapped vault recording upload failed", e)
+            Result.failure(IllegalStateException(DiagnosticErrorFormatter.format(e, "Recording upload failed"), e))
+        }
+    }
+
+    private suspend fun tryMultipartBackblazeUpload(
+        objectPath: String,
+        sourceFile: File,
+        contentType: String,
+        onProgress: (Float) -> Unit
+    ): Result<VaultUploadResult>? {
+        val totalBytes = sourceFile.length()
+        val chunkBytes = 6L * 1024L * 1024L // 6 MB parts
+        if (totalBytes <= chunkBytes) return null
+        val partCount = ((totalBytes + chunkBytes - 1L) / chunkBytes).toInt()
+        val authUser = FirebaseProvider.getAuth().getOrNull()?.currentUser ?: Firebase.auth.currentUser
+        val idToken = runCatching { authUser?.getIdToken(false)?.await()?.token }.getOrNull()
+
+        val initPayload = JSONObject().apply {
+            put("action", "multipart_init")
+            put("objectPath", objectPath)
+            put("contentType", contentType)
+            put("fileSize", totalBytes)
+            put("partCount", partCount)
+            put("chatId", "game_recordings")
+        }.toString()
+
+        val initReq = Request.Builder()
+            .url(b2PresignUrl)
+            .post(initPayload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+            .apply { if (!idToken.isNullOrBlank()) addHeader("Authorization", "Bearer $idToken") }
+            .build()
+
+        val (uploadId, partUrls, publicUrl) = runCatching {
+            client.newCall(initReq).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val parsed = JSONObject(resp.body?.string().orEmpty())
+                if (!parsed.optBoolean("multipart", false)) return null
+                val uid = parsed.optString("uploadId").trim()
+                val arr = parsed.optJSONArray("partUrls") ?: return null
+                val urls = (0 until arr.length()).map { arr.optString(it).trim() }
+                val pub = parsed.optString("publicUrl").trim()
+                if (uid.isBlank() || urls.size < partCount || !pub.startsWith("https://")) return null
+                Triple(uid, urls, pub)
+            }
+        }.getOrNull() ?: return null
+
+        val completedParts = mutableListOf<JSONObject>()
+        var uploadedSoFar = 0L
+        java.io.RandomAccessFile(sourceFile, "r").use { raf ->
+            for (partIdx in 0 until partCount) {
+                val offset = partIdx * chunkBytes
+                val len = minOf(chunkBytes, totalBytes - offset).toInt()
+                val partBody = object : RequestBody() {
+                    override fun contentType() = "application/octet-stream".toMediaTypeOrNull()
+                    override fun contentLength() = len.toLong()
+                    override fun writeTo(sink: okio.BufferedSink) {
+                        val buf = ByteArray(64 * 1024)
+                        var remaining = len
+                        raf.seek(offset)
+                        while (remaining > 0) {
+                            val toRead = minOf(buf.size, remaining)
+                            val read = raf.read(buf, 0, toRead)
+                            if (read <= 0) break
+                            sink.write(buf, 0, read)
+                            remaining -= read
+                        }
+                    }
+                }
+                val partReq = Request.Builder().url(partUrls[partIdx]).put(partBody).build()
+                val eTag = client.newCall(partReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return Result.failure(IllegalStateException("Multipart chunk ${partIdx + 1} failed (${resp.code})"))
+                    }
+                    resp.header("ETag").orEmpty().trim()
+                }
+                completedParts.add(
+                    JSONObject()
+                        .put("partNumber", partIdx + 1)
+                        .put("etag", eTag)
+                )
+                uploadedSoFar += len
+                onProgress((uploadedSoFar.toFloat() / totalBytes.toFloat()).coerceIn(0.02f, 0.96f))
+            }
+        }
+
+        val completePayload = JSONObject().apply {
+            put("action", "multipart_complete")
+            put("objectPath", objectPath)
+            put("uploadId", uploadId)
+            put("parts", org.json.JSONArray(completedParts))
+            put("chatId", "game_recordings")
+        }.toString()
+        val completeReq = Request.Builder()
+            .url(b2PresignUrl)
+            .post(completePayload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+            .apply { if (!idToken.isNullOrBlank()) addHeader("Authorization", "Bearer $idToken") }
+            .build()
+
+        client.newCall(completeReq).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                return Result.failure(IllegalStateException("Multipart finalize failed (${resp.code})"))
+            }
+        }
+        onProgress(1f)
+        return Result.success(
+            VaultUploadResult(
+                publicUrl = publicUrl,
+                storageProvider = "b2",
+                storagePath = objectPath
+            )
+        )
+    }
+
+    /**
      * Refreshes an expired B2 or Supabase download URL (HTTP 401/403) using existing vault refresh logic.
      */
     suspend fun refreshMediaDownloadUrl(

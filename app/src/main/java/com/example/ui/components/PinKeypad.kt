@@ -160,12 +160,19 @@ fun PinKeypad(
                                         if (cell.subLabel.isNotEmpty()) {
                                             Text(
                                                 text = cell.subLabel,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 9.5.sp,
-                                                    lineHeight = 11.sp,
-                                                    letterSpacing = 1.2.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
+                                                style = if (colors.isNothing) {
+                                                    com.example.ui.theme.NothingTextStyles.MonoPill.copy(
+                                                        fontSize = 8.5.sp,
+                                                        letterSpacing = 1.2.sp
+                                                    )
+                                                } else {
+                                                    MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 9.5.sp,
+                                                        lineHeight = 11.sp,
+                                                        letterSpacing = 1.2.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                },
                                                 color = subColor,
                                                 maxLines = 1
                                             )
@@ -281,23 +288,26 @@ private fun TactileKeypadButton(
         animationSpec = tween(140),
         label = "keypad_border"
     )
+    val nothingTokens = com.example.ui.theme.nothingTokensFor(isDark)
     val haloElevation by animateDpAsState(
-        targetValue = if (isPressed && enabled) 12.dp else 0.dp,
+        targetValue = if (isPressed && enabled && !colors.isNothing) 12.dp else 0.dp,
         animationSpec = tween(120),
         label = "keypad_halo"
     )
 
     val restingBg = when {
+        colors.isNothing && isSpecial -> Color.Transparent
+        colors.isNothing -> nothingTokens.surfaceCard
         isSpecial && isDark -> Color.White.copy(alpha = 0.045f)
         isSpecial && !isDark -> Color.Black.copy(alpha = 0.035f)
         isDark -> Color(0xFF1A1818)
         else -> Color(0xFFFFFFFF).copy(alpha = 0.86f)
     }
-    val pressedBg = accentColor.copy(alpha = if (isDark) 0.24f else 0.15f)
+    val pressedBg = if (colors.isNothing) nothingTokens.surfaceElevated else accentColor.copy(alpha = if (isDark) 0.24f else 0.15f)
     val backgroundBrush = Brush.verticalGradient(
         colors = listOf(
             if (isPressed && enabled) pressedBg else if (isDark) restingBg.copy(alpha = 0.96f) else restingBg,
-            if (isPressed && enabled) pressedBg.copy(alpha = 0.75f) else if (isDark) Color(0xFF131111) else Color(0xFFF3ECE2)
+            if (isPressed && enabled) pressedBg.copy(alpha = 0.88f) else if (colors.isNothing) restingBg else if (isDark) Color(0xFF131111) else Color(0xFFF3ECE2)
         )
     )
 

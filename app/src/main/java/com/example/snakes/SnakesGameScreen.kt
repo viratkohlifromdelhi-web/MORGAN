@@ -395,6 +395,20 @@ fun SnakesGameScreen(
         (isLocalPassAndPlay || game.turnUid == currentUserId)
     val activeTurnPlayer = room.players[game.turnUid]
     val isFinished = meta.status == SnakesRoomStatus.FINISHED || game.phase == SnakesGamePhase.FINISHED
+    LaunchedEffect(meta.roomCode, game.lastRoll?.rollId) {
+        if (game.lastRoll != null) {
+            com.example.history.MatchHistoryRecorder.observeSnakesRoll(room)
+        }
+    }
+    LaunchedEffect(meta.roomCode, isFinished) {
+        if (isFinished) {
+            com.example.history.MatchHistoryRecorder.saveSnakesFinish(
+                room = room,
+                isSoloMode = uiState.isSoloMode,
+                savedByUid = currentUserId
+            )
+        }
+    }
     val isRoomHost = !uiState.isSoloMode && meta.hostUid == currentUserId && currentUserId.isNotBlank()
 
     var showLeaveDialog by remember { mutableStateOf(false) }

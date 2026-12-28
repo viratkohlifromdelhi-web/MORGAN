@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -478,6 +479,43 @@ fun LudoLobbyScreen(
                 fontSize = 27.sp, color = colors.textPrimary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
+            // Quick-access Public Match History chip
+            var showGameHistory by remember { mutableStateOf(false) }
+            Surface(
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    showGameHistory = true
+                },
+                shape = CircleShape,
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .height(38.dp)
+                    .testTag("games_hub_history_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = "Open Match History",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "History",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(6.dp))
             // Quick-access Community Music Vault chip (browse & upload MP3s before joining a match)
             var showGamesHubVaultSheet by remember { mutableStateOf(false) }
             val hubDjPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
@@ -512,6 +550,21 @@ fun LudoLobbyScreen(
                         ),
                         color = colors.primary,
                         maxLines = 1
+                    )
+                }
+            }
+
+            if (showGameHistory) {
+                androidx.compose.ui.window.Dialog(
+                    onDismissRequest = { showGameHistory = false },
+                    properties = androidx.compose.ui.window.DialogProperties(
+                        usePlatformDefaultWidth = false,
+                        decorFitsSystemWindows = false
+                    )
+                ) {
+                    com.example.history.GameHistoryScreen(
+                        onBack = { showGameHistory = false },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }

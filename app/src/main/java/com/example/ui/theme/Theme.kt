@@ -216,24 +216,48 @@ val NothingColors = MorganColors(
     isDark = true,
     isMidnightCarnival = false,
     isNothing = true,
-    canvas = Color(0xFF000000),
-    surface = Color(0xFF0B0B0D),
-    surfaceElevated = Color(0xFF151518),
-    surfaceSubtle = Color(0xFF050507),
-    primary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFF1D1D21),
-    onPrimary = Color(0xFF000000),
-    secondary = NothingSignalRed,
-    secondaryContainer = Color(0xFF2B080A),
-    accentGold = NothingSignalRed,
-    danger = Color(0xFFFF3B30),
+    canvas = NothingDarkTokens.bgBase,
+    surface = NothingDarkTokens.surfaceCard,
+    surfaceElevated = NothingDarkTokens.surfaceElevated,
+    surfaceSubtle = Color(0xFF070709),
+    primary = NothingDarkTokens.inkPrimary,
+    primaryContainer = NothingDarkTokens.surfaceElevated,
+    onPrimary = NothingDarkTokens.bgBase,
+    secondary = NothingDarkTokens.nothingRed,
+    secondaryContainer = NothingDarkTokens.nothingRedDim,
+    accentGold = NothingDarkTokens.nothingRed,
+    danger = NothingDarkTokens.nothingRed,
     dangerContainer = Color(0xFF330A08),
-    textPrimary = Color(0xFFF5F5F7),
-    textSecondary = Color(0xFF9E9EA4),
-    hairline = Color(0xFF29292E),
-    success = Color(0xFFE5E5EA),
-    focus = NothingSignalRed,
+    textPrimary = NothingDarkTokens.inkPrimary,
+    textSecondary = NothingDarkTokens.inkSecondary,
+    hairline = NothingDarkTokens.hairline,
+    success = NothingDarkTokens.monoSuccess,
+    focus = NothingDarkTokens.nothingRed,
     themeMode = ThemeMode.NOTHING
+)
+
+val NothingLightColors = MorganColors(
+    isDark = false,
+    isMidnightCarnival = false,
+    isNothing = true,
+    canvas = NothingLightTokens.bgBase,
+    surface = NothingLightTokens.surfaceCard,
+    surfaceElevated = NothingLightTokens.surfaceElevated,
+    surfaceSubtle = Color(0xFFEBEBE5),
+    primary = NothingLightTokens.inkPrimary,
+    primaryContainer = NothingLightTokens.surfaceElevated,
+    onPrimary = NothingLightTokens.surfaceCard,
+    secondary = NothingLightTokens.nothingRed,
+    secondaryContainer = NothingLightTokens.nothingRedDim,
+    accentGold = NothingLightTokens.nothingRed,
+    danger = NothingLightTokens.nothingRed,
+    dangerContainer = Color(0xFFFCE4E5),
+    textPrimary = NothingLightTokens.inkPrimary,
+    textSecondary = NothingLightTokens.inkSecondary,
+    hairline = NothingLightTokens.hairline,
+    success = NothingLightTokens.monoSuccess,
+    focus = NothingLightTokens.nothingRed,
+    themeMode = ThemeMode.NOTHING_LIGHT
 )
 
 fun morganColorsForMode(mode: ThemeMode): MorganColors = when (mode) {
@@ -244,6 +268,7 @@ fun morganColorsForMode(mode: ThemeMode): MorganColors = when (mode) {
     ThemeMode.LOTR -> LotrColors
     ThemeMode.INCEPTION -> InceptionColors
     ThemeMode.NOTHING -> NothingColors
+    ThemeMode.NOTHING_LIGHT -> NothingLightColors
     ThemeMode.OAT_LIGHT -> OatLightMorganColors
 }
 
@@ -305,9 +330,16 @@ fun profileAccentForTheme(mode: ThemeMode): ProfileThemeSignature = when (mode) 
     )
     ThemeMode.NOTHING -> ProfileThemeSignature(
         mode = mode,
-        label = "Nothing OS",
-        accentColor = NothingSignalRed,
-        secondaryColor = Color(0xFFFFFFFF),
+        label = "Nothing Dark",
+        accentColor = NothingDarkTokens.nothingRed,
+        secondaryColor = NothingDarkTokens.inkPrimary,
+        headerDrawableRes = null
+    )
+    ThemeMode.NOTHING_LIGHT -> ProfileThemeSignature(
+        mode = mode,
+        label = "Nothing Light",
+        accentColor = NothingLightTokens.nothingRed,
+        secondaryColor = NothingLightTokens.inkPrimary,
         headerDrawableRes = null
     )
     ThemeMode.OAT_LIGHT -> ProfileThemeSignature(
@@ -832,22 +864,22 @@ fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when (chatTh
         outgoingReadTick = Color(0xFF7CE7FF),
         outgoingReplyBg = Color.Black.copy(alpha = 0.24f),
         outgoingReplyBar = EspressoAccentGold,
-        incomingBubble = EspressoSurfaceElevated,
+        incomingBubble = Color(0xFF271F1C),
         onIncomingBubble = EspressoTextPrimary,
         incomingTimestamp = EspressoTextSecondary,
         incomingReplyBg = EspressoTextPrimary.copy(alpha = 0.06f),
         incomingReplyBar = EspressoPrimary,
         quotedBubbleBg = Color(0xCC241C19),
         quotedAccentBar = EspressoPrimary,
-        composerBarBg = Color(0xFF14100E),
+        composerBarBg = Color(0xFF130F0D),
         composerPillBg = Color(0xFF211B18),
         selectedChatRow = EspressoSurfaceElevated,
-        chatFeedCanvas = EspressoCanvas,
+        chatFeedCanvas = Color(0xFF110E0D),
         datePillBg = EspressoSurfaceElevated,
         datePillText = EspressoTextSecondary,
-        translucentBarBg = Color(0xFF221A17),
+        translucentBarBg = Color(0xFF241B17),
         opaqueBarBg = Color(0xFF1A1412),
-        barHairline = Color(0x30F2734E),
+        barHairline = Color(0x36F2734E),
         shimmerBase = EspressoSurface,
         shimmerHighlight = EspressoSurfaceElevated,
         scallopedBadgeBg = EspressoPrimaryContainer,
@@ -860,8 +892,8 @@ fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when (chatTh
         dockContent = EspressoTextSecondary,
         dockActivePill = EspressoPrimaryContainer,
         dockActiveContent = EspressoPrimary,
-        headerGradientStart = Color(0xFF281C18),
-        headerGradientEnd = Color(0xFF14100E),
+        headerGradientStart = Color(0xFF2C1D18),
+        headerGradientEnd = Color(0xFF140F0E),
         headerAccent = EspressoPrimary
     )
 
@@ -869,26 +901,26 @@ fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when (chatTh
         isNoirDark = false,
         isMidnightCarnival = false,
         bubbleFontFamily = BodyFontFamily,
-        hairlineBorder = OatHairline,
+        hairlineBorder = Color(0x281E1B18),
         outgoingBubble = OatPrimary,
-        outgoingBubbleGradient = listOf(Color(0xFFB3382D), OatPrimary, Color(0xFF7D1F18)),
+        outgoingBubbleGradient = listOf(Color(0xFFBC3C31), OatPrimary, Color(0xFF7D1F18)),
         onOutgoingBubble = OatOnPrimary,
-        outgoingTimestamp = OatOnPrimary.copy(alpha = 0.78f),
+        outgoingTimestamp = OatOnPrimary.copy(alpha = 0.80f),
         outgoingReadTick = Color(0xFF7CE7FF),
         outgoingReplyBg = Color.Black.copy(alpha = 0.16f),
         outgoingReplyBar = Color(0xFFF6D39A),
-        incomingBubble = OatSurface,
+        incomingBubble = Color(0xFFFFFDFA),
         onIncomingBubble = OatTextPrimary,
         incomingTimestamp = OatTextSecondary,
         incomingReplyBg = OatSurfaceSubtle,
         incomingReplyBar = OatPrimary,
         quotedBubbleBg = OatSurfaceElevated,
         quotedAccentBar = OatPrimary,
-        composerBarBg = Color(0xFFF2E9DA),
-        composerPillBg = OatSurface,
+        composerBarBg = Color(0xFFF0E6D5),
+        composerPillBg = Color(0xFFFFFDFA),
         selectedChatRow = OatSurfaceElevated,
-        chatFeedCanvas = OatCanvas,
-        datePillBg = OatSurfaceElevated,
+        chatFeedCanvas = Color(0xFFF3EADD),
+        datePillBg = Color(0xEBFFFDFA),
         datePillText = OatTextSecondary,
         translucentBarBg = Color(0xFFFAF4EA),
         opaqueBarBg = Color(0xFFF5EDE0),
@@ -915,24 +947,24 @@ fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when (chatTh
         isMidnightCarnival = false,
         bubbleFontFamily = BodyFontFamily,
         hairlineBorder = Color(0x30F29BC0),
-        outgoingBubble = Color(0xFF8C325C),
-        outgoingBubbleGradient = listOf(Color(0xFFA23E6B), Color(0xFF7A2850), Color(0xFF561D3D)),
+        outgoingBubble = Color(0xFF9C3665),
+        outgoingBubbleGradient = listOf(Color(0xFFBA487B), Color(0xFF8B2F5A), Color(0xFF5E2040)),
         onOutgoingBubble = Color(0xFFFFF5F9),
-        outgoingTimestamp = Color(0xFFFFF5F9).copy(alpha = 0.78f),
-        outgoingReadTick = Color(0xFF72E1FF),
+        outgoingTimestamp = Color(0xFFFFF5F9).copy(alpha = 0.80f),
+        outgoingReadTick = Color(0xFF7CE7FF),
         outgoingReplyBg = Color.Black.copy(alpha = 0.24f),
         outgoingReplyBar = Color(0xFFF7B1CE),
-        incomingBubble = Color(0xFF261A2E),
+        incomingBubble = Color(0xFF281B32),
         onIncomingBubble = Color(0xFFF6EEF9),
         incomingTimestamp = Color(0xFFCBB6D6),
         incomingReplyBg = Color(0xFFF29BC0).copy(alpha = 0.10f),
         incomingReplyBar = Color(0xFFF29BC0),
-        quotedBubbleBg = Color(0xFF30213A),
+        quotedBubbleBg = Color(0xFF31213D),
         quotedAccentBar = Color(0xFFF29BC0),
-        composerBarBg = Color(0xFF1A1120),
+        composerBarBg = Color(0xFF180F1E),
         composerPillBg = Color(0xFF261A2F),
         selectedChatRow = Color(0xFF2F2038),
-        chatFeedCanvas = Color(0xFF130C18),
+        chatFeedCanvas = Color(0xFF100915),
         datePillBg = Color(0xD8291C32),
         datePillText = Color(0xFFDFCBE8),
         translucentBarBg = Color(0xFF26162D),
@@ -959,26 +991,26 @@ fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when (chatTh
         isNoirDark = false,
         isMidnightCarnival = false,
         bubbleFontFamily = BodyFontFamily,
-        hairlineBorder = Color(0xFFC8D6BE),
-        outgoingBubble = Color(0xFF2B5F45),
-        outgoingBubbleGradient = listOf(Color(0xFF3C7A58), Color(0xFF295A42), Color(0xFF1C402F)),
+        hairlineBorder = Color(0xFFBFCFAF),
+        outgoingBubble = Color(0xFF2E664A),
+        outgoingBubbleGradient = listOf(Color(0xFF428661), Color(0xFF2C6247), Color(0xFF1E4432)),
         onOutgoingBubble = Color(0xFFFAFBF8),
         outgoingTimestamp = Color(0xFFFAFBF8).copy(alpha = 0.80f),
         outgoingReadTick = Color(0xFF7CE7FF),
         outgoingReplyBg = Color.Black.copy(alpha = 0.16f),
         outgoingReplyBar = Color(0xFFD0EDD9),
-        incomingBubble = Color(0xFFFCFDF9),
+        incomingBubble = Color(0xFFFFFEFB),
         onIncomingBubble = Color(0xFF17241B),
         incomingTimestamp = Color(0xFF4F6257),
         incomingReplyBg = Color(0xFFE4ECE0),
         incomingReplyBar = Color(0xFF2D6046),
         quotedBubbleBg = Color(0xFFEDF2E7),
         quotedAccentBar = Color(0xFF2D6046),
-        composerBarBg = Color(0xFFE9EFE2),
-        composerPillBg = Color(0xFFFCFDF9),
+        composerBarBg = Color(0xFFE5ECDD),
+        composerPillBg = Color(0xFFFFFEFB),
         selectedChatRow = Color(0xFFDDE7D6),
-        chatFeedCanvas = Color(0xFFEDF2E7),
-        datePillBg = Color(0xE8FCFDF9),
+        chatFeedCanvas = Color(0xFFE9F0E1),
+        datePillBg = Color(0xECFFFEFB),
         datePillText = Color(0xFF40564A),
         translucentBarBg = Color(0xFFF6F9F2),
         opaqueBarBg = Color(0xFFEEF3E8),
@@ -1005,24 +1037,24 @@ fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when (chatTh
         isMidnightCarnival = false,
         bubbleFontFamily = BodyFontFamily,
         hairlineBorder = Color(0x3058D2F5),
-        outgoingBubble = Color(0xFF0E5372),
-        outgoingBubbleGradient = listOf(Color(0xFF146F90), Color(0xFF0D4E6C), Color(0xFF0C2E48)),
+        outgoingBubble = Color(0xFF106082),
+        outgoingBubbleGradient = listOf(Color(0xFF1885AC), Color(0xFF0F5B7D), Color(0xFF0A3754)),
         onOutgoingBubble = Color(0xFFF0FAFF),
-        outgoingTimestamp = Color(0xFFF0FAFF).copy(alpha = 0.78f),
+        outgoingTimestamp = Color(0xFFF0FAFF).copy(alpha = 0.80f),
         outgoingReadTick = Color(0xFF9DF0FF),
         outgoingReplyBg = Color.Black.copy(alpha = 0.22f),
         outgoingReplyBar = Color(0xFF60D4F7),
-        incomingBubble = Color(0xFF112636),
+        incomingBubble = Color(0xFF122A3B),
         onIncomingBubble = Color(0xFFE3F2FA),
         incomingTimestamp = Color(0xFF94B6C7),
         incomingReplyBg = Color(0xFF60D4F7).copy(alpha = 0.10f),
         incomingReplyBar = Color(0xFF60D4F7),
         quotedBubbleBg = Color(0xFF163144),
         quotedAccentBar = Color(0xFF60D4F7),
-        composerBarBg = Color(0xFF0B1924),
+        composerBarBg = Color(0xFF091722),
         composerPillBg = Color(0xFF122839),
         selectedChatRow = Color(0xFF142D40),
-        chatFeedCanvas = Color(0xFF06121A),
+        chatFeedCanvas = Color(0xFF051018),
         datePillBg = Color(0xD8122A3B),
         datePillText = Color(0xFFAFD0DF),
         translucentBarBg = Color(0xFF0D2638),
@@ -1050,24 +1082,24 @@ fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when (chatTh
         isMidnightCarnival = false,
         bubbleFontFamily = BodyFontFamily,
         hairlineBorder = Color(0x32E9B263),
-        outgoingBubble = Color(0xFF85491A),
-        outgoingBubbleGradient = listOf(Color(0xFFA05B22), Color(0xFF743E16), Color(0xFF4F2A10)),
+        outgoingBubble = Color(0xFF96511D),
+        outgoingBubbleGradient = listOf(Color(0xFFBC6E28), Color(0xFF8B4A1B), Color(0xFF5E3012)),
         onOutgoingBubble = Color(0xFFFFF8EE),
-        outgoingTimestamp = Color(0xFFFFF8EE).copy(alpha = 0.78f),
-        outgoingReadTick = Color(0xFF6CE5FF),
+        outgoingTimestamp = Color(0xFFFFF8EE).copy(alpha = 0.80f),
+        outgoingReadTick = Color(0xFF7CE7FF),
         outgoingReplyBg = Color.Black.copy(alpha = 0.22f),
         outgoingReplyBar = Color(0xFFF5C170),
-        incomingBubble = Color(0xFF261C14),
+        incomingBubble = Color(0xFF281D14),
         onIncomingBubble = Color(0xFFF7EEE2),
         incomingTimestamp = Color(0xFFCBB59D),
         incomingReplyBg = Color(0xFFF0B866).copy(alpha = 0.10f),
         incomingReplyBar = Color(0xFFF0B866),
         quotedBubbleBg = Color(0xFF302318),
         quotedAccentBar = Color(0xFFF0B866),
-        composerBarBg = Color(0xFF19120D),
+        composerBarBg = Color(0xFF17100B),
         composerPillBg = Color(0xFF251B13),
         selectedChatRow = Color(0xFF2E2218),
-        chatFeedCanvas = Color(0xFF120D09),
+        chatFeedCanvas = Color(0xFF100B07),
         datePillBg = Color(0xD8291E15),
         datePillText = Color(0xFFDBC5AC),
         translucentBarBg = Color(0xFF281B12),
@@ -1094,46 +1126,92 @@ fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when (chatTh
         isNoirDark = true,
         isMidnightCarnival = false,
         isNothing = true,
-        bubbleFontFamily = BodyFontFamily,
-        hairlineBorder = Color(0xFF2C2C30),
-        outgoingBubble = Color(0xFFF2F2F4),
-        outgoingBubbleGradient = listOf(Color(0xFFFFFFFF), Color(0xFFE6E6EA)),
-        onOutgoingBubble = Color(0xFF000000),
-        outgoingTimestamp = Color(0xFF4A4A50),
-        outgoingReadTick = Color(0xFF0057D9),
-        outgoingReplyBg = Color(0x14000000),
-        outgoingReplyBar = NothingSignalRed,
-        incomingBubble = Color(0xFF0E0E11),
-        onIncomingBubble = Color(0xFFF5F5F7),
-        incomingTimestamp = Color(0xFF9E9EA4),
-        incomingReplyBg = Color(0xFF18181C),
-        incomingReplyBar = NothingSignalRed,
+        bubbleFontFamily = GeistSansFontFamily,
+        hairlineBorder = NothingDarkTokens.hairline,
+        outgoingBubble = Color(0xFF1E1E22),
+        outgoingBubbleGradient = listOf(Color(0xFF232327), Color(0xFF1A1A1E)),
+        onOutgoingBubble = NothingDarkTokens.inkPrimary,
+        outgoingTimestamp = NothingDarkTokens.inkSecondary,
+        outgoingReadTick = NothingDarkTokens.nothingRed,
+        outgoingReplyBg = Color(0xFF141417),
+        outgoingReplyBar = NothingDarkTokens.nothingRed,
+        incomingBubble = NothingDarkTokens.surfaceCard,
+        onIncomingBubble = NothingDarkTokens.inkPrimary,
+        incomingTimestamp = NothingDarkTokens.inkTertiary,
+        incomingReplyBg = Color(0xFF141418),
+        incomingReplyBar = NothingDarkTokens.nothingRed,
         quotedBubbleBg = Color(0xFF141418),
-        quotedAccentBar = NothingSignalRed,
-        composerBarBg = Color(0xFF050506),
-        composerPillBg = Color(0xFF111114),
-        selectedChatRow = Color(0xFF18181C),
-        chatFeedCanvas = Color(0xFF000000),
-        datePillBg = Color(0xE80E0E11),
-        datePillText = Color(0xFFD4D4D8),
-        translucentBarBg = Color(0xFF0C0C0E),
-        opaqueBarBg = Color(0xFF060607),
-        barHairline = Color(0xFF2A2A30),
+        quotedAccentBar = NothingDarkTokens.nothingRed,
+        composerBarBg = NothingDarkTokens.bgBase,
+        composerPillBg = NothingDarkTokens.surfaceGlass,
+        selectedChatRow = NothingDarkTokens.surfaceElevated,
+        chatFeedCanvas = NothingDarkTokens.bgBase,
+        datePillBg = NothingDarkTokens.surfaceCard,
+        datePillText = NothingDarkTokens.inkSecondary,
+        translucentBarBg = NothingDarkTokens.surfaceGlass,
+        opaqueBarBg = Color(0xFF050506),
+        barHairline = NothingDarkTokens.hairline,
         shimmerBase = Color(0xFF0A0A0C),
         shimmerHighlight = Color(0xFF1A1A1E),
-        scallopedBadgeBg = NothingSignalRed,
+        scallopedBadgeBg = NothingDarkTokens.nothingRed,
         scallopedBadgeText = Color(0xFFFFFFFF),
-        displayAccent = NothingSignalRed,
+        displayAccent = NothingDarkTokens.nothingRed,
         ctaGradientColors = listOf(Color(0xFFFFFFFF), Color(0xFFD8D8DC)),
         pastelFolders = CandyPastelFolders,
-        dockBackground = Color(0xFF0A0A0C),
-        dockBorder = Color(0xFF2C2C30),
-        dockContent = Color(0xFF9E9EA4),
-        dockActivePill = Color(0xFF1A1A1E),
-        dockActiveContent = Color(0xFFFFFFFF),
-        headerGradientStart = Color(0xFF101013),
-        headerGradientEnd = Color(0xFF020203),
-        headerAccent = NothingSignalRed
+        dockBackground = NothingDarkTokens.surfaceGlass,
+        dockBorder = NothingDarkTokens.hairline,
+        dockContent = NothingDarkTokens.inkSecondary,
+        dockActivePill = Color.Transparent,
+        dockActiveContent = NothingDarkTokens.inkPrimary,
+        headerGradientStart = Color(0xFF0A0A0C),
+        headerGradientEnd = NothingDarkTokens.bgBase,
+        headerAccent = NothingDarkTokens.nothingRed
+    )
+
+    MorganChatTheme.NOTHING_LIGHT -> MorganChatColors(
+        isNoirDark = false,
+        isMidnightCarnival = false,
+        isNothing = true,
+        bubbleFontFamily = GeistSansFontFamily,
+        hairlineBorder = NothingLightTokens.hairline,
+        outgoingBubble = Color(0xFF141416),
+        outgoingBubbleGradient = listOf(Color(0xFF1D1D20), Color(0xFF0F0F11)),
+        onOutgoingBubble = Color(0xFFFFFFFF),
+        outgoingTimestamp = Color(0xFFA1A1A6),
+        outgoingReadTick = NothingLightTokens.nothingRed,
+        outgoingReplyBg = Color(0x20FFFFFF),
+        outgoingReplyBar = NothingLightTokens.nothingRed,
+        incomingBubble = NothingLightTokens.surfaceCard,
+        onIncomingBubble = NothingLightTokens.inkPrimary,
+        incomingTimestamp = NothingLightTokens.inkTertiary,
+        incomingReplyBg = NothingLightTokens.surfaceElevated,
+        incomingReplyBar = NothingLightTokens.nothingRed,
+        quotedBubbleBg = NothingLightTokens.surfaceElevated,
+        quotedAccentBar = NothingLightTokens.nothingRed,
+        composerBarBg = NothingLightTokens.bgBase,
+        composerPillBg = NothingLightTokens.surfaceGlass,
+        selectedChatRow = NothingLightTokens.surfaceElevated,
+        chatFeedCanvas = NothingLightTokens.bgBase,
+        datePillBg = NothingLightTokens.surfaceCard,
+        datePillText = NothingLightTokens.inkSecondary,
+        translucentBarBg = NothingLightTokens.surfaceGlass,
+        opaqueBarBg = NothingLightTokens.bgBase,
+        barHairline = NothingLightTokens.hairline,
+        shimmerBase = Color(0xFFE5E5DF),
+        shimmerHighlight = Color(0xFFFFFFFF),
+        scallopedBadgeBg = NothingLightTokens.nothingRed,
+        scallopedBadgeText = Color(0xFFFFFFFF),
+        displayAccent = NothingLightTokens.nothingRed,
+        ctaGradientColors = listOf(Color(0xFF1A1A1C), Color(0xFF0B0B0D)),
+        pastelFolders = CandyPastelFolders,
+        dockBackground = NothingLightTokens.surfaceGlass,
+        dockBorder = NothingLightTokens.hairline,
+        dockContent = NothingLightTokens.inkSecondary,
+        dockActivePill = Color.Transparent,
+        dockActiveContent = NothingLightTokens.inkPrimary,
+        headerGradientStart = Color(0xFFFFFFFF),
+        headerGradientEnd = NothingLightTokens.bgBase,
+        headerAccent = NothingLightTokens.nothingRed
     )
 }
 
@@ -1189,10 +1267,10 @@ fun accentSwatchColor(accent: AccentPalette, isDark: Boolean): Color = when (acc
     AccentPalette.DYNAMIC -> if (isDark) EspressoAccentGold else OatSecondary
 }
 
-private val FallbackEspressoChatColors = buildChatColors(MorganChatTheme.ESPRESSO_DARK)
+private val FallbackNothingChatColors = buildChatColors(MorganChatTheme.NOTHING)
 
-val LocalMorganColors = staticCompositionLocalOf { EspressoDarkMorganColors }
-val LocalMorganChatColors = staticCompositionLocalOf { FallbackEspressoChatColors }
+val LocalMorganColors = staticCompositionLocalOf { NothingColors }
+val LocalMorganChatColors = staticCompositionLocalOf { FallbackNothingChatColors }
 val LocalMorganHeaderArtworkMode = staticCompositionLocalOf { HeaderArtworkModes.AUTO }
 
 object MorganThemeDefaults {
@@ -1237,30 +1315,31 @@ fun MorganTheme(
     themeSettings: ThemeSettings = ThemeSettings(),
     content: @Composable () -> Unit
 ) {
-    val isOatLight = themeSettings.themeMode == ThemeMode.OAT_LIGHT
-    val isNothing = themeSettings.themeMode == ThemeMode.NOTHING
+    val isLightMode = themeSettings.themeMode == ThemeMode.OAT_LIGHT || themeSettings.themeMode == ThemeMode.NOTHING_LIGHT
+    val isNothing = themeSettings.themeMode.isNothingFamily
     val baseMorganColors = morganColorsForMode(themeSettings.themeMode)
     val isCinematic = baseMorganColors.isCinematicTheme
     val baseColorScheme = when {
-        isNothing -> buildChatColorScheme(NothingColors)
+        themeSettings.themeMode == ThemeMode.NOTHING -> buildChatColorScheme(NothingColors)
+        themeSettings.themeMode == ThemeMode.NOTHING_LIGHT -> buildChatColorScheme(NothingLightColors)
         isCinematic -> cinematicColorScheme(baseMorganColors)
-        isOatLight -> buildOatLightColorScheme()
+        isLightMode -> buildOatLightColorScheme()
         else -> buildEspressoDarkColorScheme()
     }
     val accent = when {
-        isNothing -> NothingColors.primary
+        isNothing -> baseMorganColors.primary
         isCinematic -> baseMorganColors.primary
-        else -> accentSwatchColor(themeSettings.accentPalette, !isOatLight)
+        else -> accentSwatchColor(themeSettings.accentPalette, !isLightMode)
     }
     val onAccent = when {
-        isNothing -> NothingColors.onPrimary
+        isNothing -> baseMorganColors.onPrimary
         else -> resolveContrastForeground(
             background = accent,
             darkInk = if (isCinematic) baseMorganColors.onPrimary else Color(0xFF141210),
             lightCream = Color(0xFFFAF8F4)
         )
     }
-    val oledActive = !isNothing && themeSettings.oledPureBlack && !isOatLight
+    val oledActive = !isNothing && themeSettings.oledPureBlack && !isLightMode
     val morganColors = baseMorganColors.copy(
         canvas = if (oledActive) Color.Black else baseMorganColors.canvas,
         surface = if (oledActive) Color.Black else baseMorganColors.surface,
@@ -1277,11 +1356,12 @@ fun MorganTheme(
         surfaceContainer = morganColors.surface,
         surfaceContainerHigh = morganColors.surfaceElevated
     )
-    // Outer app chat-color tokens strictly match the global App Theme (never Midnight Carnival)
+    // Outer app chat-color tokens strictly match the global App Theme
     val outerChatColors = when {
-        isNothing -> buildChatColors(MorganChatTheme.NOTHING)
+        themeSettings.themeMode == ThemeMode.NOTHING -> buildChatColors(MorganChatTheme.NOTHING)
+        themeSettings.themeMode == ThemeMode.NOTHING_LIGHT -> buildChatColors(MorganChatTheme.NOTHING_LIGHT)
         isCinematic -> buildCinematicChatColors(buildChatColors(MorganChatTheme.ESPRESSO_DARK), morganColors)
-        else -> buildChatColors(if (isOatLight) MorganChatTheme.OAT_LIGHT else MorganChatTheme.ESPRESSO_DARK)
+        else -> buildChatColors(if (isLightMode) MorganChatTheme.OAT_LIGHT else MorganChatTheme.ESPRESSO_DARK)
     }
 
     val view = LocalView.current
@@ -1292,11 +1372,11 @@ fun MorganTheme(
         onDispose { view.isSoundEffectsEnabled = original }
     }
     if (!view.isInEditMode) {
-        LaunchedEffect(isOatLight, view) {
+        LaunchedEffect(isLightMode, view) {
             val window = view.context.findActivity()?.window ?: return@LaunchedEffect
             val insetsController = WindowCompat.getInsetsController(window, view)
-            insetsController.isAppearanceLightStatusBars = isOatLight
-            insetsController.isAppearanceLightNavigationBars = isOatLight
+            insetsController.isAppearanceLightStatusBars = isLightMode
+            insetsController.isAppearanceLightNavigationBars = isLightMode
         }
     }
 
@@ -1307,7 +1387,7 @@ fun MorganTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = if (isNothing) NothingTypography else MorganTypography,
+            typography = if (isNothing) NothingFlagshipTypography else MorganTypography,
             shapes = if (isNothing) NothingShapes else MorganShapes,
             content = content
         )
@@ -1331,7 +1411,7 @@ fun MorganChatWindowTheme(
     val activeOuter = LocalMorganColors.current
     val outerIsDark = activeOuter.isDark
     val useCinematic = activeOuter.isCinematicTheme && chatTheme == MorganChatTheme.MIDNIGHT_CARNIVAL
-    val useNothingTypography = activeOuter.isNothing || chatTheme == MorganChatTheme.NOTHING
+    val useNothingTypography = activeOuter.isNothing || chatTheme == MorganChatTheme.NOTHING || chatTheme == MorganChatTheme.NOTHING_LIGHT
     val scopedColors = if (useCinematic) activeOuter.copy(isMidnightCarnival = true) else when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> MidnightCarnivalMorganColors
         MorganChatTheme.ESPRESSO_DARK -> EspressoDarkMorganColors
@@ -1341,6 +1421,7 @@ fun MorganChatWindowTheme(
         MorganChatTheme.OCEAN_ABYSS -> OceanAbyssMorganColors
         MorganChatTheme.AMBER_VINYL -> AmberVinylMorganColors
         MorganChatTheme.NOTHING -> NothingColors
+        MorganChatTheme.NOTHING_LIGHT -> NothingLightColors
     }
     val scopedColorScheme = if (useCinematic) cinematicColorScheme(activeOuter) else when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> buildMidnightCarnivalColorScheme()
@@ -1351,6 +1432,7 @@ fun MorganChatWindowTheme(
         MorganChatTheme.OCEAN_ABYSS -> buildChatColorScheme(OceanAbyssMorganColors)
         MorganChatTheme.AMBER_VINYL -> buildChatColorScheme(AmberVinylMorganColors)
         MorganChatTheme.NOTHING -> buildChatColorScheme(NothingColors)
+        MorganChatTheme.NOTHING_LIGHT -> buildChatColorScheme(NothingLightColors)
     }
     val scopedChatColors = androidx.compose.runtime.remember(chatTheme, useCinematic, activeOuter.themeMode) {
         val base = buildChatColors(chatTheme)
@@ -1379,7 +1461,7 @@ fun MorganChatWindowTheme(
     ) {
         MaterialTheme(
             colorScheme = scopedColorScheme,
-            typography = if (useNothingTypography) NothingTypography else MorganTypography,
+            typography = if (useNothingTypography) NothingFlagshipTypography else MorganTypography,
             shapes = if (useNothingTypography) NothingShapes else MorganShapes,
             content = content
         )

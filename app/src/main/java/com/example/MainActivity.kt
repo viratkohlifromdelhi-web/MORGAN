@@ -518,6 +518,12 @@ fun MorganAppRoot(
     val setHeaderArtworkMode: (String) -> Unit = { mode ->
         scope.launch { themePreferences.setHeaderArtworkMode(mode) }
     }
+    val setShowGlyphStrip: (Boolean) -> Unit = { enabled ->
+        scope.launch { themePreferences.setShowGlyphStrip(enabled) }
+    }
+    val setGlyphAutoCycle: (Boolean) -> Unit = { enabled ->
+        scope.launch { themePreferences.setGlyphAutoCycle(enabled) }
+    }
 
     var autoRequestedPermissionsThisSession by rememberSaveable { mutableStateOf(false) }
 
@@ -804,6 +810,8 @@ fun MorganAppRoot(
                                                     onSelectAccentPalette = setAccentPalette,
                                                     onToggleOledPureBlack = setOledPureBlack,
                                                     onSelectHeaderArtwork = setHeaderArtworkMode,
+                                                    onToggleShowGlyphStrip = setShowGlyphStrip,
+                                                    onToggleGlyphAutoCycle = setGlyphAutoCycle,
                                                     pendingDeepLink = pendingDeepLink,
                                                     onDeepLinkConsumed = onDeepLinkConsumed
                                                 )

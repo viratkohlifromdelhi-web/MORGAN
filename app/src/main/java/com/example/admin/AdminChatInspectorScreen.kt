@@ -596,6 +596,13 @@ fun AdminChatInspectorScreen(
                                                                 color = metaColor
                                                             )
                                                         }
+                                                        MessageType.VAULT_RECORDING -> {
+                                                            Text(
+                                                                text = msg.previewSnippet(),
+                                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                                color = textColor
+                                                            )
+                                                        }
                                                     }
                                                 }
 

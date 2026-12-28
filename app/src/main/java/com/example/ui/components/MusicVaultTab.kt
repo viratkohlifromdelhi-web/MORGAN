@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -194,7 +195,116 @@ fun MusicVaultTab(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    val vaultRecordingsFlow = remember { com.example.audio.VaultRecordingRepository.observeRecordings() }
+    val allVaultRecordings by vaultRecordingsFlow.collectAsStateWithLifecycle(
+        initialValue = com.example.audio.VaultRecordingRepository.getLastCached()
+    )
+    var selectedVaultSection by remember { mutableStateOf(0) } // 0 = Songs, 1 = Game Recordings
+
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isDualColumn = maxWidth >= 600.dp
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (!isDualColumn) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = { selectedVaultSection = 0 },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selectedVaultSection == 0) palette.accent.copy(alpha = 0.16f) else palette.surfaceInput,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selectedVaultSection == 0) palette.accent else Color.Transparent
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .testTag("music_vault_section_songs")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Songs (${allTracks.size})",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (selectedVaultSection == 0) palette.accent else palette.textSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = { selectedVaultSection = 1 },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selectedVaultSection == 1) palette.accent.copy(alpha = 0.16f) else palette.surfaceInput,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selectedVaultSection == 1) palette.accent else Color.Transparent
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .testTag("music_vault_section_recordings")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Game Recordings (${allVaultRecordings.size})",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (selectedVaultSection == 1) palette.accent else palette.textSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+            if (com.example.ui.theme.MorganTheme.colors.isNothing) {
+                val tokens = com.example.ui.theme.nothingTokensFor(com.example.ui.theme.MorganTheme.colors.isDark)
+                val soloPlaying = com.example.data.SoloMusicPlayer.state.collectAsStateWithLifecycle().value.isPlaying
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(tokens.surfaceCard)
+                        .border(1.dp, tokens.hairline, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    NothingEqualizerBars(
+                        isPlaying = soloPlaying,
+                        columns = 7,
+                        rows = 5,
+                        tokens = tokens,
+                        modifier = Modifier.width(68.dp).height(26.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (soloPlaying) "VAULT OUTPUT • LIVE" else "AUDIO VAULT • READY",
+                            style = com.example.ui.theme.NothingTextStyles.MonoPill,
+                            color = if (soloPlaying) tokens.nothingRed else tokens.inkSecondary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "${allTracks.size} SONGS • ${allVaultRecordings.size} RECORDINGS",
+                            style = com.example.ui.theme.NothingTextStyles.MonoTimestamp,
+                            color = tokens.inkTertiary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            if (!isDualColumn && selectedVaultSection == 1) {
+                GameRecordingsColumn(
+                    palette = palette,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            } else {
+    Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
+    Column(modifier = Modifier.weight(1f).fillMaxSize()) {
         // 1. Borderless Tonal Search Bar + Accented "+ Add MP3" Pill
         Row(
             modifier = Modifier
@@ -596,6 +706,24 @@ fun MusicVaultTab(
             }
         }
     }
+            if (isDualColumn) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxSize()
+                        .background(palette.textPrimary.copy(alpha = 0.08f))
+                )
+                GameRecordingsColumn(
+                    palette = palette,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                )
+            }
+            } // end Row
+            } // end else
+        } // end outer Column
+    } // end BoxWithConstraints
 
     // 4. Upload Confirmation Dialog (Edit Title & Artist before uploading)
     val draft = pendingDraft

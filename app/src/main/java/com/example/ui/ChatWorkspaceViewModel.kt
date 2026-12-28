@@ -1681,6 +1681,7 @@ class ChatWorkspaceViewModel(
                                 MessageType.GAME_INVITE -> "Game invite"
                                 MessageType.VIDEO_NOTE -> "Video note"
                                 MessageType.CALL_EVENT -> latestNonPending.previewSnippet()
+                                MessageType.VAULT_RECORDING -> latestNonPending.previewSnippet()
                                 else -> "New message"
                             }
                         }
@@ -1840,6 +1841,41 @@ class ChatWorkspaceViewModel(
                     markLastMessageRead = isLastIncoming && !chat.isGroup
                 )
             }
+        }
+    }
+
+    /**
+     * Marks an unlocked chat read directly from quick actions (e.g. Glyph Notification Peek Sheet).
+     * Dismissing a notification from the Glyph strip NEVER invokes this method.
+     */
+    fun markChatRoomRead(chatId: String) {
+        val cleanId = chatId.trim()
+        if (cleanId.isBlank() || currentUserId.isBlank()) return
+        val room = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == cleanId } ?: return
+        val latestTs = maxOf(room.effectiveSortTimestampMs, System.currentTimeMillis())
+        val isLastIncoming = room.lastMessageSenderId.isNotBlank() &&
+            room.lastMessageSenderId != currentUserId &&
+            room.lastMessageSenderId != ChatSchemaConstants.SYSTEM_SENDER_ID
+        val markLastRead = isLastIncoming && !room.isGroup
+        suppressUnreadBriefly(cleanId)
+        com.example.data.ActiveChatTracker.markChatRead(
+            context = null,
+            chatId = cleanId,
+            readAtMs = latestTs
+        )
+        com.example.data.AppPreloader.patchChatReadLocally(
+            chatId = cleanId,
+            uid = currentUserId,
+            readAtMs = latestTs,
+            markLastMessageRead = markLastRead
+        )
+        viewModelScope.launch {
+            repository.markChatRead(
+                chatId = cleanId,
+                uid = currentUserId,
+                timestampMs = latestTs,
+                markLastMessageRead = markLastRead
+            )
         }
     }
 
@@ -4303,7 +4339,8 @@ class ChatWorkspaceViewModel(
                 MessageType.TD_LEADERBOARD,
                 MessageType.GAME_INVITE,
                 MessageType.VIDEO_NOTE,
-                MessageType.CALL_EVENT -> return@launch
+                MessageType.CALL_EVENT,
+                MessageType.VAULT_RECORDING -> return@launch
                 MessageType.TEXT -> when {
                     lower.contains("http://") || lower.contains("https://") ->
                         "Nice link! Notice the domain preview card rendered right below your bubble."

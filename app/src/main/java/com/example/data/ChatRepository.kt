@@ -3092,6 +3092,11 @@ class ChatRepository(
                         else -> label
                     }
                 }
+                MessageType.VAULT_RECORDING -> {
+                    val secs = (((effectiveDurationMs ?: 0L)) + 500L) / 1000L
+                    if (secs > 0L) "🎙️ Game recording • ${ChatSchemaConstants.formatDuration(secs.toInt())}"
+                    else "🎙️ Game recording"
+                }
             }.take(ChatSchemaConstants.MAX_MESSAGE_LENGTH)
 
             val cachedRoom = AppPreloader.cachedChats.value.firstOrNull { it.id == chatId }
@@ -4287,6 +4292,45 @@ class ChatRepository(
                 username = targetUid.take(8)
             )
         }
+    }
+
+    /**
+     * Shares a completed Music Vault Game Recording inside any DM or Group chat by Vault reference
+     * (zero re-upload, zero re-compression, zero file-size or duration cap).
+     */
+    suspend fun sendVaultRecordingMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        recording: com.example.audio.VaultRecordingItem,
+        otherParticipantIds: List<String> = emptyList()
+    ): Result<String> {
+        val storageKey = if (recording.storageProvider.equals("supabase", ignoreCase = true)) {
+            "supabase:${recording.storagePath}"
+        } else {
+            recording.storagePath
+        }
+        val recorderLabel = recording.recordedByUsername.ifBlank { "member" }
+        val metaLabel = "${recording.id}|${recording.qualityLabel}|$recorderLabel".take(40)
+        val ext = recording.fileExtension.ifBlank { "m4a" }
+        return sendRichMessage(
+            chatId = chatId,
+            senderId = senderId,
+            senderName = senderName,
+            type = MessageType.VAULT_RECORDING,
+            text = recording.title.ifBlank { "Game Recording" },
+            mediaUrl = recording.audioUrl,
+            mediaDurationMs = recording.durationMs,
+            fileName = "${recording.title.ifBlank { "recording" }}.$ext",
+            fileSize = recording.fileSizeBytes,
+            durationSec = (recording.durationMs / 1000L).coerceAtLeast(1L),
+            otherParticipantIds = otherParticipantIds,
+            gameType = recording.gameType,
+            roomCode = recording.roomCode,
+            roomId = recording.matchId,
+            metaLabel = metaLabel,
+            storageKey = storageKey
+        )
     }
 
     internal fun parseUserProfileSnapshot(doc: DocumentSnapshot): UserProfile = doc.toUserProfile()

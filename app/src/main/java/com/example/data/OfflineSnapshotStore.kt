@@ -564,6 +564,7 @@ object OfflineSnapshotStore {
                         "game_invite" -> MessageType.GAME_INVITE.wireValue
                         "video_note" -> MessageType.VIDEO_NOTE.wireValue
                         "call_event" -> MessageType.CALL_EVENT.wireValue
+                        "vault_recording" -> MessageType.VAULT_RECORDING.wireValue
                         else -> MessageType.TEXT.wireValue
                     }
                     list.add(

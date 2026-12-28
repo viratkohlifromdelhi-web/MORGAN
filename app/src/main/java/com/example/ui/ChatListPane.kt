@@ -175,6 +175,12 @@ fun ChatListPane(
     onOpenRequestsSheet: () -> Unit = {},
     uiChatRows: List<UiChatRow>? = null,
     selectedTabIndex: Int = 0,
+    showGlyphStrip: Boolean = false,
+    glyphAutoCycle: Boolean = true,
+    glyphItems: List<com.example.ui.components.GlyphNotificationItem> = emptyList(),
+    onTapGlyphItem: (com.example.ui.components.GlyphNotificationItem) -> Unit = {},
+    onLongPressGlyphItem: (com.example.ui.components.GlyphNotificationItem) -> Unit = {},
+    onDismissGlyphItem: (com.example.ui.components.GlyphNotificationItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -359,7 +365,20 @@ fun ChatListPane(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(if (colors.isCinematicTheme) 12.dp else 24.dp))
+                if (showGlyphStrip) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    com.example.ui.components.GlyphMatrixPreviewStrip(
+                        items = glyphItems,
+                        autoCycleEnabled = glyphAutoCycle,
+                        isInteractionEnabled = isInteractionEnabled,
+                        onTapItem = onTapGlyphItem,
+                        onLongPressItem = onLongPressGlyphItem,
+                        onDismissItem = onDismissGlyphItem
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                } else {
+                    Spacer(modifier = Modifier.height(if (colors.isCinematicTheme) 12.dp else 24.dp))
+                }
 
                 // GPU-only drawBehind GentleDeckSpring sliding pill bar with fixed labels & reserved badge slots
                 val unreadChatsCount = if (stableUnreadCountFlow != null) {
@@ -1435,6 +1454,10 @@ private fun MiniTypingDots(
     color: Color,
     modifier: Modifier = Modifier
 ) {
+    if (MorganTheme.colors.isNothing) {
+        com.example.ui.components.NothingCompactTypingDots(modifier = modifier)
+        return
+    }
     val transition = rememberInfiniteTransition(label = "mini_typing_dots")
     val phase by transition.animateFloat(
         initialValue = 0f,

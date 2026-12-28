@@ -162,6 +162,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -472,6 +474,8 @@ fun ConversationPane(
         }
     }
     var isOverflowMenuOpen by remember(chat.id) { mutableStateOf(false) }
+    var paneTopInWindowPx by remember { mutableFloatStateOf(0f) }
+    var overflowAnchorBottomInWindowPx by remember { mutableFloatStateOf(0f) }
     var isChatThemeDialogOpen by remember(chat.id) { mutableStateOf(false) }
     var highlightedMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
 
@@ -1348,6 +1352,7 @@ fun ConversationPane(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .onGloballyPositioned { paneTopInWindowPx = it.positionInWindow().y }
             .background(chatColors.headerGradientStart)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -1420,7 +1425,8 @@ fun ConversationPane(
                     MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
                     MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
                     MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
-                    MorganChatTheme.NOTHING -> Color(0xFFD71921)
+                    MorganChatTheme.NOTHING,
+                    MorganChatTheme.NOTHING_LIGHT -> Color(0xFFD71921)
                 }
             }
             val headerOnlineMint = when {
@@ -1430,7 +1436,7 @@ fun ConversationPane(
                 chatTheme == MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
                 chatTheme == MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
                 chatTheme == MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
-                chatTheme == MorganChatTheme.NOTHING -> Color(0xFFD71921)
+                chatTheme == MorganChatTheme.NOTHING || chatTheme == MorganChatTheme.NOTHING_LIGHT -> Color(0xFFD71921)
                 else -> Color(0xFF34D399)
             }
             val onlineDotColor = when {
@@ -1439,7 +1445,7 @@ fun ConversationPane(
                 chatTheme == MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
                 chatTheme == MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
                 chatTheme == MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
-                chatTheme == MorganChatTheme.NOTHING -> Color(0xFFD71921)
+                chatTheme == MorganChatTheme.NOTHING || chatTheme == MorganChatTheme.NOTHING_LIGHT -> Color(0xFFD71921)
                 else -> Color(0xFF34D399)
             }
             val headerSecondaryTextColor = if (chatTheme.isLight) {
@@ -1589,132 +1595,19 @@ fun ConversationPane(
                                     }
                                 }
                             }
-                            val subtitleMode = when {
-                                isOtherUserBlockedByMe -> "blocked_by_me"
-                                isCurrentUserBlockedByOther -> "blocked_by_other"
-                                typingLabel != null -> "typing:$typingLabel"
-                                inChatLabel != null -> "in_chat:$inChatLabel"
-                                !chat.isGroup && (dmPresence.isOnline || chat.isDemoChat) -> "online"
-                                !chat.isGroup && effectiveDmLastSeenMs > 0L -> "last_seen"
-                                else -> "default"
-                            }
-                            AnimatedContent(
-                                targetState = subtitleMode,
-                                transitionSpec = {
-                                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
-                                },
-                                label = "chat_topbar_subtitle_crossfade"
-                            ) { mode ->
-                                when {
-                                    mode == "blocked_by_me" -> {
-                                        Text(
-                                            text = "Blocked",
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = FontFamily.SansSerif,
-                                                fontSize = 12.sp,
-                                                lineHeight = 15.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                letterSpacing = 0.sp
-                                            ),
-                                            color = MorganTheme.colors.danger.copy(alpha = 0.85f),
-                                            maxLines = 1
-                                        )
-                                    }
-                                    mode == "blocked_by_other" -> {
-                                        Text(
-                                            text = "Morgan Chat",
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = FontFamily.SansSerif,
-                                                fontSize = 12.sp,
-                                                lineHeight = 15.sp,
-                                                letterSpacing = 0.sp
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    mode.startsWith("typing:") -> {
-                                        Text(
-                                            text = mode.removePrefix("typing:"),
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = FontFamily.SansSerif,
-                                                fontSize = 12.sp,
-                                                lineHeight = 15.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                fontStyle = FontStyle.Italic,
-                                                letterSpacing = 0.sp
-                                            ),
-                                            color = headerOnlineMint,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.testTag("chat_topbar_typing_status")
-                                        )
-                                    }
-                                    mode.startsWith("in_chat:") -> {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            modifier = Modifier.testTag("chat_topbar_in_chat_status")
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(6.dp)
-                                                    .clip(CircleShape)
-                                                    .background(headerOnlineMint)
-                                            )
-                                            Text(
-                                                text = mode.removePrefix("in_chat:"),
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontFamily = FontFamily.SansSerif,
-                                                    fontSize = 12.sp,
-                                                    lineHeight = 15.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    letterSpacing = 0.sp
-                                                ),
-                                                color = headerOnlineMint,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                    mode == "online" -> {
-                                        Text(
-                                            text = "Online",
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = FontFamily.SansSerif,
-                                                fontSize = 12.sp,
-                                                lineHeight = 15.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                letterSpacing = 0.sp
-                                            ),
-                                            color = headerOnlineMint,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    mode == "last_seen" -> {
-                                        LiveLastSeenText(
-                                            lastSeenMs = effectiveDmLastSeenMs,
-                                            isActive = isOverlayActive,
-                                            color = headerSecondaryTextColor
-                                        )
-                                    }
-                                    else -> {
-                                        Text(
-                                            text = subtitle,
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = FontFamily.SansSerif,
-                                                fontSize = 12.sp,
-                                                lineHeight = 15.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                letterSpacing = 0.sp
-                                            ),
-                                            color = headerSecondaryTextColor,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
+                            ConversationHeaderSubtitle(
+                                isOtherUserBlockedByMe = isOtherUserBlockedByMe,
+                                isCurrentUserBlockedByOther = isCurrentUserBlockedByOther,
+                                typingLabel = typingLabel,
+                                inChatLabel = inChatLabel,
+                                isGroup = chat.isGroup,
+                                isPeerOnline = dmPresence.isOnline || chat.isDemoChat,
+                                effectiveDmLastSeenMs = effectiveDmLastSeenMs,
+                                isOverlayActive = isOverlayActive,
+                                subtitle = subtitle,
+                                headerOnlineMint = headerOnlineMint,
+                                headerSecondaryTextColor = headerSecondaryTextColor
+                            )
                         }
                     }
 
@@ -1841,8 +1734,12 @@ fun ConversationPane(
                             }
                         }
 
-                        // Custom Frosted Glass Overflow Popover (248.dp) in matching 36.dp tonal pill
-                        Box {
+                        // Compact in-window glass overflow menu anchored directly below the ⋮ button
+                        Box(
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                overflowAnchorBottomInWindowPx = coords.positionInWindow().y + coords.size.height
+                            }
+                        ) {
                             Surface(
                                 onClick = {
                                     FeedbackManager.playUiTap()
@@ -1863,88 +1760,7 @@ fun ConversationPane(
                                     )
                                 }
                             }
-
-                        if (isOverflowMenuOpen) {
-                            ChatOverflowGlassPopover(
-                                chat = chat,
-                                chatTheme = chatTheme,
-                                isSearchOpen = isSearchOpen,
-                                isChatMuted = isChatMuted,
-                                isChatLocked = isChatLocked,
-                                hasPinnedMessage = !chat.pinnedMessageText.isNullOrBlank(),
-                                isAdminSpectating = isAdminSpectating,
-                                isExitAndDelete = chat.isGroup && !chat.isGroupAdmin(currentUserId) && !isSuperAdmin,
-                                onDismiss = { isOverflowMenuOpen = false },
-                                onToggleSearch = {
-                                    isOverflowMenuOpen = false
-                                    isSearchOpen = !isSearchOpen
-                                    if (!isSearchOpen) searchQuery = ""
-                                },
-                                onToggleMute = {
-                                    isOverflowMenuOpen = false
-                                    FeedbackManager.playUiTap()
-                                    onToggleMuteChat()
-                                },
-                                onOpenProfileOrGroupInfo = {
-                                    isOverflowMenuOpen = false
-                                    FeedbackManager.playUiTap()
-                                    if (chat.isGroup) onOpenGroupInfo() else onOpenContactProfile()
-                                },
-                                onPinnedMessages = {
-                                    isOverflowMenuOpen = false
-                                    val pinnedId = chat.pinnedMessageId
-                                    if (pinnedId != null) {
-                                        val idx = reversedMessages.indexOfFirst { it.id == pinnedId }
-                                        if (idx >= 0) {
-                                            scope.launch { listState.animateScrollToItem(idx) }
-                                        } else {
-                                            onShowSnackbar("Pinned: ${chat.pinnedMessageText.orEmpty()}")
-                                        }
-                                    } else {
-                                        onShowSnackbar("Long-press any message to pin it to this chat.")
-                                    }
-                                },
-                                onToggleLock = {
-                                    isOverflowMenuOpen = false
-                                    FeedbackManager.playUiTap()
-                                    if (isChatLocked) {
-                                        showChatLockSettingsSheet = true
-                                    } else {
-                                        onOpenChatLockFlow(chat, com.example.data.PinFlowMode.SET_NEW)
-                                    }
-                                },
-                                onOpenChatTheme = {
-                                    isOverflowMenuOpen = false
-                                    FeedbackManager.playUiTap()
-                                    isChatThemeDialogOpen = true
-                                },
-                                onOpenRoomDj = if (canUseLiveVoice) {
-                                    {
-                                        isOverflowMenuOpen = false
-                                        FeedbackManager.playUiTap()
-                                        showRoomDjSheet = true
-                                    }
-                                } else null,
-                                onDeleteChat = {
-                                    isOverflowMenuOpen = false
-                                    FeedbackManager.playUiTap()
-                                    onDeleteChat()
-                                }
-                            )
                         }
-
-                        if (isChatThemeDialogOpen) {
-                            com.example.ui.components.ChatThemePickerSheet(
-                                currentTheme = chatTheme,
-                                onSelectTheme = { option ->
-                                    isChatThemeDialogOpen = false
-                                    onSelectChatTheme(option)
-                                    onShowSnackbar("Chat theme: ${option.displayLabel}")
-                                },
-                                onDismiss = { isChatThemeDialogOpen = false }
-                            )
-                        }
-                    }
                     } // end cohesive right action cluster
                 }
 
@@ -2147,66 +1963,22 @@ fun ConversationPane(
 
                 // Pinned Message Opaque Bar
                 if (!chat.pinnedMessageText.isNullOrBlank()) {
-                    HorizontalDivider(
-                        color = chatColors.barHairline,
-                        thickness = 0.5.dp
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val pinnedId = chat.pinnedMessageId
-                                if (pinnedId != null) {
-                                    val idx = reversedMessages.indexOfFirst { it.id == pinnedId }
-                                    if (idx >= 0) {
-                                        scope.launch { listState.animateScrollToItem(idx) }
-                                    }
+                    ConversationPinnedMessageBanner(
+                        pinnedText = chat.pinnedMessageText,
+                        barHairline = chatColors.barHairline,
+                        displayAccent = chatColors.displayAccent,
+                        canUnpin = chat.canPinMessages(currentUserId, isSuperAdmin),
+                        onClick = {
+                            val pinnedId = chat.pinnedMessageId
+                            if (pinnedId != null) {
+                                val idx = reversedMessages.indexOfFirst { it.id == pinnedId }
+                                if (idx >= 0) {
+                                    scope.launch { listState.animateScrollToItem(idx) }
                                 }
                             }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                            .testTag("pinned_message_banner"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PushPin,
-                            contentDescription = null,
-                            tint = chatColors.displayAccent,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.chats_pinned_label),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.sp
-                                ),
-                                color = chatColors.displayAccent
-                            )
-                            Text(
-                                text = chat.pinnedMessageText,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (chat.canPinMessages(currentUserId, isSuperAdmin)) {
-                            IconButton(
-                                onClick = onUnpinMessage,
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .testTag("unpin_message_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.chats_unpin_desc),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
+                        },
+                        onUnpin = onUnpinMessage
+                    )
                 }
 
                 // Docked Collapsible Group Chat Truth & Dare Live Stage (100% non-blocking above live GC)
@@ -2594,149 +2366,17 @@ fun ConversationPane(
                     }
                 }
             } else if (!chat.isGroup && !chat.isDemoChat && !isSuperAdmin && connectionStatus != com.example.data.ConnectionStatus.UNLOCKED) {
-                val targetLabel = peerHandleLabel.ifBlank { title }
-                Surface(
-                    color = chatColors.opaqueBarBg,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .testTag("dm_connection_lock_bar")
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        HorizontalDivider(color = chatColors.barHairline, thickness = 0.5.dp)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            when (connectionStatus) {
-                                com.example.data.ConnectionStatus.NONE -> {
-                                    Text(
-                                        text = "Send a request to start chatting with $targetLabel",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                        color = MorganTheme.colors.textSecondary,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Button(
-                                        onClick = {
-                                            FeedbackManager.playUiTap()
-                                            onSendChatRequest()
-                                        },
-                                        enabled = !isConnectionActionBusy,
-                                        shape = RoundedCornerShape(999.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = MorganTheme.colors.primary,
-                                            contentColor = MorganTheme.colors.onPrimary
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                                        modifier = Modifier
-                                            .defaultMinSize(minHeight = 42.dp)
-                                            .testTag("dm_lock_send_request_button")
-                                    ) {
-                                        if (isConnectionActionBusy) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = MorganTheme.colors.onPrimary
-                                            )
-                                        } else {
-                                            Text(
-                                                text = "Send Request",
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                com.example.data.ConnectionStatus.OUTGOING_PENDING -> {
-                                    Text(
-                                        text = "Request sent — waiting for $targetLabel to accept",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                        color = MorganTheme.colors.textSecondary,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    OutlinedButton(
-                                        onClick = {
-                                            FeedbackManager.playUiTap()
-                                            onCancelChatRequest()
-                                        },
-                                        enabled = !isConnectionActionBusy,
-                                        shape = RoundedCornerShape(999.dp),
-                                        border = BorderStroke(1.dp, MorganTheme.colors.hairline),
-                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
-                                        modifier = Modifier
-                                            .defaultMinSize(minHeight = 40.dp)
-                                            .testTag("dm_lock_cancel_request_button")
-                                    ) {
-                                        Text(
-                                            text = if (isConnectionActionBusy) "Canceling..." else "Requested · Cancel",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MorganTheme.colors.textPrimary
-                                        )
-                                    }
-                                }
-
-                                com.example.data.ConnectionStatus.INCOMING_PENDING -> {
-                                    Text(
-                                        text = "$targetLabel wants to chat with you",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                        color = MorganTheme.colors.textSecondary,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Button(
-                                            onClick = {
-                                                FeedbackManager.playUiTap()
-                                                onAcceptChatRequest()
-                                            },
-                                            enabled = !isConnectionActionBusy,
-                                            shape = RoundedCornerShape(999.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = MorganTheme.colors.primary,
-                                                contentColor = MorganTheme.colors.onPrimary
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                                            modifier = Modifier
-                                                .defaultMinSize(minHeight = 40.dp)
-                                                .testTag("dm_lock_accept_request_button")
-                                        ) {
-                                            Text(
-                                                text = "Accept",
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                                            )
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                FeedbackManager.playUiTap()
-                                                onDeclineChatRequest()
-                                            },
-                                            enabled = !isConnectionActionBusy,
-                                            shape = RoundedCornerShape(999.dp),
-                                            border = BorderStroke(1.dp, MorganTheme.colors.hairline),
-                                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                                            modifier = Modifier
-                                                .defaultMinSize(minHeight = 40.dp)
-                                                .testTag("dm_lock_decline_request_button")
-                                        ) {
-                                            Text(
-                                                text = "Decline",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MorganTheme.colors.textPrimary
-                                            )
-                                        }
-                                    }
-                                }
-
-                                com.example.data.ConnectionStatus.UNLOCKED -> Unit
-                            }
-                        }
-                    }
-                }
+                ConversationDmConnectionLockBar(
+                    connectionStatus = connectionStatus,
+                    targetLabel = peerHandleLabel.ifBlank { title },
+                    isConnectionActionBusy = isConnectionActionBusy,
+                    opaqueBarBg = chatColors.opaqueBarBg,
+                    barHairline = chatColors.barHairline,
+                    onSendChatRequest = onSendChatRequest,
+                    onCancelChatRequest = onCancelChatRequest,
+                    onAcceptChatRequest = onAcceptChatRequest,
+                    onDeclineChatRequest = onDeclineChatRequest
+                )
             } else if (!canSendInChat) {
                 Surface(
                     color = chatColors.opaqueBarBg,
@@ -2897,6 +2537,86 @@ fun ConversationPane(
                 MessageDeliveryStatus.SENT
             }
         }
+        ConversationOverflowAndThemeHost(
+            isOverflowMenuOpen = isOverflowMenuOpen,
+            isChatThemeDialogOpen = isChatThemeDialogOpen,
+            chat = chat,
+            chatTheme = chatTheme,
+            currentUserId = currentUserId,
+            isSearchOpen = isSearchOpen,
+            isChatMuted = isChatMuted,
+            isChatLocked = isChatLocked,
+            isAdminSpectating = isAdminSpectating,
+            isSuperAdmin = isSuperAdmin,
+            canUseLiveVoice = canUseLiveVoice,
+            anchorTopPx = (
+                (overflowAnchorBottomInWindowPx - paneTopInWindowPx).roundToInt() +
+                    with(density) { 6.dp.roundToPx() }
+                ).coerceAtLeast(with(density) { 64.dp.roundToPx() }),
+            onDismissOverflow = { isOverflowMenuOpen = false },
+            onToggleSearch = {
+                isOverflowMenuOpen = false
+                isSearchOpen = !isSearchOpen
+                if (!isSearchOpen) searchQuery = ""
+            },
+            onToggleMute = {
+                isOverflowMenuOpen = false
+                FeedbackManager.playUiTap()
+                onToggleMuteChat()
+            },
+            onOpenProfileOrGroupInfo = {
+                isOverflowMenuOpen = false
+                FeedbackManager.playUiTap()
+                if (chat.isGroup) onOpenGroupInfo() else onOpenContactProfile()
+            },
+            onPinnedMessages = {
+                isOverflowMenuOpen = false
+                val pinnedId = chat.pinnedMessageId
+                if (pinnedId != null) {
+                    val idx = reversedMessages.indexOfFirst { it.id == pinnedId }
+                    if (idx >= 0) {
+                        scope.launch { listState.animateScrollToItem(idx) }
+                    } else {
+                        onShowSnackbar("Pinned: ${chat.pinnedMessageText.orEmpty()}")
+                    }
+                } else {
+                    onShowSnackbar("Long-press any message to pin it to this chat.")
+                }
+            },
+            onToggleLock = {
+                isOverflowMenuOpen = false
+                FeedbackManager.playUiTap()
+                if (isChatLocked) {
+                    showChatLockSettingsSheet = true
+                } else {
+                    onOpenChatLockFlow(chat, com.example.data.PinFlowMode.SET_NEW)
+                }
+            },
+            onOpenChatTheme = {
+                isOverflowMenuOpen = false
+                FeedbackManager.playUiTap()
+                isChatThemeDialogOpen = true
+            },
+            onOpenRoomDj = if (canUseLiveVoice) {
+                {
+                    isOverflowMenuOpen = false
+                    FeedbackManager.playUiTap()
+                    showRoomDjSheet = true
+                }
+            } else null,
+            onDeleteChat = {
+                isOverflowMenuOpen = false
+                FeedbackManager.playUiTap()
+                onDeleteChat()
+            },
+            onSelectChatTheme = { option ->
+                isChatThemeDialogOpen = false
+                onSelectChatTheme(option)
+                onShowSnackbar("Chat theme: ${option.displayLabel}")
+            },
+            onDismissChatTheme = { isChatThemeDialogOpen = false }
+        )
+
         ConversationContextOverlayHost(
             contextTarget = contextTarget,
             contextReceiptStatus = contextReceiptStatus,
@@ -2979,6 +2699,420 @@ fun ConversationPane(
         onDismissFlexData = { truthDareFlexData = null },
         onShowSnackbar = onShowSnackbar
     )
+}
+
+@Composable
+private fun ConversationOverflowAndThemeHost(
+    isOverflowMenuOpen: Boolean,
+    isChatThemeDialogOpen: Boolean,
+    chat: ChatRoom,
+    chatTheme: MorganChatTheme,
+    currentUserId: String,
+    isSearchOpen: Boolean,
+    isChatMuted: Boolean,
+    isChatLocked: Boolean,
+    isAdminSpectating: Boolean,
+    isSuperAdmin: Boolean,
+    canUseLiveVoice: Boolean,
+    anchorTopPx: Int,
+    onDismissOverflow: () -> Unit,
+    onToggleSearch: () -> Unit,
+    onToggleMute: () -> Unit,
+    onOpenProfileOrGroupInfo: () -> Unit,
+    onPinnedMessages: () -> Unit,
+    onToggleLock: () -> Unit,
+    onOpenChatTheme: () -> Unit,
+    onOpenRoomDj: (() -> Unit)?,
+    onDeleteChat: () -> Unit,
+    onSelectChatTheme: (MorganChatTheme) -> Unit,
+    onDismissChatTheme: () -> Unit
+) {
+    if (isOverflowMenuOpen) {
+        ChatOverflowGlassPopover(
+            chat = chat,
+            chatTheme = chatTheme,
+            isSearchOpen = isSearchOpen,
+            isChatMuted = isChatMuted,
+            isChatLocked = isChatLocked,
+            hasPinnedMessage = !chat.pinnedMessageText.isNullOrBlank(),
+            isAdminSpectating = isAdminSpectating,
+            isExitAndDelete = chat.isGroup && !chat.isGroupAdmin(currentUserId) && !isSuperAdmin,
+            anchorTopPx = anchorTopPx,
+            onDismiss = onDismissOverflow,
+            onToggleSearch = onToggleSearch,
+            onToggleMute = onToggleMute,
+            onOpenProfileOrGroupInfo = onOpenProfileOrGroupInfo,
+            onPinnedMessages = onPinnedMessages,
+            onToggleLock = onToggleLock,
+            onOpenChatTheme = onOpenChatTheme,
+            onOpenRoomDj = if (canUseLiveVoice) onOpenRoomDj else null,
+            onDeleteChat = onDeleteChat
+        )
+    }
+
+    if (isChatThemeDialogOpen) {
+        com.example.ui.components.ChatThemePickerSheet(
+            currentTheme = chatTheme,
+            onSelectTheme = onSelectChatTheme,
+            onDismiss = onDismissChatTheme
+        )
+    }
+}
+
+@Composable
+private fun ConversationHeaderSubtitle(
+    isOtherUserBlockedByMe: Boolean,
+    isCurrentUserBlockedByOther: Boolean,
+    typingLabel: String?,
+    inChatLabel: String?,
+    isGroup: Boolean,
+    isPeerOnline: Boolean,
+    effectiveDmLastSeenMs: Long,
+    isOverlayActive: Boolean,
+    subtitle: String,
+    headerOnlineMint: Color,
+    headerSecondaryTextColor: Color
+) {
+    val subtitleMode = when {
+        isOtherUserBlockedByMe -> "blocked_by_me"
+        isCurrentUserBlockedByOther -> "blocked_by_other"
+        typingLabel != null -> "typing:$typingLabel"
+        inChatLabel != null -> "in_chat:$inChatLabel"
+        !isGroup && isPeerOnline -> "online"
+        !isGroup && effectiveDmLastSeenMs > 0L -> "last_seen"
+        else -> "default"
+    }
+    AnimatedContent(
+        targetState = subtitleMode,
+        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+        label = "chat_topbar_subtitle_crossfade"
+    ) { mode ->
+        when {
+            mode == "blocked_by_me" -> {
+                Text(
+                    text = "Blocked",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    ),
+                    color = MorganTheme.colors.danger.copy(alpha = 0.85f),
+                    maxLines = 1
+                )
+            }
+            mode == "blocked_by_other" -> {
+                Text(
+                    text = "Morgan Chat",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                        letterSpacing = 0.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+            mode.startsWith("typing:") -> {
+                Text(
+                    text = mode.removePrefix("typing:"),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontStyle = FontStyle.Italic,
+                        letterSpacing = 0.sp
+                    ),
+                    color = headerOnlineMint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("chat_topbar_typing_status")
+                )
+            }
+            mode.startsWith("in_chat:") -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.testTag("chat_topbar_in_chat_status")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(headerOnlineMint)
+                    )
+                    Text(
+                        text = mode.removePrefix("in_chat:"),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 12.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp
+                        ),
+                        color = headerOnlineMint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            mode == "online" -> {
+                Text(
+                    text = "Online",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    ),
+                    color = headerOnlineMint,
+                    maxLines = 1
+                )
+            }
+            mode == "last_seen" -> {
+                LiveLastSeenText(
+                    lastSeenMs = effectiveDmLastSeenMs,
+                    isActive = isOverlayActive,
+                    color = headerSecondaryTextColor
+                )
+            }
+            else -> {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    ),
+                    color = headerSecondaryTextColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationPinnedMessageBanner(
+    pinnedText: String,
+    barHairline: Color,
+    displayAccent: Color,
+    canUnpin: Boolean,
+    onClick: () -> Unit,
+    onUnpin: () -> Unit
+) {
+    HorizontalDivider(color = barHairline, thickness = 0.5.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .testTag("pinned_message_banner"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.PushPin,
+            contentDescription = null,
+            tint = displayAccent,
+            modifier = Modifier.size(15.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.chats_pinned_label),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp
+                ),
+                color = displayAccent
+            )
+            Text(
+                text = pinnedText,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (canUnpin) {
+            IconButton(
+                onClick = onUnpin,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("unpin_message_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.chats_unpin_desc),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationDmConnectionLockBar(
+    connectionStatus: com.example.data.ConnectionStatus,
+    targetLabel: String,
+    isConnectionActionBusy: Boolean,
+    opaqueBarBg: Color,
+    barHairline: Color,
+    onSendChatRequest: () -> Unit,
+    onCancelChatRequest: () -> Unit,
+    onAcceptChatRequest: () -> Unit,
+    onDeclineChatRequest: () -> Unit
+) {
+    Surface(
+        color = opaqueBarBg,
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .testTag("dm_connection_lock_bar")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = barHairline, thickness = 0.5.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                when (connectionStatus) {
+                    com.example.data.ConnectionStatus.NONE -> {
+                        Text(
+                            text = "Send a request to start chatting with $targetLabel",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MorganTheme.colors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Button(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onSendChatRequest()
+                            },
+                            enabled = !isConnectionActionBusy,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MorganTheme.colors.primary,
+                                contentColor = MorganTheme.colors.onPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 42.dp)
+                                .testTag("dm_lock_send_request_button")
+                        ) {
+                            if (isConnectionActionBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MorganTheme.colors.onPrimary
+                                )
+                            } else {
+                                Text(
+                                    text = "Send Request",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                        }
+                    }
+
+                    com.example.data.ConnectionStatus.OUTGOING_PENDING -> {
+                        Text(
+                            text = "Request sent — waiting for $targetLabel to accept",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MorganTheme.colors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onCancelChatRequest()
+                            },
+                            enabled = !isConnectionActionBusy,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, MorganTheme.colors.hairline),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 40.dp)
+                                .testTag("dm_lock_cancel_request_button")
+                        ) {
+                            Text(
+                                text = if (isConnectionActionBusy) "Canceling..." else "Requested · Cancel",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MorganTheme.colors.textPrimary
+                            )
+                        }
+                    }
+
+                    com.example.data.ConnectionStatus.INCOMING_PENDING -> {
+                        Text(
+                            text = "$targetLabel wants to chat with you",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MorganTheme.colors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onAcceptChatRequest()
+                                },
+                                enabled = !isConnectionActionBusy,
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MorganTheme.colors.primary,
+                                    contentColor = MorganTheme.colors.onPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .testTag("dm_lock_accept_request_button")
+                            ) {
+                                Text(
+                                    text = "Accept",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onDeclineChatRequest()
+                                },
+                                enabled = !isConnectionActionBusy,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, MorganTheme.colors.hairline),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .testTag("dm_lock_decline_request_button")
+                            ) {
+                                Text(
+                                    text = "Decline",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MorganTheme.colors.textPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    com.example.data.ConnectionStatus.UNLOCKED -> Unit
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -4726,6 +4860,12 @@ private fun SwipeableMessageBubbleRow(
                                                     onCallBack = { isVideo -> callbacks.onStartCallBack(isVideo) }
                                                 )
                                             }
+                                            MessageType.VAULT_RECORDING -> {
+                                                com.example.ui.components.ChatRecordingBubble(
+                                                    message = message,
+                                                    isOutgoing = isOwnMessage
+                                                )
+                                            }
                                         }
                                     }
 
@@ -5630,6 +5770,34 @@ private fun IncomingTypingBubble(
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
+    if (MorganTheme.colors.isNothing) {
+        val tokens = com.example.ui.theme.nothingTokensFor(MorganTheme.colors.isDark)
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag("typing_indicator_bubble"),
+            horizontalAlignment = Alignment.Start
+        ) {
+            if (!groupTypingLabel.isNullOrBlank()) {
+                Text(
+                    text = groupTypingLabel.uppercase(),
+                    style = com.example.ui.theme.NothingTextStyles.MonoPill,
+                    color = tokens.nothingRed,
+                    modifier = Modifier.padding(start = 6.dp, bottom = 3.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(tokens.surfaceCard)
+                    .border(1.dp, tokens.hairline, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                com.example.ui.components.NothingTypingWaveBubble(tokens = tokens)
+            }
+        }
+        return
+    }
     val transition = rememberInfiniteTransition(label = "typing_pill_dots")
     val d0 by transition.animateFloat(
         initialValue = 0f,

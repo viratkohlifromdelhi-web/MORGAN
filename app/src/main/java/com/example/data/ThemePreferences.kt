@@ -59,9 +59,14 @@ enum class ThemeMode(
         isCinematic = true
     ),
     NOTHING(
-        displayLabel = "Nothing OS",
-        fullTitle = "Nothing OS",
-        subtitle = "Pure OLED black, dot-matrix & red dots"
+        displayLabel = "Nothing Dark",
+        fullTitle = "Nothing OS Dark",
+        subtitle = "Extra dark OLED, dot-matrix & red signals"
+    ),
+    NOTHING_LIGHT(
+        displayLabel = "Nothing Light",
+        fullTitle = "Nothing OS Light",
+        subtitle = "Matte ceramic hardware, dot-matrix & red signals"
     ),
     OAT_LIGHT(
         displayLabel = "Rice Paper",
@@ -69,12 +74,15 @@ enum class ThemeMode(
         subtitle = "Ivory, cinnabar and cobalt"
     );
 
+    val isNothingFamily: Boolean
+        get() = this == NOTHING || this == NOTHING_LIGHT
+
     fun next(): ThemeMode {
         val all = entries
         return all[(ordinal + 1) % all.size]
     }
 
-    fun isCandyLight(systemDark: Boolean): Boolean = this == OAT_LIGHT
+    fun isCandyLight(systemDark: Boolean): Boolean = this == OAT_LIGHT || this == NOTHING_LIGHT
 
     companion object {
         fun fromStored(raw: String?): ThemeMode = when (raw?.trim()?.uppercase()) {
@@ -84,10 +92,11 @@ enum class ThemeMode(
             "DUNE" -> DUNE
             "LOTR" -> LOTR
             "INCEPTION" -> INCEPTION
-            "NOTHING" -> NOTHING
+            "NOTHING", "NOTHING_DARK", "NOTHING_OS" -> NOTHING
+            "NOTHING_LIGHT" -> NOTHING_LIGHT
             "OAT_LIGHT", "LIGHT" -> OAT_LIGHT
-            // Unknown or stale stored values safely resolve to the default Doomsday theme.
-            else -> DOOMSDAY
+            // Unknown or unset values default cleanly to Nothing OS Dark.
+            else -> NOTHING
         }
     }
 }
@@ -129,12 +138,16 @@ enum class MorganChatTheme(
         subtitle = "Warm espresso walnut and honey gold"
     ),
     NOTHING(
-        displayLabel = "Nothing OS",
-        subtitle = "Pure OLED black, dot-matrix & red dots"
+        displayLabel = "Nothing Dark",
+        subtitle = "Extra dark OLED, dot-matrix & red signals"
+    ),
+    NOTHING_LIGHT(
+        displayLabel = "Nothing Light",
+        subtitle = "Matte ceramic paper, dot-matrix & red signals"
     );
 
     val isLight: Boolean
-        get() = this == OAT_LIGHT || this == MATCHA_PAPER
+        get() = this == OAT_LIGHT || this == MATCHA_PAPER || this == NOTHING_LIGHT
 
     fun next(): MorganChatTheme = entries[(ordinal + 1) % entries.size]
 
@@ -147,8 +160,9 @@ enum class MorganChatTheme(
             "MATCHA_PAPER" -> MATCHA_PAPER
             "OCEAN_ABYSS" -> OCEAN_ABYSS
             "AMBER_VINYL" -> AMBER_VINYL
-            "NOTHING" -> NOTHING
-            else -> MIDNIGHT_CARNIVAL
+            "NOTHING", "NOTHING_DARK", "NOTHING_OS" -> NOTHING
+            "NOTHING_LIGHT" -> NOTHING_LIGHT
+            else -> NOTHING
         }
     }
 }
@@ -185,24 +199,26 @@ object HeaderArtworkModes {
 }
 
 data class ThemeSettings(
-    val themeMode: ThemeMode = ThemeMode.DOOMSDAY,
-    val chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL,
+    val themeMode: ThemeMode = ThemeMode.NOTHING,
+    val chatTheme: MorganChatTheme = MorganChatTheme.NOTHING,
     val chatThemeOverridesGlobal: Boolean = false,
     val accentPalette: AccentPalette = AccentPalette.NOIR_GRADIENT,
-    val oledPureBlack: Boolean = false,
+    val oledPureBlack: Boolean = true,
     val chatWallpaper: ChatWallpaper = ChatWallpaper.CLEAN_MINIMAL,
-    val headerArtworkMode: String = HeaderArtworkModes.AUTO
+    val headerArtworkMode: String = HeaderArtworkModes.AUTO,
+    val showGlyphStrip: Boolean = true,
+    val glyphAutoCycle: Boolean = true
 ) {
     /**
-     * Resolves the active chat conversation theme. When Nothing OS is selected as the global app
-     * theme, chats automatically inherit [MorganChatTheme.NOTHING] unless the user explicitly
-     * picked a different chat theme override.
+     * Resolves the active chat conversation theme. When Nothing OS Dark or Light is selected
+     * globally, chats automatically inherit the matching Nothing OS chat theme unless the user
+     * explicitly picked a standalone override.
      */
     val effectiveChatTheme: MorganChatTheme
-        get() = if (themeMode == ThemeMode.NOTHING && !chatThemeOverridesGlobal) {
-            MorganChatTheme.NOTHING
-        } else {
-            chatTheme
+        get() = when {
+            themeMode == ThemeMode.NOTHING && !chatThemeOverridesGlobal -> MorganChatTheme.NOTHING
+            themeMode == ThemeMode.NOTHING_LIGHT && !chatThemeOverridesGlobal -> MorganChatTheme.NOTHING_LIGHT
+            else -> chatTheme
         }
 }
 
@@ -216,6 +232,9 @@ class ThemePreferences(private val context: Context) {
     private val oledPureBlackKey = booleanPreferencesKey("oled_pure_black")
     private val chatWallpaperKey = stringPreferencesKey("chat_wallpaper")
     private val headerArtworkModeKey = stringPreferencesKey("header_artwork_mode_v1")
+    private val migratedDefaultToNothingKey = booleanPreferencesKey("migrated_default_to_nothing_v1")
+    private val showGlyphStripKey = booleanPreferencesKey("show_glyph_strip_v1")
+    private val glyphAutoCycleKey = booleanPreferencesKey("glyph_auto_cycle_v1")
 
     val settingsFlow: Flow<ThemeSettings> = context.applicationContext.themeDataStore.data
         .catch { emit(emptyPreferences()) }
@@ -229,6 +248,8 @@ class ThemePreferences(private val context: Context) {
             val oled = prefs[oledPureBlackKey] ?: false
             val wallpaper = ChatWallpaper.CLEAN_MINIMAL
             val headerMode = prefs[headerArtworkModeKey]?.takeIf { it.isNotBlank() } ?: HeaderArtworkModes.AUTO
+            val showGlyph = prefs[showGlyphStripKey] ?: true
+            val autoCycleGlyph = prefs[glyphAutoCycleKey] ?: true
             ThemeSettings(
                 themeMode = appMode,
                 chatTheme = chatMode,
@@ -236,7 +257,9 @@ class ThemePreferences(private val context: Context) {
                 accentPalette = accent,
                 oledPureBlack = oled,
                 chatWallpaper = wallpaper,
-                headerArtworkMode = headerMode
+                headerArtworkMode = headerMode,
+                showGlyphStrip = showGlyph,
+                glyphAutoCycle = autoCycleGlyph
             )
         }
 
@@ -251,7 +274,21 @@ class ThemePreferences(private val context: Context) {
     suspend fun migrateStaleGlobalThemeIfNeeded() {
         context.applicationContext.themeDataStore.edit { prefs ->
             val rawGlobal = prefs[themeModeKey]
-            if (rawGlobal == null ||
+            val migratedNothing = prefs[migratedDefaultToNothingKey] ?: false
+            if (!migratedNothing) {
+                prefs[migratedDefaultToNothingKey] = true
+                // One-time idempotent migration: move unset or legacy factory defaults to Nothing OS Dark.
+                val wasFactoryDefault = rawGlobal == null ||
+                    rawGlobal.equals("DOOMSDAY", ignoreCase = true) ||
+                    rawGlobal.equals("MIDNIGHT_CARNIVAL", ignoreCase = true) ||
+                    rawGlobal.equals("DARK", ignoreCase = true) ||
+                    ThemeMode.entries.none { it.name == rawGlobal }
+                if (wasFactoryDefault) {
+                    prefs[themeModeKey] = ThemeMode.NOTHING.name
+                    prefs[chatThemeKey] = MorganChatTheme.NOTHING.name
+                    prefs[chatThemeOverridesGlobalKey] = false
+                }
+            } else if (rawGlobal == null ||
                 rawGlobal.equals("MIDNIGHT_CARNIVAL", ignoreCase = true) ||
                 rawGlobal.equals("DARK", ignoreCase = true) ||
                 ThemeMode.entries.none { it.name == rawGlobal }
@@ -259,17 +296,25 @@ class ThemePreferences(private val context: Context) {
                 prefs[themeModeKey] = ThemeMode.fromStored(rawGlobal).name
             }
             if (prefs[chatThemeKey] == null) {
-                prefs[chatThemeKey] = MorganChatTheme.MIDNIGHT_CARNIVAL.name
+                prefs[chatThemeKey] = MorganChatTheme.NOTHING.name
             }
+        }
+    }
+
+    suspend fun resetToDefaultNothingOs() {
+        context.applicationContext.themeDataStore.edit { prefs ->
+            prefs[themeModeKey] = ThemeMode.NOTHING.name
+            prefs[chatThemeKey] = MorganChatTheme.NOTHING.name
+            prefs[chatThemeOverridesGlobalKey] = false
+            prefs[headerArtworkModeKey] = HeaderArtworkModes.AUTO
         }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.applicationContext.themeDataStore.edit { prefs ->
             prefs[themeModeKey] = mode.name
-            if (mode == ThemeMode.NOTHING) {
-                // Auto-apply Nothing OS to chats while preserving the user's standalone chat theme
-                // so switching back to another app theme restores it cleanly.
+            if (mode.isNothingFamily) {
+                // Auto-apply matching Nothing OS theme to chats while preserving any standalone choice.
                 prefs[chatThemeOverridesGlobalKey] = false
             }
         }
@@ -278,8 +323,13 @@ class ThemePreferences(private val context: Context) {
     suspend fun setChatTheme(chatTheme: MorganChatTheme) {
         context.applicationContext.themeDataStore.edit { prefs ->
             val activeGlobal = ThemeMode.fromStored(prefs[themeModeKey])
-            if (activeGlobal == ThemeMode.NOTHING) {
-                if (chatTheme == MorganChatTheme.NOTHING) {
+            if (activeGlobal.isNothingFamily) {
+                val syncedChat = if (activeGlobal == ThemeMode.NOTHING_LIGHT) {
+                    MorganChatTheme.NOTHING_LIGHT
+                } else {
+                    MorganChatTheme.NOTHING
+                }
+                if (chatTheme == syncedChat) {
                     prefs[chatThemeOverridesGlobalKey] = false
                 } else {
                     prefs[chatThemeKey] = chatTheme.name
@@ -319,6 +369,18 @@ class ThemePreferences(private val context: Context) {
     suspend fun setHeaderArtworkMode(mode: String) {
         context.applicationContext.themeDataStore.edit { prefs ->
             prefs[headerArtworkModeKey] = mode.ifBlank { HeaderArtworkModes.AUTO }
+        }
+    }
+
+    suspend fun setShowGlyphStrip(enabled: Boolean) {
+        context.applicationContext.themeDataStore.edit { prefs ->
+            prefs[showGlyphStripKey] = enabled
+        }
+    }
+
+    suspend fun setGlyphAutoCycle(enabled: Boolean) {
+        context.applicationContext.themeDataStore.edit { prefs ->
+            prefs[glyphAutoCycleKey] = enabled
         }
     }
 }

@@ -501,6 +501,20 @@ fun StrikePitchGameScreen(
                 launchConfig.matchFormat.shortBadge,
                 !isSoloMode
             )
+            com.example.history.MatchHistoryRecorder.saveStrikePitchFinish(
+                roomCode = roomCode,
+                isSolo = isSoloMode,
+                myUid = currentUserId,
+                myName = currentUserName,
+                opponentUid = room?.players?.keys?.firstOrNull { it != currentUserId }.orEmpty(),
+                opponentName = topName,
+                myScore = myScore,
+                opponentScore = oppScore,
+                shots = myShots,
+                saves = mySaves,
+                formatBadge = launchConfig.matchFormat.shortBadge,
+                stadium = localStadium.label
+            )
         }
     }
 

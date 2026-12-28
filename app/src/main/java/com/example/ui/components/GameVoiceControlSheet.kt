@@ -65,6 +65,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -596,67 +599,178 @@ fun GameVoiceControlSheet(
                     }
                 }
 
-                // In-Game Audio Call Recording Controls (Mixed local mic + remote players -> AAC)
+                // In-Game Uncapped HQ Audio Recording Controls (Voice Mix OR Mic Only -> Vault)
+                val gaSession by com.example.audio.GameAudioRecorder.sessionState.collectAsStateWithLifecycle()
+                var recMode by remember { mutableStateOf(com.example.audio.RecordingCaptureMode.CHANNEL_MIX) }
+                var recQuality by remember { mutableStateOf(com.example.audio.RecordingQualityPreset.HQ_AAC_256) }
                 var recElapsedSec by remember { mutableLongStateOf(0L) }
-                LaunchedEffect(voiceState.isRecordingCall, voiceState.recordingStartedAtMs) {
-                    if (!voiceState.isRecordingCall || voiceState.recordingStartedAtMs <= 0L) {
+                LaunchedEffect(gaSession.isRecording, gaSession.isPaused, gaSession.startedAtMs, gaSession.accumulatedElapsedMs) {
+                    if (!gaSession.isRecording) {
                         recElapsedSec = 0L
                         return@LaunchedEffect
                     }
-                    while (voiceState.isRecordingCall) {
-                        recElapsedSec = ((System.currentTimeMillis() - voiceState.recordingStartedAtMs) / 1000L).coerceAtLeast(0L)
+                    while (gaSession.isRecording) {
+                        val ms = if (gaSession.isPaused) gaSession.accumulatedElapsedMs
+                        else gaSession.accumulatedElapsedMs + (System.currentTimeMillis() - gaSession.startedAtMs).coerceAtLeast(0L)
+                        recElapsedSec = (ms / 1000L).coerceAtLeast(0L)
                         kotlinx.coroutines.delay(500L)
                     }
                 }
                 val recTimerText = remember(recElapsedSec) {
                     "%02d:%02d".format(recElapsedSec / 60L, recElapsedSec % 60L)
                 }
-                val isRec = voiceState.isRecordingCall
-                Surface(
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        if (isRec) {
-                            VoiceCallManager.stopCallRecording(exportToMediaStore = true)
-                        } else {
-                            VoiceCallManager.startCallRecording(videoCtx)
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isRec) crimson.copy(alpha = 0.16f) else cardBg,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isRec) crimson.copy(alpha = 0.55f) else colors.textPrimary.copy(alpha = 0.10f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .testTag("voice_sheet_record_toggle")
-                ) {
+                val isRec = gaSession.isRecording
+                if (!isRec) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isRec) Icons.Rounded.StopCircle else Icons.Rounded.FiberManualRecord,
-                            contentDescription = if (isRec) "Stop call recording" else "Record call audio",
-                            tint = crimson,
-                            modifier = Modifier.size(18.dp)
+                        val modes = listOf(
+                            com.example.audio.RecordingCaptureMode.CHANNEL_MIX to "Voice Mix",
+                            com.example.audio.RecordingCaptureMode.MIC_ONLY to "Mic Only"
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (isRec) "Stop Recording · $recTimerText" else "Record Call Audio",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp
-                            ),
-                            color = if (isRec) crimson else colors.textPrimary,
-                            maxLines = 1
+                        modes.forEach { (mode, label) ->
+                            val selected = recMode == mode
+                            Surface(
+                                onClick = { recMode = mode },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) accent.copy(alpha = 0.16f) else cardBg,
+                                border = BorderStroke(1.dp, if (selected) accent.copy(alpha = 0.6f) else colors.textPrimary.copy(alpha = 0.08f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .testTag("voice_sheet_rec_mode_${mode.name.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) accent else colors.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        val presets = listOf(
+                            com.example.audio.RecordingQualityPreset.HQ_AAC_256 to "AAC 256k",
+                            com.example.audio.RecordingQualityPreset.LOSSLESS_WAV to "WAV"
                         )
+                        presets.forEach { (preset, label) ->
+                            val selected = recQuality == preset
+                            Surface(
+                                onClick = { recQuality = preset },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) accent.copy(alpha = 0.16f) else cardBg,
+                                border = BorderStroke(1.dp, if (selected) accent.copy(alpha = 0.6f) else colors.textPrimary.copy(alpha = 0.08f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .testTag("voice_sheet_rec_quality_${preset.name.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) accent else colors.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isRec) {
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                com.example.audio.GameAudioRecorder.togglePause(videoCtx)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = cardBg,
+                            border = BorderStroke(1.dp, colors.textPrimary.copy(alpha = 0.14f)),
+                            modifier = Modifier
+                                .height(44.dp)
+                                .testTag("voice_sheet_record_pause")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (gaSession.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                    contentDescription = if (gaSession.isPaused) "Resume recording" else "Pause recording",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (gaSession.isPaused) "Resume" else "Pause",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            if (isRec) {
+                                com.example.audio.GameAudioRecorder.stopAndStage(videoCtx)
+                            } else {
+                                val guessedGame = channelId.substringBefore("_").uppercase().ifBlank { "GAME" }
+                                com.example.audio.GameAudioRecorder.startRecording(
+                                    context = videoCtx,
+                                    mode = recMode,
+                                    quality = recQuality,
+                                    roomId = channelId,
+                                    roomCode = channelId.takeLast(6).uppercase(),
+                                    gameType = guessedGame,
+                                    participantNames = activePlayers.map { it.name }
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isRec) crimson.copy(alpha = 0.16f) else cardBg,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isRec) crimson.copy(alpha = 0.55f) else colors.textPrimary.copy(alpha = 0.10f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("voice_sheet_record_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isRec) Icons.Rounded.StopCircle else Icons.Rounded.FiberManualRecord,
+                                contentDescription = if (isRec) "Stop call recording" else "Record HQ game audio",
+                                tint = crimson,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (isRec) "Stop & Save · $recTimerText" else "Record HQ Audio",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                ),
+                                color = if (isRec) crimson else colors.textPrimary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 
-                voiceState.recordingError?.let { errMsg ->
+                (gaSession.errorMessage ?: voiceState.recordingError)?.let { errMsg ->
                     Text(
                         text = errMsg,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),

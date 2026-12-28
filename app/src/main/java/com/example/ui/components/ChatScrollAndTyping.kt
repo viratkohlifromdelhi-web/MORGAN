@@ -176,6 +176,17 @@ fun DockedTypingIndicatorPill(
     testTag: String = "docked_typing_indicator_pill"
 ) {
     val colors = MorganTheme.colors
+    if (colors.isNothing) {
+        NothingGlyphTypingPill(
+            visible = visible,
+            members = members,
+            labelOverride = labelOverride,
+            onClick = onClick,
+            modifier = modifier,
+            testTag = testTag
+        )
+        return
+    }
     val isDark = colors.isDark
     val containerColor = if (isDark) Color(0xE80E0D0D) else Color(0xF2F6EFE4)
     val borderColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)

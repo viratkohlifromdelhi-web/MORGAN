@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -806,17 +807,39 @@ fun LudoInGameChatModalSheet(
                         if (showTypingBubble) {
                             item(key = "typing_indicator_bubble", contentType = "typing_indicator") {
                                 val label = com.example.ui.components.formatDockedTypingLabel(typingMembers)
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 11.5.sp
-                                    ),
-                                    color = colors.primary,
-                                    modifier = Modifier
-                                        .padding(top = 4.dp, start = 4.dp)
-                                        .testTag("typing_indicator_bubble")
-                                )
+                                if (colors.isNothing) {
+                                    val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .padding(top = 4.dp, start = 4.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(tokens.surfaceCard)
+                                            .border(1.dp, tokens.hairline, RoundedCornerShape(14.dp))
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            .testTag("typing_indicator_bubble")
+                                    ) {
+                                        com.example.ui.components.NothingTypingWaveBubble(tokens = tokens, compact = true)
+                                        Text(
+                                            text = label.uppercase(),
+                                            style = com.example.ui.theme.NothingTextStyles.MonoPill,
+                                            color = tokens.inkSecondary
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 11.5.sp
+                                        ),
+                                        color = colors.primary,
+                                        modifier = Modifier
+                                            .padding(top = 4.dp, start = 4.dp)
+                                            .testTag("typing_indicator_bubble")
+                                    )
+                                }
                             }
                         }
                         items(

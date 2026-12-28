@@ -380,6 +380,7 @@ fun MorganTabHeaderBackdrop(
     pagerProgress: () -> Float = { 0f },
     moonCenterXFraction: Float = 0.50f,
     selectionMode: String = LocalMorganHeaderArtworkMode.current,
+    alignDoomExtremeRight: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     TabHeaderArtwork(
@@ -390,6 +391,7 @@ fun MorganTabHeaderBackdrop(
         pagerProgress = pagerProgress,
         moonCenterXFraction = moonCenterXFraction,
         selectionMode = selectionMode,
+        alignDoomExtremeRight = alignDoomExtremeRight,
         modifier = modifier
     )
 }
@@ -405,6 +407,7 @@ fun CinematicTabHeaderBackdrop(
     applyInternalScrims: Boolean = true,
     isDoomsday: Boolean = false,
     isProfileHeader: Boolean = false,
+    alignDoomExtremeRight: Boolean = false,
     topInsetDp: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
@@ -420,22 +423,39 @@ fun CinematicTabHeaderBackdrop(
     val moteColor = moteColorOverride ?: if (colors.isCinematicTheme) colors.primary else Color(0xFFFFD67A)
     Box(modifier.graphicsLayer { clip = true }) {
         if (isDoomsday && artworkResOverride != null) {
-            // Downscaled, mask-anchored framing for morgan_doomsday (1280x720, mask at x=0.71, eyes y=0.36)
-            // Keeps entire mask inside the unobstructed pocket above pills / right of Profile quote.
+            // Downscaled, mask-anchored framing for morgan_doomsday (1280x720, mask at x=0.71, eyes y=0.36).
+            // When alignDoomExtremeRight is set (Auth/Login page), anchor Doom flush against the
+            // extreme right edge so the character never overlaps the left-aligned headline text.
             val doomAmbientBg = Color(0xFF070C0A)
             BoxWithConstraints(
                 modifier = Modifier
                     .matchParentSize()
                     .background(doomAmbientBg)
             ) {
-                val desiredHeight = if (isProfileHeader) 152.dp else 138.dp
+                val desiredHeight = when {
+                    alignDoomExtremeRight -> if (maxWidth < 380.dp) 136.dp else 152.dp
+                    isProfileHeader -> 152.dp
+                    else -> 138.dp
+                }
                 val artHeight = desiredHeight.coerceAtMost(maxHeight)
                 val artWidth = artHeight * (16f / 9f)
-                val targetMaskX = if (isProfileHeader) maxWidth * 0.78f else maxWidth * 0.61f
-                val offsetX = targetMaskX - artWidth * 0.71f
-                val offsetY = (if (isProfileHeader) topInsetDp + 18.dp else topInsetDp + 2.dp)
-                    .coerceIn(0.dp, (maxHeight - artHeight).coerceAtLeast(0.dp))
-                val rightEdgeFadeColor = if (offsetX + artWidth < maxWidth - 2.dp) doomAmbientBg else Color.Transparent
+                val offsetX = if (alignDoomExtremeRight) {
+                    maxWidth - artWidth * 0.92f
+                } else {
+                    val targetMaskX = if (isProfileHeader) maxWidth * 0.78f else maxWidth * 0.61f
+                    targetMaskX - artWidth * 0.71f
+                }
+                val offsetY = (when {
+                    alignDoomExtremeRight -> topInsetDp + 10.dp
+                    isProfileHeader -> topInsetDp + 18.dp
+                    else -> topInsetDp + 2.dp
+                }).coerceIn(0.dp, (maxHeight - artHeight).coerceAtLeast(0.dp))
+                val rightEdgeFadeColor = if (!alignDoomExtremeRight && offsetX + artWidth < maxWidth - 2.dp) {
+                    doomAmbientBg
+                } else {
+                    Color.Transparent
+                }
+                val leftFadeEnd = if (alignDoomExtremeRight) 0.40f else 0.22f
 
                 Box(
                     modifier = Modifier
@@ -455,7 +475,7 @@ fun CinematicTabHeaderBackdrop(
                             .background(
                                 Brush.horizontalGradient(
                                     0.00f to doomAmbientBg,
-                                    0.22f to Color.Transparent,
+                                    leftFadeEnd to Color.Transparent,
                                     0.86f to Color.Transparent,
                                     1.00f to rightEdgeFadeColor
                                 )
@@ -583,15 +603,15 @@ fun HorizonPainting(
     artworkResOverride: Int? = null
 ) {
     val c = MorganTheme.colors
-    if (artworkResOverride == null && c.themeMode == ThemeMode.NOTHING) {
+    if (artworkResOverride == null && c.themeMode.isNothingFamily) {
+        val isLight = c.themeMode == ThemeMode.NOTHING_LIGHT
         Box(
             modifier = modifier
-                .background(Color(0xFF000000))
-                .nothingDotGridBackground(
-                    enabled = true,
-                    dotColor = Color(0xFF202024),
-                    spacing = 18.dp,
-                    dotRadius = 1.1.dp
+                .background(if (isLight) NothingLightTokens.bgBase else NothingDarkTokens.bgBase)
+                .nothingHardwareDotGrid(
+                    dotSpacing = 18.dp,
+                    dotRadius = 0.9.dp,
+                    color = if (isLight) NothingLightTokens.dotGridColor else NothingDarkTokens.dotGridColor
                 )
         )
         return
@@ -604,7 +624,7 @@ fun HorizonPainting(
         ThemeMode.LOTR -> R.drawable.morgan_lotr
         ThemeMode.INCEPTION -> R.drawable.morgan_inception
         ThemeMode.ESPRESSO_DARK -> if (c.isDark) R.drawable.morgan_ran else R.drawable.morgan_horizon
-        ThemeMode.NOTHING -> R.drawable.morgan_doomsday
+        ThemeMode.NOTHING, ThemeMode.NOTHING_LIGHT -> R.drawable.morgan_doomsday
     }
     coil.compose.AsyncImage(
         model = artworkRes,

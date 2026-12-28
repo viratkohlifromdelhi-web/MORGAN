@@ -929,6 +929,10 @@ fun ChessGameScreen(
                     isLocalWin = game.winnerUid == currentUserId
                 )
             }
+            com.example.history.MatchHistoryRecorder.saveChessFinish(
+                room = room,
+                savedByUid = currentUserId
+            )
         }
     }
 

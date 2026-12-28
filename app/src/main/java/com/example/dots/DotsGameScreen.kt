@@ -696,6 +696,11 @@ fun DotsGameScreen(
     var celebratedFinishRound by remember(roomCode) { mutableIntStateOf(-1) }
     val resultReady = isMoveAnimationSettled && lastRound == game.roundNumber &&
         (game.lastEdgeKey.isBlank() || game.moveSeq == lastAnimatedSeq)
+    LaunchedEffect(roomCode, game.moveSeq) {
+        if (game.moveSeq > 0 && game.lastEdgeKey.isNotBlank()) {
+            com.example.history.MatchHistoryRecorder.observeDotsMove(room)
+        }
+    }
     LaunchedEffect(game.phase, game.roundNumber, resultReady) {
         if (game.phaseEnum == DotsRoomStatus.FINISHED && resultReady && celebratedFinishRound != game.roundNumber) {
             celebratedFinishRound = game.roundNumber
@@ -703,6 +708,10 @@ fun DotsGameScreen(
             FeedbackManager.playVictoryFanfare(
                 matchResultId = "dots_win_${roomCode}_${game.roundNumber}",
                 isLocalWin = isLocalWin
+            )
+            com.example.history.MatchHistoryRecorder.saveDotsFinish(
+                room = room,
+                savedByUid = currentUserId
             )
         }
     }

@@ -272,9 +272,10 @@ fun FloatingPillNavDock(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        val dockShape = if (colors.isNothing) RoundedCornerShape(18.dp) else RoundedCornerShape(28.dp)
+        val nothingTokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
+        val dockShape = if (colors.isNothing) RoundedCornerShape(999.dp) else RoundedCornerShape(28.dp)
         val dockBorder = if (colors.isNothing) {
-            BorderStroke(1.dp, colors.hairline)
+            BorderStroke(1.dp, nothingTokens.hairline)
         } else {
             BorderStroke(
                 1.dp,
@@ -285,7 +286,7 @@ fun FloatingPillNavDock(
         }
         Surface(
             shape = dockShape,
-            color = if (colors.isNothing) Color(0xFF0A0A0C) else colors.surfaceElevated,
+            color = if (colors.isNothing) nothingTokens.surfaceGlass else colors.surfaceElevated,
             shadowElevation = when {
                 colors.isNothing -> 0.dp
                 colors.isDark -> 4.dp
@@ -305,9 +306,9 @@ fun FloatingPillNavDock(
                     .drawSlidingPillBase(
                         state = deckState,
                         selectedIndex = activeIndex,
-                        indicatorColor = if (colors.isNothing) Color(0xFF1A1A1E) else colors.primary.copy(alpha = if (colors.isDark) .19f else .12f),
-                        cornerRadius = if (colors.isNothing) 12.dp else 999.dp,
-                        indicatorBorderColor = if (colors.isNothing) Color(0xFF34343A) else colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.14f)
+                        indicatorColor = if (colors.isNothing) Color.Transparent else colors.primary.copy(alpha = if (colors.isDark) .19f else .12f),
+                        cornerRadius = if (colors.isNothing) 999.dp else 999.dp,
+                        indicatorBorderColor = if (colors.isNothing) Color.Transparent else colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.14f)
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -594,31 +595,35 @@ private fun DockTabChip(
                     scaleY = iconScale
                 }
         )
-        // Constant FontWeight.SemiBold across states so slot geometry never shifts on tap
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            if (colors.isNothing && selected) {
-                Box(
-                    modifier = Modifier
-                        .size(4.5.dp)
-                        .clip(CircleShape)
-                        .background(com.example.ui.theme.NothingSignalRed)
+        // Constant FontWeight / spacing across states so slot geometry never shifts on tap
+        Text(
+            text = if (colors.isNothing) label.uppercase() else label,
+            style = if (colors.isNothing) {
+                com.example.ui.theme.NothingTextStyles.MonoPill.copy(
+                    fontSize = 9.sp,
+                    letterSpacing = 0.6.sp
                 )
-            }
-            Text(
-                text = if (colors.isNothing) label.uppercase() else label,
-                style = MaterialTheme.typography.labelSmall.copy(
+            } else {
+                MaterialTheme.typography.labelSmall.copy(
                     fontFamily = com.example.ui.theme.morganDisplayFont(),
-                    fontSize = if (colors.isNothing) 9.5.sp else 10.5.sp,
+                    fontSize = 10.5.sp,
                     lineHeight = 12.sp,
-                    letterSpacing = if (colors.isNothing) 0.5.sp else 0.sp
-                ),
-                color = fg,
-                maxLines = 2,
-                softWrap = true,
-                overflow = TextOverflow.Ellipsis
+                    letterSpacing = 0.sp
+                )
+            },
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (colors.isNothing) {
+            Box(
+                modifier = Modifier
+                    .size(4.5.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) com.example.ui.theme.NothingDarkTokens.nothingRed
+                        else Color.Transparent
+                    )
             )
         }
     }

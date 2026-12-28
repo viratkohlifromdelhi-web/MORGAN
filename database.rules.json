@@ -198,6 +198,16 @@
           ".validate": "newData.isString()"
         }
       }
+    },
+    "rooms": {
+      "$roomId": {
+        "activeRecorders": {
+          ".read": "auth != null",
+          "$uid": {
+            ".write": "auth != null && auth.uid == $uid"
+          }
+        }
+      }
     }
   }
 }

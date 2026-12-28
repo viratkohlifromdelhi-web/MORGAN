@@ -35,7 +35,8 @@ enum class MessageType(val wireValue: String) {
     TD_LEADERBOARD("td_leaderboard"),
     GAME_INVITE("game_invite"),
     VIDEO_NOTE("video_note"),
-    CALL_EVENT("call_event");
+    CALL_EVENT("call_event"),
+    VAULT_RECORDING("vault_recording");
 
     companion object {
         fun fromWire(raw: String?): MessageType =
@@ -971,6 +972,11 @@ data class ChatMessage(
                     "ENDED" -> if (durSec > 0L) "$label • ${ChatSchemaConstants.formatDuration(durSec.toInt())}" else label
                     else -> label
                 }
+            }
+            MessageType.VAULT_RECORDING -> {
+                val secs = ((mediaDurationMs.takeIf { it > 0L } ?: ((durationSec ?: 0L) * 1000L)) + 500L) / 1000L
+                if (secs > 0L) "🎙️ Game recording • ${ChatSchemaConstants.formatDuration(secs.toInt())}"
+                else "🎙️ Game recording"
             }
         }
     }

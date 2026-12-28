@@ -266,7 +266,8 @@ object SessionHeaderManager {
             com.example.data.ThemeMode.DUNE -> BuiltInHeaderTheme.DUNE
             com.example.data.ThemeMode.LOTR -> BuiltInHeaderTheme.LOTR
             com.example.data.ThemeMode.INCEPTION -> BuiltInHeaderTheme.INCEPTION
-            com.example.data.ThemeMode.NOTHING -> BuiltInHeaderTheme.NOTHING
+            com.example.data.ThemeMode.NOTHING,
+            com.example.data.ThemeMode.NOTHING_LIGHT -> BuiltInHeaderTheme.NOTHING
             com.example.data.ThemeMode.ESPRESSO_DARK,
             com.example.data.ThemeMode.OAT_LIGHT -> BuiltInHeaderTheme.CRESCENT_SKY
         }
@@ -307,6 +308,7 @@ fun TabHeaderArtwork(
     horizontalScrimScale: Float = 1f,
     enableGyroParallax: Boolean = true,
     isProfileHeader: Boolean = false,
+    alignDoomExtremeRight: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -518,6 +520,7 @@ fun TabHeaderArtwork(
                             applyInternalScrims = false,
                             isDoomsday = theme == BuiltInHeaderTheme.DOOMSDAY,
                             isProfileHeader = isProfileHeader,
+                            alignDoomExtremeRight = alignDoomExtremeRight,
                             topInsetDp = rawSafeTop,
                             modifier = backdropModifier
                         )

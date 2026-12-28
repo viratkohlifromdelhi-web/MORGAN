@@ -122,6 +122,57 @@ internal fun ProfileGameStatsSection(
             strikeTint = strikeTint
         )
 
+        var showProfileMatchHistory by remember { mutableStateOf(false) }
+        Surface(
+            onClick = {
+                FeedbackManager.playUiTap()
+                showProfileMatchHistory = true
+            },
+            shape = RoundedCornerShape(14.dp),
+            color = colors.primary.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("profile_open_match_history_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Match History & Key Analysis",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.primary
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = "Open match history",
+                    tint = colors.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        if (showProfileMatchHistory) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { showProfileMatchHistory = false },
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                val myUid = remember {
+                    com.example.data.FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid
+                }
+                com.example.history.GameHistoryScreen(
+                    onBack = { showProfileMatchHistory = false },
+                    initialFocusPlayerUid = myUid,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
         // 2. Focus Filter Strip (defaults to ALL so all cards & testTags remain mounted)
         Row(
             modifier = Modifier
