@@ -1,14 +1,23 @@
 {
-  "versionCode": 163,
-  "versionName": "2.34",
-  "fileName": "Morgan-v2.34-b163.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.34-163/Morgan-v2.34-b163.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.34-163/Morgan-v2.34-b163.apk",
+  "versionCode": 164,
+  "versionName": "2.35",
+  "fileName": "Morgan-v2.35-b164.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.35-164/Morgan-v2.35-b164.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.35-164/Morgan-v2.35-b164.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "Merge pull request #2 from viratkohlifromdelhi-web/fix/dice-vault-nothing-ui\n\nfix: upgrade 2P–6P dice pacing, local Music Vault saving, Nothing Light UI & reaction blur",
-  "publishedAt": "2026-12-28T17:27:38Z",
-  "publishedAtIst": "28 Dec 2026, 10:57 PM IST",
+  "releaseNotes": "Merge remote-tracking branch 'origin/main'",
+  "publishedAt": "2026-12-28T17:51:16Z",
+  "publishedAtIst": "28 Dec 2026, 11:21 PM IST",
   "history": [
+    {
+      "versionName": "2.35",
+      "versionCode": 164,
+      "fileName": "Morgan-v2.35-b164.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.35-164/Morgan-v2.35-b164.apk",
+      "timestampIso": "2026-12-28T17:51:16Z",
+      "timestampIst": "28 Dec 2026, 11:21 PM IST",
+      "summary": "Merge remote-tracking branch 'origin/main'"
+    },
     {
       "versionName": "2.34",
       "versionCode": 163,
