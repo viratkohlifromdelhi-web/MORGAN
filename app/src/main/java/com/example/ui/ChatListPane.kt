@@ -310,22 +310,29 @@ fun ChatListPane(
                             Text(
                                 text = "MORGAN",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = morganDisplayFont(),
-                                    fontSize = 9.sp,
+                                    fontFamily = if (colors.isNothing) com.example.ui.theme.DotoDisplayFontFamily else morganDisplayFont(),
+                                    fontSize = if (colors.isNothing) 10.sp else 9.sp,
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = 1.5.sp
+                                    letterSpacing = if (colors.isNothing) 2.0.sp else 1.5.sp
                                 ),
-                                color = colors.primary
+                                color = if (colors.isNothing) colors.textPrimary else colors.primary
                             )
+                            if (colors.isNothing) {
+                                com.example.ui.theme.NothingWordmarkDot(sizeDp = 5.dp)
+                            }
                         }
                         Text(
                             text = stringResource(R.string.nav_tab_chats),
                             style = MaterialTheme.typography.headlineLarge.copy(
-                                fontFamily = if (colors.isCinematicTheme) androidx.compose.ui.text.font.FontFamily.SansSerif else com.example.ui.theme.MorganEditorial,
-                                fontSize = if (colors.isCinematicTheme) 34.sp else 42.sp,
-                                lineHeight = if (colors.isCinematicTheme) 38.sp else 46.sp,
+                                fontFamily = when {
+                                    colors.isNothing -> com.example.ui.theme.DotoDisplayFontFamily
+                                    colors.isCinematicTheme -> androidx.compose.ui.text.font.FontFamily.SansSerif
+                                    else -> com.example.ui.theme.MorganEditorial
+                                },
+                                fontSize = if (colors.isCinematicTheme || colors.isNothing) 34.sp else 42.sp,
+                                lineHeight = if (colors.isCinematicTheme || colors.isNothing) 38.sp else 46.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (-0.8).sp
+                                letterSpacing = if (colors.isNothing) 0.8.sp else (-0.8).sp
                             ),
                             color = colors.textPrimary,
                             maxLines = 1,

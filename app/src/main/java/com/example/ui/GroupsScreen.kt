@@ -218,13 +218,13 @@ fun GroupsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Groups",
+                        text = if (colors.isNothing) "GROUPS" else "Groups",
                         style = MaterialTheme.typography.headlineLarge.copy(
-                            fontFamily = com.example.ui.theme.MorganEditorial,
+                            fontFamily = if (colors.isNothing) com.example.ui.theme.DotoDisplayFontFamily else com.example.ui.theme.MorganEditorial,
                             fontSize = 32.sp,
                             lineHeight = 34.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.5).sp
+                            letterSpacing = if (colors.isNothing) 1.0.sp else (-0.5).sp
                         ),
                         color = colors.textPrimary,
                         maxLines = 1,

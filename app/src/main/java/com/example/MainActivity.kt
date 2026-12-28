@@ -492,6 +492,9 @@ fun MorganAppRoot(
     val themeSettings by themePreferences.settingsFlow.collectAsStateWithLifecycle(
         initialValue = ThemeSettings()
     )
+    LaunchedEffect(themeSettings.themeMode) {
+        com.example.ui.components.SessionHeaderManager.syncWithThemeMode(context, themeSettings.themeMode)
+    }
 
     val firebaseState = remember(context) {
         FirebaseProvider.ensureInitialized(context.applicationContext)

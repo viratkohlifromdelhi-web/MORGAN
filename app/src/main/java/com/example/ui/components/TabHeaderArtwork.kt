@@ -193,10 +193,13 @@ object SessionHeaderManager {
     private val builtInEntries: List<HeaderEntry> =
         BuiltInHeaderTheme.entries.map { HeaderEntry(it) }
 
+    private val nothingHeaderEntry: HeaderEntry =
+        builtInEntries.first { it.theme == BuiltInHeaderTheme.NOTHING }
+
     private val autoRotationEntries: List<HeaderEntry> =
         builtInEntries.filter { it.theme != BuiltInHeaderTheme.NOTHING }
 
-    private var sessionAutoEntry: HeaderEntry = autoRotationEntries.first()
+    private var sessionAutoEntry: HeaderEntry = nothingHeaderEntry
 
     private val _availableEntries = MutableStateFlow(builtInEntries)
     val availableEntries: StateFlow<List<HeaderEntry>> = _availableEntries.asStateFlow()
@@ -204,7 +207,7 @@ object SessionHeaderManager {
     private val _selectedOverrideEntry = MutableStateFlow<HeaderEntry?>(null)
     val selectedOverrideEntry: StateFlow<HeaderEntry?> = _selectedOverrideEntry.asStateFlow()
 
-    private val _activeEntry = MutableStateFlow(builtInEntries.first())
+    private val _activeEntry = MutableStateFlow(nothingHeaderEntry)
     val activeEntry: StateFlow<HeaderEntry> = _activeEntry.asStateFlow()
 
     private fun publishSelection(overrideEntry: HeaderEntry?) {
@@ -220,21 +223,14 @@ object SessionHeaderManager {
             _availableEntries.value = builtInEntries
 
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val lastIndex = if (sp.contains(KEY_LAST_LAUNCH_INDEX)) {
-                sp.getInt(KEY_LAST_LAUNCH_INDEX, -1)
-            } else {
-                sp.getInt(LEGACY_KEY_LAST_LAUNCH_INDEX, -1)
-            }
-            val nextIndex = computeNextLaunchHeaderIndex(lastIndex, autoRotationEntries.size)
-            sp.edit().putInt(KEY_LAST_LAUNCH_INDEX, nextIndex).apply()
-
-            sessionAutoEntry = autoRotationEntries.getOrElse(nextIndex) { autoRotationEntries.first() }
             val rawOverride = sp.getString(KEY_OVERRIDE, VALUE_AUTO)
             val parsedOverride = rawOverride
                 ?.takeIf { !it.equals(VALUE_AUTO, ignoreCase = true) }
                 ?.let { savedId -> builtInEntries.firstOrNull { it.id == savedId } }
 
-            publishSelection(parsedOverride)
+            // Default strictly to the Nothing OS Glyph Matrix header unless the user locked another theme.
+            sessionAutoEntry = nothingHeaderEntry
+            publishSelection(parsedOverride ?: nothingHeaderEntry)
             initialized = true
         }
     }
@@ -469,23 +465,30 @@ fun TabHeaderArtwork(
             val backdropModifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val gyro = if (enableGyroParallax) gyroTiltState.value else Offset.Zero
-                    val tiltX = gyro.x.coerceIn(-1f, 1f)
-                    val tiltY = gyro.y.coerceIn(-1f, 1f)
-                    val tabParallaxPx = (animatedTabIndexState.value - 1.5f) * (-4.5.dp.toPx())
-                    val maxShiftY = 4.dp.toPx()
-                    val rawTransX = tabParallaxPx + dragX.value + tiltX * 9.dp.toPx()
-                    val rawTransY = (dragY.value + tiltY * maxShiftY).coerceIn(-maxShiftY, maxShiftY)
-                    val safeMaxX = (size.width * 0.044f - 1.dp.toPx()).coerceAtLeast(0f)
-                    val safeMaxY = minOf(maxShiftY, (size.height * 0.044f - 1.dp.toPx()).coerceAtLeast(0f))
+                    if (alignDoomExtremeRight) {
+                        scaleX = 1f
+                        scaleY = 1f
+                        translationX = 0f
+                        translationY = 0f
+                    } else {
+                        val gyro = if (enableGyroParallax) gyroTiltState.value else Offset.Zero
+                        val tiltX = gyro.x.coerceIn(-1f, 1f)
+                        val tiltY = gyro.y.coerceIn(-1f, 1f)
+                        val tabParallaxPx = (animatedTabIndexState.value - 1.5f) * (-4.5.dp.toPx())
+                        val maxShiftY = 4.dp.toPx()
+                        val rawTransX = tabParallaxPx + dragX.value + tiltX * 9.dp.toPx()
+                        val rawTransY = (dragY.value + tiltY * maxShiftY).coerceIn(-maxShiftY, maxShiftY)
+                        val safeMaxX = (size.width * 0.044f - 1.dp.toPx()).coerceAtLeast(0f)
+                        val safeMaxY = minOf(maxShiftY, (size.height * 0.044f - 1.dp.toPx()).coerceAtLeast(0f))
 
-                    scaleX = 1.09f
-                    scaleY = 1.09f
-                    translationX = rawTransX.coerceIn(-safeMaxX, safeMaxX)
-                    translationY = rawTransY.coerceIn(-safeMaxY, safeMaxY)
-                    rotationY = tiltX * 2.2f
-                    rotationX = -tiltY * 1.8f
-                    cameraDistance = 14f * density.density
+                        scaleX = 1.09f
+                        scaleY = 1.09f
+                        translationX = rawTransX.coerceIn(-safeMaxX, safeMaxX)
+                        translationY = rawTransY.coerceIn(-safeMaxY, safeMaxY)
+                        rotationY = tiltX * 2.2f
+                        rotationX = -tiltY * 1.8f
+                        cameraDistance = 14f * density.density
+                    }
                 }
 
             Box(
@@ -507,6 +510,7 @@ fun TabHeaderArtwork(
                     }
                     BuiltInHeaderTheme.NOTHING -> {
                         NothingGlyphHeaderBackdrop(
+                            isDark = isDarkSurface,
                             modifier = backdropModifier
                         )
                     }
@@ -801,7 +805,10 @@ fun TabHeaderGlassIconButton(
  * signal-red telemetry dot.
  */
 @Composable
-private fun NothingGlyphHeaderBackdrop(modifier: Modifier = Modifier) {
+private fun NothingGlyphHeaderBackdrop(
+    isDark: Boolean = true,
+    modifier: Modifier = Modifier
+) {
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "nothing_glyph_header")
     val pulse by transition.animateFloat(
         initialValue = 0f,
@@ -812,13 +819,15 @@ private fun NothingGlyphHeaderBackdrop(modifier: Modifier = Modifier) {
         ),
         label = "nothing_glyph_phase"
     )
-    Canvas(modifier = modifier.background(Color(0xFF000000))) {
+    val baseBg = if (isDark) Color(0xFF000000) else Color(0xFFF2F2EE)
+    val dotColor = if (isDark) Color(0xFF26262A) else Color(0xFFD2D2CA)
+    val dotActive = if (isDark) Color(0xFF5C5C62) else Color(0xFF8C8C84)
+    val arcInk = if (isDark) Color.White else Color(0xFF0B0B0D)
+    Canvas(modifier = modifier.background(baseBg)) {
         val w = size.width
         val h = size.height
         val step = 18.dp.toPx()
         val dotR = 1.25.dp.toPx()
-        val dotColor = Color(0xFF26262A)
-        val dotActive = Color(0xFF5C5C62)
         val redDot = Color(0xFFD71921)
         val center = Offset(w * 0.78f, h * 0.44f)
         val maxR = minOf(w, h) * 0.44f
@@ -855,7 +864,7 @@ private fun NothingGlyphHeaderBackdrop(modifier: Modifier = Modifier) {
             cap = StrokeCap.Round
         )
         drawArc(
-            color = Color.White.copy(alpha = 0.20f),
+            color = arcInk.copy(alpha = 0.20f),
             startAngle = -70f,
             sweepAngle = 110f,
             useCenter = false,
@@ -864,7 +873,7 @@ private fun NothingGlyphHeaderBackdrop(modifier: Modifier = Modifier) {
             style = dimStroke
         )
         drawArc(
-            color = Color.White.copy(alpha = 0.14f),
+            color = arcInk.copy(alpha = 0.14f),
             startAngle = 80f,
             sweepAngle = 160f,
             useCenter = false,

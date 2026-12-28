@@ -385,12 +385,12 @@ fun MagazineProfileScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                 Text(
-                    text = "Profile",
+                    text = if (colors.isNothing) "PROFILE" else "Profile",
                     style = MaterialTheme.typography.headlineLarge.copy(
-                        fontFamily = com.example.ui.theme.MorganEditorial,
+                        fontFamily = if (colors.isNothing) com.example.ui.theme.DotoDisplayFontFamily else com.example.ui.theme.MorganEditorial,
                         fontWeight = FontWeight.Bold,
                         fontSize = 32.sp,
-                        letterSpacing = (-0.5).sp
+                        letterSpacing = if (colors.isNothing) 1.0.sp else (-0.5).sp
                     ),
                     color = colors.textPrimary,
                     maxLines = 1

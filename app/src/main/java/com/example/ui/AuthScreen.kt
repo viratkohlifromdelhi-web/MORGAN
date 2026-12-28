@@ -77,6 +77,7 @@ import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganTonalTextField
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingHardwareDotGrid
 import kotlinx.coroutines.launch
 
 private enum class AuthTab {
@@ -172,6 +173,13 @@ fun AuthScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas)
+            .then(
+                if (colors.isNothing) {
+                    Modifier.nothingHardwareDotGrid(
+                        color = com.example.ui.theme.nothingTokensFor(colors.isDark).dotGridColor
+                    )
+                } else Modifier
+            )
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag("auth_screen"),
         contentAlignment = Alignment.TopCenter
@@ -202,12 +210,15 @@ fun AuthScreen(
                     Text(
                         text = "MORGAN",
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = DisplayFontFamily,
+                            fontFamily = if (colors.isNothing) com.example.ui.theme.DotoDisplayFontFamily else DisplayFontFamily,
                             fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 1.8.sp
+                            letterSpacing = if (colors.isNothing) 2.2.sp else 1.8.sp
                         ),
-                        color = colors.textSecondary
+                        color = if (colors.isNothing) colors.textPrimary else colors.textSecondary
                     )
+                    if (colors.isNothing) {
+                        com.example.ui.theme.NothingWordmarkDot(sizeDp = 6.dp)
+                    }
                 }
             }
 
@@ -220,11 +231,11 @@ fun AuthScreen(
                         "Create your\nMorgan account"
                     },
                     style = MaterialTheme.typography.displaySmall.copy(
-                        fontFamily = com.example.ui.theme.MorganEditorial,
+                        fontFamily = if (colors.isNothing) com.example.ui.theme.DotoDisplayFontFamily else com.example.ui.theme.MorganEditorial,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 32.sp,
-                        lineHeight = 38.sp,
-                        letterSpacing = (-0.7).sp
+                        fontSize = if (colors.isNothing) 30.sp else 32.sp,
+                        lineHeight = if (colors.isNothing) 36.sp else 38.sp,
+                        letterSpacing = if (colors.isNothing) 0.8.sp else (-0.7).sp
                     ),
                     color = colors.textPrimary
                 )
@@ -234,7 +245,7 @@ fun AuthScreen(
                     } else {
                         "Choose a username your friends will recognize."
                     },
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = if (colors.isNothing) com.example.ui.theme.NothingTextStyles.SansBody else MaterialTheme.typography.bodyMedium,
                     color = colors.textSecondary
                 )
             }
@@ -587,10 +598,11 @@ private fun AuthSegmentedOption(
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = label,
+            text = if (colors.isNothing) label.uppercase() else label,
             style = MaterialTheme.typography.labelLarge.copy(
-                fontFamily = DisplayFontFamily,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                fontFamily = if (colors.isNothing) com.example.ui.theme.GeistMonoFontFamily else DisplayFontFamily,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                letterSpacing = if (colors.isNothing) 1.0.sp else 0.sp
             ),
             color = fg
         )

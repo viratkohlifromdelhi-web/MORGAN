@@ -433,20 +433,20 @@ fun CinematicTabHeaderBackdrop(
                     .background(doomAmbientBg)
             ) {
                 val desiredHeight = when {
-                    alignDoomExtremeRight -> if (maxWidth < 380.dp) 136.dp else 152.dp
+                    alignDoomExtremeRight -> if (maxWidth < 380.dp) 132.dp else 144.dp
                     isProfileHeader -> 152.dp
                     else -> 138.dp
                 }
                 val artHeight = desiredHeight.coerceAtMost(maxHeight)
                 val artWidth = artHeight * (16f / 9f)
                 val offsetX = if (alignDoomExtremeRight) {
-                    maxWidth - artWidth * 0.92f
+                    (maxWidth - artWidth).coerceAtLeast(0.dp)
                 } else {
                     val targetMaskX = if (isProfileHeader) maxWidth * 0.78f else maxWidth * 0.61f
                     targetMaskX - artWidth * 0.71f
                 }
                 val offsetY = (when {
-                    alignDoomExtremeRight -> topInsetDp + 10.dp
+                    alignDoomExtremeRight -> topInsetDp + 12.dp
                     isProfileHeader -> topInsetDp + 18.dp
                     else -> topInsetDp + 2.dp
                 }).coerceIn(0.dp, (maxHeight - artHeight).coerceAtLeast(0.dp))
@@ -455,7 +455,7 @@ fun CinematicTabHeaderBackdrop(
                 } else {
                     Color.Transparent
                 }
-                val leftFadeEnd = if (alignDoomExtremeRight) 0.40f else 0.22f
+                val leftFadeEnd = if (alignDoomExtremeRight) 0.42f else 0.22f
 
                 Box(
                     modifier = Modifier

@@ -274,12 +274,12 @@ fun WorldScreen(
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "World",
+                    text = if (colors.isNothing) "WORLD" else "World",
                     style = MaterialTheme.typography.headlineLarge.copy(
-                        fontFamily = com.example.ui.theme.MorganEditorial,
+                        fontFamily = if (colors.isNothing) com.example.ui.theme.DotoDisplayFontFamily else com.example.ui.theme.MorganEditorial,
                         fontSize = 32.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.5).sp
+                        letterSpacing = if (colors.isNothing) 1.0.sp else (-0.5).sp
                     ),
                     color = colors.textPrimary,
                     maxLines = 1,
