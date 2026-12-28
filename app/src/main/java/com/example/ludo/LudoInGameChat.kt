@@ -134,13 +134,15 @@ import com.example.ui.components.rememberShimmerModifier
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.safeCutoutTopPadding
+import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 import android.os.SystemClock
@@ -190,7 +192,6 @@ fun LudoInGameChatBottomBar(
 
     val isNothing = colors.isNothing
     val nothingTokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
-    val amberAccent = if (colors.isDark) Color(0xFFF59E0B) else Color(0xFFD97706)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -201,7 +202,7 @@ fun LudoInGameChatBottomBar(
             color = if (isNothing) {
                 nothingTokens.surfaceCard.copy(alpha = 0.96f)
             } else if (colors.isDark) {
-                Color(0xF526221E)
+                colors.surfaceElevated.copy(alpha = 0.96f)
             } else {
                 colors.surface.copy(alpha = 0.98f)
             },
@@ -209,11 +210,9 @@ fun LudoInGameChatBottomBar(
             border = BorderStroke(
                 width = 1.dp,
                 color = if (showSoundboardStrip) {
-                    amberAccent.copy(alpha = 0.65f)
+                    colors.accentGold.copy(alpha = 0.65f)
                 } else if (isNothing) {
                     nothingTokens.hairline
-                } else if (colors.isDark) {
-                    Color(0x24F5F0E6)
                 } else {
                     colors.hairline
                 }
@@ -239,7 +238,11 @@ fun LudoInGameChatBottomBar(
                         contentPadding = PaddingValues(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(LudoSoundboardSting.entries, key = { it.key }) { sting ->
+                        items(
+                            items = LudoSoundboardSting.entries,
+                            key = { it.key },
+                            contentType = { "soundboard_sting" }
+                        ) { sting ->
                             Surface(
                                 onClick = {
                                     val now = SystemClock.elapsedRealtime()
@@ -249,8 +252,8 @@ fun LudoInGameChatBottomBar(
                                     }
                                 },
                                 shape = RoundedCornerShape(18.dp),
-                                color = Color(0xFFF59E0B).copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
+                                color = colors.accentGold.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, colors.accentGold.copy(alpha = 0.55f)),
                                 modifier = Modifier
                                     .height(36.dp)
                                     .testTag("ludo_soundboard_${sting.key}")
@@ -306,13 +309,13 @@ fun LudoInGameChatBottomBar(
                     },
                     shape = CircleShape,
                     color = if (showSoundboardStrip) {
-                        Color(0xFFF59E0B).copy(alpha = 0.28f)
+                        colors.accentGold.copy(alpha = 0.28f)
                     } else {
                         colors.surfaceElevated.copy(alpha = 0.72f)
                     },
                     border = BorderStroke(
                         width = 1.dp,
-                        color = if (showSoundboardStrip) Color(0xFFF59E0B) else colors.hairline
+                        color = if (showSoundboardStrip) colors.accentGold else colors.hairline
                     ),
                     modifier = Modifier
                         .size(38.dp)
@@ -926,7 +929,11 @@ fun LudoInGameChatModalSheet(
                         .height(36.dp)
                         .testTag("ludo_chat_quick_bar")
                 ) {
-                    items(gameEmojis) { emoji ->
+                    items(
+                        items = gameEmojis,
+                        key = { "emoji_$it" },
+                        contentType = { "quick_emoji" }
+                    ) { emoji ->
                         Surface(
                             onClick = {
                                 FeedbackManager.playEmojiPop()
@@ -945,7 +952,8 @@ fun LudoInGameChatModalSheet(
                     }
                     items(
                         items = ludoBanterStickers,
-                        key = { "taunt_${it.id}" }
+                        key = { "taunt_${it.id}" },
+                        contentType = { "quick_taunt" }
                     ) { sticker ->
                         Surface(
                             onClick = {
@@ -1130,10 +1138,13 @@ fun LudoInGameChatModalSheet(
     }
 }
 
+private val ROOM_CHAT_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
+
 private fun formatRoomChatTime(ts: Long): String {
     if (ts <= 0L) return ""
     return runCatching {
-        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(ts))
+        ROOM_CHAT_TIME_FORMATTER.format(Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()))
     }.getOrDefault("")
 }
 
@@ -1374,7 +1385,7 @@ private fun LudoChatRow(
                             ) {
                                 Text(
                                     text = timeLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(fontSize = 9.5.sp),
                                     color = Color.White.copy(alpha = 0.92f)
                                 )
                             }
@@ -1445,7 +1456,7 @@ private fun LudoChatRow(
                                 if (timeLabel.isNotBlank()) {
                                     Text(
                                         text = timeLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(fontSize = 10.sp),
                                         color = if (isMine) {
                                             colors.onPrimary.copy(alpha = 0.72f)
                                         } else {
@@ -1582,7 +1593,11 @@ fun LudoDockedChatPanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(chatMessages, key = { it.id }) { msg ->
+                        items(
+                            items = chatMessages,
+                            key = { it.id },
+                            contentType = { if (it.isQuickEmoji) "ludo_emoji" else "ludo_msg" }
+                        ) { msg ->
                             LudoChatRow(
                                 message = msg,
                                 currentUserUid = currentUserUid,
@@ -1599,7 +1614,11 @@ fun LudoDockedChatPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(ludoBanterStickers, key = { it.id }) { sticker ->
+                    items(
+                        items = ludoBanterStickers,
+                        key = { it.id },
+                        contentType = { "docked_sticker" }
+                    ) { sticker ->
                         KineticStickerMiniPill(
                             sticker = sticker,
                             modifier = Modifier.clickable {

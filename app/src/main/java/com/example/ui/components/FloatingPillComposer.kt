@@ -690,7 +690,7 @@ fun FloatingPillComposer(
                             }
 
                             val trailingIconTint = if (colors.isMidnightCarnival) {
-                                Color(0xFFEAF3FA)
+                                colors.textPrimary
                             } else {
                                 colors.textSecondary
                             }

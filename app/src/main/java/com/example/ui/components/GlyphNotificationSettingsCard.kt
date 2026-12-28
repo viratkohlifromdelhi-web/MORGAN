@@ -22,26 +22,34 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.GlyphPatternPreset
+import com.example.data.ThemePreferences
 import com.example.ui.theme.GeistSansFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.NothingMotion
 import com.example.ui.theme.NothingPaletteTokens
 import com.example.ui.theme.NothingTextStyles
+import com.example.ui.theme.morganMachinedBevel
 import com.example.ui.theme.nothingTokensFor
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * Compact Nothing OS settings card for the Home Glyph Matrix Notification Preview strip:
  * - Toggle: Show Glyph Strip on Home
  * - Toggle: Auto-Cycle Multiple Alerts
+ * - Style & Intensity controls synced live to Appearance Studio
  * - Interactive "Test Glyph Patterns" chip row with live 7×7 animated preview & haptic tick
  * - Privacy note confirming locked chats always mask message text
  */
@@ -52,8 +60,15 @@ fun GlyphNotificationSettingsCard(
     onToggleShowGlyphStrip: (Boolean) -> Unit,
     onToggleGlyphAutoCycle: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    tokens: NothingPaletteTokens = nothingTokensFor(MorganTheme.colors.isDark)
+    tokens: NothingPaletteTokens = nothingTokensFor(
+        isDark = MorganTheme.colors.isDark,
+        accentMode = MorganTheme.appearanceStudio.accentMode
+    )
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefsRepo = remember(context) { ThemePreferences(context.applicationContext) }
+    val studioPrefs = MorganTheme.appearanceStudio
     val haptic = LocalHapticFeedback.current
     val testPatterns = remember {
         listOf(
@@ -89,7 +104,7 @@ fun GlyphNotificationSettingsCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(tokens.surfaceCard, RoundedCornerShape(NothingMotion.CardCorner))
-                .border(BorderStroke(1.dp, tokens.hairline), RoundedCornerShape(NothingMotion.CardCorner))
+                .morganMachinedBevel(cornerRadius = NothingMotion.CardCorner, isDark = tokens.isDark, rimColor = tokens.hairline)
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -166,6 +181,83 @@ fun GlyphNotificationSettingsCard(
                         .background(tokens.hairline.copy(alpha = 0.7f))
                 )
 
+                // Appearance Studio Glyph Style & Intensity (synced live; strictly clock-free 52.dp strip)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "STRIP STYLE",
+                            style = NothingTextStyles.MonoPill.copy(fontSize = 9.5.sp, letterSpacing = 1.0.sp),
+                            color = tokens.inkSecondary
+                        )
+                        Text(
+                            text = "${studioPrefs.glyphPattern.displayLabel} · ${(studioPrefs.glyphIntensity * 100f).roundToInt()}%",
+                            style = NothingTextStyles.MonoPill.copy(fontSize = 9.5.sp, letterSpacing = 0.6.sp),
+                            color = tokens.signalAccent
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        GlyphPatternPreset.entries.forEach { preset ->
+                            val isSelected = studioPrefs.glyphPattern == preset
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isSelected) tokens.inkPrimary else tokens.surfaceElevated,
+                                border = BorderStroke(1.dp, if (isSelected) tokens.inkPrimary else tokens.hairline),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clickable(enabled = showGlyphStrip) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        scope.launch {
+                                            prefsRepo.updateAppearanceStudio { it.copy(glyphPattern = preset) }
+                                        }
+                                    }
+                                    .testTag("glyph_studio_preset_${preset.name.lowercase()}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                ) {
+                                    Text(
+                                        text = preset.displayLabel.uppercase(),
+                                        style = NothingTextStyles.MonoPill.copy(fontSize = 10.sp, letterSpacing = 0.8.sp),
+                                        color = if (isSelected) tokens.bgBase else tokens.inkPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    NothingSeekSlider(
+                        progress = studioPrefs.glyphIntensity,
+                        currentLabel = "INTENSITY",
+                        totalLabel = "${(studioPrefs.glyphIntensity * 100f).roundToInt()}%",
+                        enabled = showGlyphStrip,
+                        onSeek = { intensity ->
+                            scope.launch {
+                                prefsRepo.updateAppearanceStudio {
+                                    it.copy(glyphIntensity = intensity.coerceIn(0.1f, 1f))
+                                }
+                            }
+                        },
+                        tokens = tokens
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(tokens.hairline.copy(alpha = 0.7f))
+                )
+
                 // Interactive Pattern Tester
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -228,7 +320,7 @@ fun GlyphNotificationSettingsCard(
                                         fontSize = 10.sp,
                                         letterSpacing = 0.8.sp
                                     ),
-                                    color = if (isSelected) tokens.nothingRed else tokens.inkPrimary,
+                                    color = if (isSelected) tokens.nothingRedText else tokens.inkPrimary,
                                     maxLines = 1
                                 )
                             }

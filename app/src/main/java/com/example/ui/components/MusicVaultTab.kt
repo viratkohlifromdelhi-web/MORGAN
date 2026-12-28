@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,17 +37,14 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -64,13 +62,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,7 +89,10 @@ import com.example.data.SoloMusicPlayer
 import com.example.data.SoloPlaybackState
 import com.example.data.VaultUploadProgress
 import com.example.data.VoiceCallManager
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.NothingTextStyles
+import com.example.ui.theme.nothingTokensFor
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -226,13 +227,16 @@ fun MusicVaultTab(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .height(48.dp)
                             .testTag("music_vault_section_songs")
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
                             Text(
                                 text = "Songs (${allTracks.size})",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
                                 color = if (selectedVaultSection == 0) palette.accent else palette.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -249,13 +253,16 @@ fun MusicVaultTab(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .height(48.dp)
                             .testTag("music_vault_section_recordings")
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
                             Text(
                                 text = "Game Recordings (${allVaultRecordings.size})",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
                                 color = if (selectedVaultSection == 1) palette.accent else palette.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -264,10 +271,10 @@ fun MusicVaultTab(
                     }
                 }
             }
-            if (com.example.ui.theme.MorganTheme.colors.isNothing) {
+            if (MorganTheme.colors.isNothing) {
                 // Follow the sheet palette polarity so dark chat sheets never get a white Nothing card.
-                val tokens = com.example.ui.theme.nothingTokensFor(palette.isDark)
-                val soloPlaying = com.example.data.SoloMusicPlayer.state.collectAsStateWithLifecycle().value.isPlaying
+                val tokens = nothingTokensFor(palette.isDark, MorganTheme.appearanceStudio.accentMode)
+                val soloPlaying = SoloMusicPlayer.state.collectAsStateWithLifecycle().value.isPlaying
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -289,14 +296,14 @@ fun MusicVaultTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (soloPlaying) "VAULT OUTPUT • LIVE" else "AUDIO VAULT • READY",
-                            style = com.example.ui.theme.NothingTextStyles.MonoPill,
+                            style = NothingTextStyles.MonoPill,
                             color = if (soloPlaying) tokens.nothingRed else tokens.inkSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${allTracks.size} SONGS • ${allVaultRecordings.size} RECORDINGS",
-                            style = com.example.ui.theme.NothingTextStyles.MonoTimestamp,
+                            style = NothingTextStyles.MonoTimestamp,
                             color = tokens.inkTertiary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -328,7 +335,7 @@ fun MusicVaultTab(
                 color = palette.surfaceInput,
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 42.dp)
+                    .heightIn(min = 48.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -394,7 +401,7 @@ fun MusicVaultTab(
                 color = palette.accent.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
                 modifier = Modifier
-                    .heightIn(min = 42.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("vault_add_mp3_button")
             ) {
                 Row(
@@ -403,10 +410,9 @@ fun MusicVaultTab(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     if (isInspectingFile) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = palette.accent,
-                            modifier = Modifier.size(15.dp)
+                        NothingMatrixLoader(
+                            sizeDp = 16.dp,
+                            tokens = remember(palette) { palette.toNothingTokens() }
                         )
                     } else {
                         Icon(
@@ -466,7 +472,8 @@ fun MusicVaultTab(
                             text = "Uploading \"${activeUpload.fileName}\" · $pct%",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp
+                                fontSize = 12.5.sp,
+                                fontFeatureSettings = "tnum"
                             ),
                             color = palette.textPrimary,
                             maxLines = 1,
@@ -474,14 +481,13 @@ fun MusicVaultTab(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    LinearProgressIndicator(
-                        progress = { activeUpload.progress.coerceIn(0f, 1f) },
-                        color = palette.accent,
+                    HardwareProgressBar(
+                        progress = activeUpload.progress.coerceIn(0f, 1f),
+                        fillColor = palette.accent,
                         trackColor = palette.borderSubtle,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(5.dp)
-                            .clip(CircleShape)
                     )
                 }
             }
@@ -554,7 +560,7 @@ fun MusicVaultTab(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // 3. Community Vault Track List or Empty State
+        // 3. Community Vault Track List or Empty State (crafted vinyl/cassette hardware deck)
         if (filteredTracks.isEmpty()) {
             Column(
                 modifier = Modifier
@@ -563,20 +569,10 @@ fun MusicVaultTab(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(palette.accentSoft),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.LibraryMusic,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
+                VaultEmptyDeckArtwork(
+                    palette = palette,
+                    modifier = Modifier.size(116.dp)
+                )
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = if (searchQuery.isNotBlank()) {
@@ -597,7 +593,9 @@ fun MusicVaultTab(
                         onClick = launchMp3Picker,
                         shape = CircleShape,
                         color = palette.accent,
-                        modifier = Modifier.testTag("vault_upload_first_cta")
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("vault_upload_first_cta")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
@@ -636,7 +634,8 @@ fun MusicVaultTab(
             ) {
                 itemsIndexed(
                     items = filteredTracks,
-                    key = { _, it -> it.id }
+                    key = { _, it -> it.id },
+                    contentType = { _, _ -> "vault_track_row" }
                 ) { index, track ->
                     val isCurrentVoice = isInActiveVoice && (
                         localDj.activeTrack?.id == track.id ||
@@ -743,6 +742,7 @@ fun MusicVaultTab(
     if (draft != null) {
         AlertDialog(
             onDismissRequest = { pendingDraft = null },
+            shape = RoundedCornerShape(20.dp),
             containerColor = palette.sheetBg,
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
@@ -776,7 +776,10 @@ fun MusicVaultTab(
                                     append(" · ")
                                     append(SharedMusicRepository.formatFileSize(draft.fileSizeBytes))
                                 },
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
                                 color = palette.accent,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
@@ -891,6 +894,7 @@ fun MusicVaultTab(
     if (isAdmin && deleteTarget != null) {
         AlertDialog(
             onDismissRequest = { if (!isDeletingTrack) trackPendingDelete = null },
+            shape = RoundedCornerShape(20.dp),
             containerColor = palette.sheetBg,
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
@@ -949,7 +953,7 @@ fun MusicVaultTab(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFDC2626),
+                        containerColor = MorganTheme.colors.danger,
                         contentColor = Color.White
                     ),
                     modifier = Modifier.testTag("vault_confirm_delete_button")
@@ -991,6 +995,85 @@ internal fun cleanTrackDisplayName(raw: String): String {
         .trimEnd('-', '|', '.', ',', ':', ';', '(', '[')
         .trim()
     return cleaned
+}
+
+@Composable
+internal fun HardwareProgressBar(
+    progress: Float,
+    fillColor: Color,
+    trackColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(trackColor)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(clamped)
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(fillColor)
+        )
+    }
+}
+
+@Composable
+private fun VaultEmptyDeckArtwork(
+    palette: RoomDjPalette,
+    modifier: Modifier = Modifier
+) {
+    val ringColor = palette.textSecondary.copy(alpha = 0.25f)
+    val rimColor = palette.borderSubtle
+    val housingColor = palette.cardBg
+    val accent = palette.accent
+    val ink = palette.textPrimary
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(24.dp))
+            .background(housingColor)
+            .border(BorderStroke(1.dp, rimColor), RoundedCornerShape(24.dp))
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+            val center = Offset(size.width * 0.44f, size.height * 0.54f)
+            val vinylR = size.minDimension * 0.40f
+            // Vinyl grooves
+            drawCircle(color = ink.copy(alpha = 0.14f), radius = vinylR, center = center)
+            drawCircle(
+                color = ringColor,
+                radius = vinylR * 0.80f,
+                center = center,
+                style = Stroke(width = 1.4.dp.toPx())
+            )
+            drawCircle(
+                color = ringColor,
+                radius = vinylR * 0.62f,
+                center = center,
+                style = Stroke(width = 1.2.dp.toPx())
+            )
+            // Center label & spindle
+            drawCircle(color = accent, radius = vinylR * 0.34f, center = center)
+            drawCircle(color = housingColor, radius = vinylR * 0.11f, center = center)
+            // Corner machined tonearm pivot + arm
+            val pivot = Offset(size.width * 0.84f, size.height * 0.18f)
+            drawCircle(color = ink.copy(alpha = 0.5f), radius = 4.dp.toPx(), center = pivot)
+            drawLine(
+                color = ink.copy(alpha = 0.68f),
+                start = pivot,
+                end = Offset(size.width * 0.72f, size.height * 0.56f),
+                strokeWidth = 2.4.dp.toPx()
+            )
+            drawCircle(color = accent, radius = 2.6.dp.toPx(), center = Offset(size.width * 0.72f, size.height * 0.56f))
+            // Corner screw dots
+            val screwR = 1.8.dp.toPx()
+            val inset = 4.dp.toPx()
+            drawCircle(color = ringColor, radius = screwR, center = Offset(inset, inset))
+            drawCircle(color = ringColor, radius = screwR, center = Offset(size.width - inset, size.height - inset))
+        }
+    }
 }
 
 @Composable
@@ -1052,7 +1135,10 @@ private fun SquadUploadDropZoneCard(
             )
             Text(
                 text = "MP3, M4A, AAC, WAV, FLAC, OGG · Up to 50 MB lossless",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = palette.textSecondary,
                 textAlign = TextAlign.Center
             )
@@ -1087,6 +1173,7 @@ private fun VaultTrackRowCard(
         )
     }
     val durationLabel = if (track.durationSec > 0) RoomDjRepository.formatDuration(track.durationSec) else ""
+    val rowTokens = remember(palette) { palette.toNothingTokens() }
 
     Surface(
         onClick = onPlayClick,
@@ -1104,7 +1191,7 @@ private fun VaultTrackRowCard(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 46.dp Vibrant Vinyl Badge (Live Equalizer overlay when playing)
+            // 46.dp Crafted Vinyl Badge (Live Equalizer overlay when playing)
             Box(
                 modifier = Modifier
                     .size(46.dp)
@@ -1112,12 +1199,27 @@ private fun VaultTrackRowCard(
                     .background(artStyle.brush),
                 contentAlignment = Alignment.Center
             ) {
+                // Subtle etched vinyl groove rings behind badge glyph
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val c = Offset(size.width / 2f, size.height / 2f)
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.14f),
+                        radius = size.minDimension * 0.42f,
+                        center = c,
+                        style = Stroke(width = 1.dp.toPx())
+                    )
+                    drawCircle(
+                        color = Color.Black.copy(alpha = 0.16f),
+                        radius = size.minDimension * 0.28f,
+                        center = c,
+                        style = Stroke(width = 0.9.dp.toPx())
+                    )
+                }
                 when {
                     isBuffering -> {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = Color.White,
-                            modifier = Modifier.size(19.dp)
+                        NothingMatrixLoader(
+                            sizeDp = 20.dp,
+                            tokens = remember(palette) { palette.toNothingTokens(invertForAccentButton = true) }
                         )
                     }
                     isPlaying -> {
@@ -1134,7 +1236,7 @@ private fun VaultTrackRowCard(
                             imageVector = artStyle.icon,
                             contentDescription = null,
                             tint = Color.White.copy(alpha = 0.94f),
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1171,9 +1273,10 @@ private fun VaultTrackRowCard(
                             Text(
                                 text = durationLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = GeistMonoFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp
+                                    fontSize = 10.sp,
+                                    fontFeatureSettings = "tnum"
                                 ),
                                 color = palette.textSecondary
                             )
@@ -1216,7 +1319,8 @@ private fun VaultTrackRowCard(
                                 text = badgeLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
                                 ),
                                 color = palette.accent
                             )
@@ -1226,7 +1330,8 @@ private fun VaultTrackRowCard(
                         text = "▶ ${track.playCount}",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
                         ),
                         color = palette.textSecondary.copy(alpha = 0.85f)
                     )
@@ -1238,12 +1343,10 @@ private fun VaultTrackRowCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 when {
                     isBuffering -> {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = palette.accent,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .testTag("vault_track_play_pause_${track.id}")
+                        NothingMatrixLoader(
+                            sizeDp = 18.dp,
+                            tokens = rowTokens,
+                            modifier = Modifier.testTag("vault_track_play_pause_${track.id}")
                         )
                     }
                     isPlaying -> {

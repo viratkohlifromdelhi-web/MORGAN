@@ -45,11 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -413,13 +409,11 @@ private fun MasterToggleRow(
                 color = colors.textSecondary
             )
         }
-        Switch(
+        NothingToggleSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onPrimary,
-                checkedTrackColor = colors.primary
-            ),
+            useRedAccent = colors.isNothing,
+            tokens = com.example.ui.theme.nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode),
             modifier = Modifier
                 .semantics {
                     contentDescription = title
@@ -482,6 +476,13 @@ private fun FeedbackLevelSelector(
 @Composable
 private fun SoundboardCapControls(prefs: FeedbackPreferencesState) {
     val colors = MorganTheme.colors
+    val sliderTokens = com.example.ui.theme.nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode).let {
+        it.copy(
+            nothingRed = colors.primary,
+            dotMatrixActive = colors.primary,
+            hairlineStrong = colors.hairline.copy(alpha = 0.72f)
+        )
+    }
     var lastDetentNs by remember { mutableLongStateOf(0L) }
     var lastBucket by remember { mutableIntStateOf((prefs.soundboardVolumeCap * 4f).roundToInt()) }
 
@@ -497,10 +498,10 @@ private fun SoundboardCapControls(prefs: FeedbackPreferencesState) {
             },
             tag = "settings_soundboard_switch"
         )
-        Slider(
-            value = prefs.soundboardVolumeCap,
-            onValueChange = { raw ->
-                val clamped = raw.coerceIn(0.1f, 1.0f)
+        NothingSeekSlider(
+            progress = ((prefs.soundboardVolumeCap - 0.1f) / 0.9f).coerceIn(0f, 1f),
+            onSeek = { frac ->
+                val clamped = (0.1f + frac * 0.9f).coerceIn(0.1f, 1.0f)
                 FeedbackManager.setSoundboardVolumeCap(clamped)
                 val bucket = (clamped * 4f).roundToInt()
                 val now = System.nanoTime()
@@ -511,11 +512,9 @@ private fun SoundboardCapControls(prefs: FeedbackPreferencesState) {
                 }
             },
             enabled = prefs.soundEnabled && prefs.soundboardEnabled,
-            valueRange = 0.1f..1.0f,
-            colors = SliderDefaults.colors(
-                thumbColor = colors.primary,
-                activeTrackColor = colors.primary
-            ),
+            currentLabel = "10%",
+            totalLabel = "${(prefs.soundboardVolumeCap * 100).roundToInt()}%",
+            tokens = sliderTokens,
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics {

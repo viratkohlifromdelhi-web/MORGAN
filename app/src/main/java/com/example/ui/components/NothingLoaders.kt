@@ -119,16 +119,21 @@ fun NothingEqualizerBars(
     rows: Int = 5,
     tokens: NothingPaletteTokens = nothingTokensFor(MorganTheme.colors.isDark)
 ) {
-    val transition = rememberInfiniteTransition(label = "nothing_eq_bars")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "eq_phase"
-    )
+    val phase = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "nothing_eq_bars")
+        val animatedPhase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "eq_phase"
+        )
+        animatedPhase
+    } else {
+        0f
+    }
     Canvas(modifier = modifier.height(28.dp).fillMaxWidth()) {
         val stepX = size.width / columns
         val stepY = size.height / rows
@@ -182,7 +187,7 @@ fun NothingSeekSlider(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
+                .height(48.dp)
                 .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput

@@ -187,10 +187,12 @@ import com.example.ui.components.RoomDjSheet
 import com.example.ui.components.VoiceAvatarMuteBadge
 import com.example.ui.components.rememberIsPlayerSpeaking
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.safeCutoutTopPadding
+import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlin.math.PI
@@ -1884,7 +1886,7 @@ fun SnakesGameScreen(
                         border = BorderStroke(
                             width = 1.dp,
                             color = if (showSnakesSoundboard) {
-                                Color(0xFFF59E0B).copy(alpha = 0.65f)
+                                colors.accentGold.copy(alpha = 0.65f)
                             } else {
                                 colors.hairline.copy(alpha = 0.65f)
                             }
@@ -1899,7 +1901,11 @@ fun SnakesGameScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                items(LudoSoundboardSting.entries, key = { it.key }) { sting ->
+                                items(
+                                    items = LudoSoundboardSting.entries,
+                                    key = { it.key },
+                                    contentType = { "snakes_sound_sting" }
+                                ) { sting ->
                                     Surface(
                                         onClick = {
                                             val now = SystemClock.elapsedRealtime()
@@ -1920,8 +1926,8 @@ fun SnakesGameScreen(
                                             }
                                         },
                                         shape = RoundedCornerShape(16.dp),
-                                        color = Color(0xFFF59E0B).copy(alpha = 0.16f),
-                                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
+                                        color = colors.accentGold.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, colors.accentGold.copy(alpha = 0.55f)),
                                         modifier = Modifier
                                             .height(30.dp)
                                             .testTag("snakes_soundboard_${sting.key}")
@@ -1987,10 +1993,10 @@ fun SnakesGameScreen(
                             showSnakesSoundboard = !showSnakesSoundboard
                         },
                         shape = CircleShape,
-                        color = if (showSnakesSoundboard) Color(0xFFF59E0B).copy(alpha = 0.25f) else colors.surface,
+                        color = if (showSnakesSoundboard) colors.accentGold.copy(alpha = 0.25f) else colors.surface,
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (showSnakesSoundboard) Color(0xFFF59E0B) else colors.hairline.copy(alpha = 0.65f)
+                            color = if (showSnakesSoundboard) colors.accentGold else colors.hairline.copy(alpha = 0.65f)
                         ),
                         modifier = Modifier
                             .size(38.dp)
@@ -2406,26 +2412,36 @@ private fun DrawScope.drawSculptedSnakesPawn(
     val baseH = cellSizePx * 1.22f
     val avgScale = ((scaleX + scaleY) * 0.5f).coerceIn(0.55f, 1.35f)
 
-    // Crisp espresso cutout + vivid seat-accented halo ring when 2+ pawns share a square
+    // Soft radial ambient glow + crisp seat-accented halo ring when 2+ pawns share a square
     if (showSharedHalo) {
         val haloCenter = Offset(center.x, center.y + cellSizePx * 0.10f)
-        val haloRx = cellSizePx * 0.34f * avgScale
-        val haloRy = cellSizePx * 0.165f * avgScale
-        drawOval(
-            color = Color(0xCC120D0A),
-            topLeft = Offset(haloCenter.x - haloRx * 1.16f, haloCenter.y - haloRy * 1.18f),
-            size = Size(haloRx * 2.32f, haloRy * 2.36f)
+        val haloRx = cellSizePx * 0.36f * avgScale
+        val haloRy = cellSizePx * 0.18f * avgScale
+        val glowR = haloRx * 1.48f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0.00f to seat.accentColor.copy(alpha = 0.44f),
+                    0.48f to seat.accentColor.copy(alpha = 0.20f),
+                    1.00f to Color.Transparent
+                ),
+                center = haloCenter,
+                radius = glowR
+            ),
+            radius = glowR,
+            center = haloCenter
         )
         drawOval(
-            color = seat.accentColor.copy(alpha = 0.28f),
-            topLeft = Offset(haloCenter.x - haloRx, haloCenter.y - haloRy),
-            size = Size(haloRx * 2f, haloRy * 2f)
+            color = Color(0x99120D0A),
+            topLeft = Offset(haloCenter.x - haloRx * 1.08f, haloCenter.y - haloRy * 1.08f),
+            size = Size(haloRx * 2.16f, haloRy * 2.16f),
+            style = Stroke(width = (cellSizePx * 0.055f).coerceAtLeast(1.8f))
         )
         drawOval(
             color = seat.accentColor.copy(alpha = 0.96f),
             topLeft = Offset(haloCenter.x - haloRx, haloCenter.y - haloRy),
             size = Size(haloRx * 2f, haloRy * 2f),
-            style = Stroke(width = (cellSizePx * 0.052f).coerceAtLeast(1.8f))
+            style = Stroke(width = (cellSizePx * 0.046f).coerceAtLeast(1.5f))
         )
     }
 
@@ -2470,6 +2486,41 @@ private fun DrawScope.drawSculptedSnakesPawn(
     }
 }
 
+private val DOT_MATRIX_BOT_MASK = intArrayOf(
+    0b00100,
+    0b01110,
+    0b10101,
+    0b11111,
+    0b01010
+)
+
+@Composable
+private fun DotMatrixBotGlyph(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val step = size.minDimension / 5.4f
+        val radius = step * 0.34f
+        val startX = (size.width - step * 4f) * 0.5f
+        val startY = (size.height - step * 4f) * 0.5f
+        for (row in 0 until 5) {
+            val bits = DOT_MATRIX_BOT_MASK[row]
+            for (col in 0 until 5) {
+                val isEyeRow = row == 2 && (col == 1 || col == 3)
+                val on = ((bits shr (4 - col)) and 1) == 1
+                if (on || isEyeRow) {
+                    drawCircle(
+                        color = if (isEyeRow) tint.copy(alpha = 0.25f) else tint,
+                        radius = if (isEyeRow) radius * 0.72f else radius,
+                        center = Offset(startX + col * step, startY + row * step)
+                    )
+                }
+            }
+        }
+    }
+}
+
 
 
 @Composable
@@ -2499,7 +2550,7 @@ private fun SnakesStatusTicker(
         ) {
             Text(
                 text = statusText,
-                style = MaterialTheme.typography.labelSmall.copy(
+                style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.5.sp
                 ),
@@ -2568,7 +2619,6 @@ private fun SnakesPlayerHudPod(
                 ) {
                     val avatarOuterSize = if (isCompact) 26.dp else 32.dp
                     val avatarInnerSize = if (isCompact) 22.dp else 28.dp
-                    val chatGreen = if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)
                     Box(modifier = Modifier.size(avatarOuterSize + 2.dp)) {
                         Box(
                             modifier = Modifier
@@ -2577,7 +2627,7 @@ private fun SnakesPlayerHudPod(
                                 .clip(CircleShape)
                                 .border(
                                     width = if (isSpeaking) 2.2.dp else 1.6.dp,
-                                    color = if (isSpeaking) chatGreen else seatColor,
+                                    color = if (isSpeaking) colors.success else seatColor,
                                     shape = CircleShape
                                 ),
                             contentAlignment = Alignment.Center
@@ -2586,10 +2636,13 @@ private fun SnakesPlayerHudPod(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .background(seatColor.copy(alpha = 0.22f)),
+                                        .background(seatColor.copy(alpha = 0.16f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(text = "🐍", fontSize = if (isCompact) 12.sp else 15.sp)
+                                    DotMatrixBotGlyph(
+                                        tint = seatColor,
+                                        modifier = Modifier.size(if (isCompact) 14.dp else 17.dp)
+                                    )
                                 }
                             } else {
                                 MorganSquircleAvatar(
@@ -2624,8 +2677,8 @@ private fun SnakesPlayerHudPod(
                             isTypingInChat -> {
                                 Surface(
                                     shape = CircleShape,
-                                    color = chatGreen.copy(alpha = 0.16f),
-                                    border = BorderStroke(0.7.dp, chatGreen.copy(alpha = 0.55f))
+                                    color = colors.success.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.7.dp, colors.success.copy(alpha = 0.55f))
                                 ) {
                                     Text(
                                         text = "Typing...",
@@ -2633,7 +2686,7 @@ private fun SnakesPlayerHudPod(
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 8.5.sp
                                         ),
-                                        color = chatGreen,
+                                        color = colors.success,
                                         maxLines = 1,
                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
@@ -2642,8 +2695,8 @@ private fun SnakesPlayerHudPod(
                             isInChat -> {
                                 Surface(
                                     shape = CircleShape,
-                                    color = chatGreen.copy(alpha = 0.12f),
-                                    border = BorderStroke(0.7.dp, chatGreen.copy(alpha = 0.4f))
+                                    color = colors.success.copy(alpha = 0.12f),
+                                    border = BorderStroke(0.7.dp, colors.success.copy(alpha = 0.4f))
                                 ) {
                                     Text(
                                         text = "In chat",
@@ -2651,7 +2704,7 @@ private fun SnakesPlayerHudPod(
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 8.5.sp
                                         ),
-                                        color = chatGreen,
+                                        color = colors.success,
                                         maxLines = 1,
                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
@@ -2683,7 +2736,7 @@ private fun SnakesPlayerHudPod(
                                 ) {
                                     Text(
                                         text = if (position > 0) "Offline · AI · $position" else "Offline · AI",
-                                        style = MaterialTheme.typography.labelSmall.copy(
+                                        style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 8.5.sp
                                         ),
@@ -2716,7 +2769,7 @@ private fun SnakesPlayerHudPod(
                                         )
                                         Text(
                                             text = if (isCompact) "Need 1" else "Start • Need 1",
-                                            style = MaterialTheme.typography.labelSmall.copy(
+                                            style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = if (isCompact) 8.5.sp else 9.5.sp
                                             ),
@@ -2729,8 +2782,8 @@ private fun SnakesPlayerHudPod(
                             else -> {
                                 Text(
                                     text = if (isCompact) "Sq $position" else "Sq $position / 100",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                                        fontFamily = GeistMonoFontFamily,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = if (isCompact) 9.5.sp else 10.5.sp
                                     ),
@@ -2791,7 +2844,7 @@ private fun SnakesPlayerHudPod(
                     Surface(
                         onClick = { onTapSpeechPill(popup) },
                         shape = RoundedCornerShape(14.dp),
-                        color = if (popup.isSoundSting) Color(0xFFF59E0B) else colors.primary,
+                        color = if (popup.isSoundSting) colors.accentGold else colors.primary,
                         shadowElevation = 6.dp,
                         modifier = Modifier.graphicsLayer {
                             if (popup.isSoundSting) {
@@ -3064,7 +3117,11 @@ private fun SnakesChatDrawerOverlay(
                                 }
                             }
                         } else {
-                            items(reversedMessages, key = { it.id }) { msg ->
+                            items(
+                                items = reversedMessages,
+                                key = { it.id },
+                                contentType = { "snakes_chat_msg" }
+                            ) { msg ->
                                 val isMine = msg.senderUid == currentUserId
                                 val isSystem = msg.senderUid.isBlank() ||
                                     msg.senderUid.equals("system", ignoreCase = true) ||
@@ -3227,7 +3284,11 @@ private fun SnakesChatDrawerOverlay(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(KineticStickerCategory.entries) { cat ->
+                            items(
+                                items = KineticStickerCategory.entries,
+                                key = { it.name },
+                                contentType = { "sticker_category" }
+                            ) { cat ->
                                 val active = cat == selectedStickerCategory
                                 Surface(
                                     onClick = { selectedStickerCategory = cat },
@@ -3252,7 +3313,11 @@ private fun SnakesChatDrawerOverlay(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            items(stickers, key = { it.id }) { sticker ->
+                            items(
+                                items = stickers,
+                                key = { it.id },
+                                contentType = { "sticker_card" }
+                            ) { sticker ->
                                 KineticStickerCard(
                                     sticker = sticker,
                                     compact = true,
@@ -3282,7 +3347,11 @@ private fun SnakesChatDrawerOverlay(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(gameEmojis) { emoji ->
+                        items(
+                            items = gameEmojis,
+                            key = { "snakes_emoji_$it" },
+                            contentType = { "quick_emoji" }
+                        ) { emoji ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()
@@ -3297,7 +3366,11 @@ private fun SnakesChatDrawerOverlay(
                                 }
                             }
                         }
-                        items(QUICK_SNAKES_BANTER) { banter ->
+                        items(
+                            items = QUICK_SNAKES_BANTER,
+                            key = { "snakes_banter_$it" },
+                            contentType = { "quick_banter" }
+                        ) { banter ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()
@@ -3512,7 +3585,7 @@ private fun SnakesVictoryPodiumOverlay(
 
                 Text(
                     text = "${room.meta.mode.label} • ${room.game.turnNumber} turns",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.withTabularDigits(),
                     color = colors.textSecondary
                 )
 
@@ -3535,9 +3608,9 @@ private fun SnakesVictoryPodiumOverlay(
                             ) {
                                 Text(
                                     text = "#${idx + 1}",
-                                    style = MaterialTheme.typography.titleSmall.copy(
+                                    style = MaterialTheme.typography.titleSmall.withTabularDigits().copy(
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontFamily = FontFamily.Monospace
+                                        fontFamily = GeistMonoFontFamily
                                     ),
                                     color = if (idx == 0) colors.accentGold else colors.textSecondary
                                 )
@@ -3557,7 +3630,7 @@ private fun SnakesVictoryPodiumOverlay(
                                 )
                                 Text(
                                     text = "Sq $pos",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                    style = MaterialTheme.typography.labelMedium.withTabularDigits().copy(fontFamily = GeistMonoFontFamily),
                                     color = colors.textSecondary
                                 )
                             }

@@ -43,7 +43,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -521,10 +520,16 @@ fun AudioMessageBlock(
                 .testTag("audio_play_button_${message.id}")
         ) {
             if (isBuffering) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = accentContent
+                NothingMatrixLoader(
+                    sizeDp = 18.dp,
+                    tokens = com.example.ui.theme.nothingTokensFor(
+                        com.example.ui.theme.MorganTheme.colors.isDark,
+                        com.example.ui.theme.MorganTheme.appearanceStudio.accentMode
+                    ).copy(
+                        nothingRed = accentContent,
+                        dotMatrixActive = accentContent,
+                        dotMatrixInactive = accentContent.copy(alpha = 0.25f)
+                    )
                 )
             } else {
                 Icon(

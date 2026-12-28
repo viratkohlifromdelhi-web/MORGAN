@@ -74,9 +74,9 @@ private enum class StatsFocus(val label: String) {
     STRIKE("Strike Pitch")
 }
 
-private val LudoAccent = Color(0xFFFF7A59)
-private val ChessAccent = Color(0xFF6EA8FF)
-private val StrikeAccent = Color(0xFF3CD98D)
+private val LudoAccent = Color.hsl(12f, 1.0f, 0.67f)
+private val ChessAccent = Color.hsl(216f, 1.0f, 0.72f)
+private val StrikeAccent = Color.hsl(151f, 0.67f, 0.54f)
 
 @Composable
 internal fun ProfileGameStatsSection(
@@ -97,9 +97,9 @@ internal fun ProfileGameStatsSection(
     val overallWinPct = if (totalMatches > 0) ((totalWins * 100f) / totalMatches).toInt().coerceIn(0, 100) else 0
     val bestStreak = maxOf(ludoStats.bestWinStreak, strikeStats.bestWinStreak)
 
-    val ludoTint = if (colors.isDark) LudoAccent else Color(0xFFD94E30)
-    val chessTint = if (colors.isDark) ChessAccent else Color(0xFF2563EB)
-    val strikeTint = if (colors.isDark) StrikeAccent else Color(0xFF15803D)
+    val ludoTint = if (colors.isDark) LudoAccent else Color.hsl(11f, 0.69f, 0.52f)
+    val chessTint = if (colors.isDark) ChessAccent else Color.hsl(221f, 0.83f, 0.53f)
+    val strikeTint = if (colors.isDark) StrikeAccent else Color.hsl(142f, 0.72f, 0.29f)
     val drawTint = colors.accentGold
     val lossTint = colors.danger
 
@@ -275,15 +275,12 @@ private fun CareerOverviewHeroCard(
     val colors = MorganTheme.colors
     val isDark = colors.isDark
     val stageBg = when {
-        !isDark -> colors.surface
-        colors.isNothing -> colors.surface
-        colors.isCinematicTheme -> colors.canvas
-        else -> Color(0xFF10131D)
+        !isDark || colors.isNothing -> colors.surface
+        else -> colors.canvas
     }
     val cardGradient = when {
-        !isDark -> listOf(colors.surface, colors.surfaceElevated, colors.surface)
-        colors.isNothing -> listOf(colors.surface, colors.surfaceElevated, colors.surface)
-        else -> listOf(stageBg, Color(0xFF181D2B), Color(0xFF1D1824))
+        !isDark || colors.isNothing -> listOf(colors.surface, colors.surfaceElevated, colors.surface)
+        else -> listOf(stageBg, colors.surface, colors.surfaceElevated)
     }
     val borderBrush = if (isDark) {
         Brush.linearGradient(
@@ -302,12 +299,8 @@ private fun CareerOverviewHeroCard(
             )
         )
     }
-    val titleInk = if (isDark) Color(0xFFFFF8E8) else colors.textPrimary
-    val mutedInk = if (isDark) Color(0xFFB7BED0) else colors.textSecondary
-    val legendInk = if (isDark) Color(0xFFD0D6E2) else colors.textSecondary
     val badgeBg = if (isDark) Color.White.copy(alpha = 0.08f) else colors.surfaceElevated
     val badgeBorder = if (isDark) Color.White.copy(alpha = 0.16f) else colors.hairline
-    val badgeIconTint = if (isDark) Color(0xFFDCE3F0) else colors.textPrimary
     val trackColor = if (isDark) Color.White.copy(alpha = 0.12f) else colors.hairline.copy(alpha = 0.65f)
     val ringColor = if (totalMatches > 0) colors.accentGold else if (isDark) Color.White.copy(alpha = 0.25f) else colors.textSecondary.copy(alpha = 0.45f)
 
@@ -345,7 +338,7 @@ private fun CareerOverviewHeroCard(
                             fontFamily = MorganEditorial,
                             fontWeight = FontWeight.SemiBold
                         ).withTabularDigits(),
-                        color = titleInk
+                        color = colors.textPrimary
                     )
                 }
 
@@ -363,13 +356,13 @@ private fun CareerOverviewHeroCard(
                         Icon(
                             imageVector = Icons.Rounded.Groups,
                             contentDescription = "Friends",
-                            tint = badgeIconTint,
+                            tint = colors.textSecondary,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = "$friendsCount",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold).withTabularDigits(),
-                            color = titleInk
+                            color = colors.textPrimary
                         )
                     }
                 }
@@ -429,7 +422,7 @@ private fun CareerOverviewHeroCard(
                                 letterSpacing = 0.8.sp,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = mutedInk
+                            color = colors.textSecondary
                         )
                     }
                 }
@@ -442,7 +435,7 @@ private fun CareerOverviewHeroCard(
                     HeroStatPill(
                         value = totalMatches.toString(),
                         label = "Played",
-                        tint = titleInk,
+                        tint = colors.textPrimary,
                         modifier = Modifier.weight(1f)
                     )
                     HeroStatPill(
@@ -499,9 +492,9 @@ private fun CareerOverviewHeroCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        LegendDotLabel("Ludo $ludoGames", ludoTint, legendInk)
-                        LegendDotLabel("Chess $chessGames", chessTint, legendInk)
-                        LegendDotLabel("Strike $strikeGames", strikeTint, legendInk)
+                        LegendDotLabel("Ludo $ludoGames", ludoTint, colors.textSecondary)
+                        LegendDotLabel("Chess $chessGames", chessTint, colors.textSecondary)
+                        LegendDotLabel("Strike $strikeGames", strikeTint, colors.textSecondary)
                     }
                 }
             }
@@ -519,7 +512,6 @@ private fun HeroStatPill(
     val colors = MorganTheme.colors
     val pillBg = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surfaceElevated
     val pillBorder = if (colors.isDark) Color.White.copy(alpha = 0.09f) else colors.hairline
-    val labelInk = if (colors.isDark) Color(0xFFAAB2C4) else colors.textSecondary
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
@@ -541,7 +533,7 @@ private fun HeroStatPill(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            color = labelInk,
+            color = colors.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -748,14 +740,14 @@ private fun ChessStatsCard(
                 symbol = "!!",
                 count = stats.brilliantMoves,
                 label = "Brilliant",
-                tint = if (colors.isDark) Color(0xFF22D3EE) else Color(0xFF0E7490),
+                tint = if (colors.isDark) Color.hsl(188f, 0.86f, 0.53f) else Color.hsl(192f, 0.82f, 0.31f),
                 modifier = Modifier.weight(1f)
             )
             MoveQualityChip(
                 symbol = "!",
                 count = stats.greatMoves,
                 label = "Great",
-                tint = if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF1D4ED8),
+                tint = if (colors.isDark) Color.hsl(213f, 0.94f, 0.68f) else Color.hsl(224f, 0.76f, 0.48f),
                 modifier = Modifier.weight(1f)
             )
             MoveQualityChip(
@@ -780,7 +772,7 @@ private fun ChessStatsCard(
                 Text(
                     text = "? ${stats.mistakes} Mistakes",
                     style = MaterialTheme.typography.labelSmall.withTabularDigits(),
-                    color = Color(0xFFF97316)
+                    color = Color.hsl(25f, 0.95f, 0.53f)
                 )
                 Text(
                     text = "?? ${stats.blunders} Blunders",

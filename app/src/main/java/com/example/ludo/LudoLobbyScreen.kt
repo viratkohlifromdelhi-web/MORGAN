@@ -94,6 +94,7 @@ import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.RoomDjPalette
 import com.example.ui.components.RoomDjSheet
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganTheme
@@ -192,6 +193,7 @@ fun LudoLobbyScreen(
 ) {
     val colors = MorganTheme.colors
     val selectedBoardTheme by LudoBoardThemePrefs.selectedTheme.collectAsStateWithLifecycle()
+    // B-19 deferred: LocalClipboard requires Compose UI 1.8+ (current composeBom = 2024.09.00 is 1.7.x).
     val clipboard = LocalClipboardManager.current
     var showInviteSheet by remember { mutableStateOf(false) }
     var showSnakesInviteSheet by remember { mutableStateOf(false) }
@@ -1068,13 +1070,9 @@ fun LudoLobbyScreen(
                                                 color = colors.textSecondary
                                             )
                                         }
-                                        Switch(
+                                        com.example.ui.components.NothingToggleSwitch(
                                             checked = lobbyState.allowCustomDiceForAll,
                                             onCheckedChange = onToggleCustomDiceForAll,
-                                            colors = SwitchDefaults.colors(
-                                                checkedThumbColor = colors.onPrimary,
-                                                checkedTrackColor = colors.primary
-                                            ),
                                             modifier = Modifier.testTag("ludo_party_custom_dice_switch")
                                         )
                                     }
@@ -1129,8 +1127,8 @@ fun LudoLobbyScreen(
                                     label = { Text(stringResource(R.string.ludo_room_code_label)) },
                                     placeholder = { Text("e.g. 4829") },
                                     singleLine = true,
-                                    textStyle = MaterialTheme.typography.headlineSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                    textStyle = MaterialTheme.typography.headlineSmall.withTabularDigits().copy(
+                                        fontFamily = GeistMonoFontFamily,
                                         letterSpacing = 10.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         textAlign = TextAlign.Center,
@@ -1209,8 +1207,8 @@ fun LudoLobbyScreen(
                             ) {
                                 Text(
                                     text = roomCode,
-                                    style = MaterialTheme.typography.headlineLarge.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.headlineLarge.withTabularDigits().copy(
+                                        fontFamily = GeistMonoFontFamily,
                                         fontWeight = FontWeight.Black,
                                         letterSpacing = 6.sp
                                     ),

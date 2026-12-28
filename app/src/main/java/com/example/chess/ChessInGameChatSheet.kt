@@ -592,7 +592,7 @@ fun ChessInGameChatSheet(
                             .padding(top = 6.dp, bottom = 2.dp)
                             .height(36.dp)
                     ) {
-                        items(CHESS_QUICK_CHIPS) { chip ->
+                        items(CHESS_QUICK_CHIPS, key = { it }) { chip ->
                             Surface(
                                 onClick = { sendNow(overrideText = chip) },
                                 shape = RoundedCornerShape(50),

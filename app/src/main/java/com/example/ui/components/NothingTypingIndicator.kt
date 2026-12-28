@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -200,7 +201,9 @@ fun NothingGlyphTypingPill(
     testTag: String = "docked_typing_indicator_pill"
 ) {
     val tokens = nothingTokensFor(MorganTheme.colors.isDark)
-    val displayLabel = rememberNothingTypingLabel(members, labelOverride)
+    val displayLabel = remember(members, labelOverride) {
+        formatNothingTypingLabel(members, labelOverride)
+    }
 
     AnimatedVisibility(
         visible = visible && displayLabel.isNotBlank(),
@@ -275,7 +278,7 @@ fun NothingGlyphTypingPill(
     }
 }
 
-private fun rememberNothingTypingLabel(
+private fun formatNothingTypingLabel(
     members: List<DockedTypingMember>,
     override: String?
 ): String {

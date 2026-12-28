@@ -64,7 +64,7 @@ internal fun GamesTicket(active: Boolean, onOpen: () -> Unit, onAdmin: (() -> Un
         }
     }
     CompositionLocalProvider(LocalViewConfiguration provides if (onAdmin == null) system else hold) {
-        Row(
+        Box(
             modifier = Modifier
                 .testTag("header_ludo_button")
                 .semantics(mergeDescendants = true) {
@@ -72,43 +72,51 @@ internal fun GamesTicket(active: Boolean, onOpen: () -> Unit, onAdmin: (() -> Un
                     role = Role.Button
                     selected = active
                 }
+                .heightIn(min = 48.dp)
+                .wrapContentWidth()
+                .clip(CircleShape)
                 .morganBounceCombinedClick(
                     pressedScale = if (quiet) 1f else .95f,
                     playSound = true,
                     onClick = onOpen,
                     onLongClick = onAdmin
-                )
-                .height(38.dp)
-                .wrapContentWidth()
-                .clip(CircleShape)
-                .background(finish)
-                .border(1.dp, Color.White.copy(.22f), CircleShape)
-                .padding(horizontal = if (compact) 12.dp else 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Canvas(Modifier.size(16.dp).graphicsLayer {
-                rotationZ = -12f - 96f * (1f - turn.value)
-            }) {
-                drawRoundRect(ink, cornerRadius = CornerRadius(size.width * .24f))
-                val pip = if (cinematic) c.primary else if (dark) Color(0xFFFFE1A6) else Color(0xFF442D23)
-                for (i in 0..4) {
-                    val x = if (i == 4) .5f else if (i % 2 == 0) .27f else .73f
-                    val y = if (i == 4) .5f else if (i < 2) .27f else .73f
-                    drawCircle(pip, size.width * .075f, Offset(x * size.width, y * size.height))
-                }
-            }
-            if (!compact) Text(
-                text = "Games",
-                color = ink,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
                 ),
-                maxLines = 1,
-                softWrap = false
-            )
-            if (active) Box(Modifier.size(6.dp).background(ink, CircleShape))
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                modifier = Modifier
+                    .height(38.dp)
+                    .wrapContentWidth()
+                    .clip(CircleShape)
+                    .background(finish)
+                    .border(1.dp, if (cinematic) c.textPrimary.copy(alpha = 0.20f) else if (dark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.14f), CircleShape)
+                    .padding(horizontal = if (compact) 12.dp else 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Canvas(Modifier.size(16.dp).graphicsLayer {
+                    rotationZ = -12f - 96f * (1f - turn.value)
+                }) {
+                    drawRoundRect(ink, cornerRadius = CornerRadius(size.width * .24f))
+                    val pip = if (cinematic) c.primary else if (dark) c.secondary else c.surfaceElevated
+                    for (i in 0..4) {
+                        val x = if (i == 4) .5f else if (i % 2 == 0) .27f else .73f
+                        val y = if (i == 4) .5f else if (i < 2) .27f else .73f
+                        drawCircle(pip, size.width * .075f, Offset(x * size.width, y * size.height))
+                    }
+                }
+                if (!compact) Text(
+                    text = "Games",
+                    color = ink,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    maxLines = 1,
+                    softWrap = false
+                )
+                if (active) Box(Modifier.size(6.dp).background(ink, CircleShape))
+            }
         }
     }
 }

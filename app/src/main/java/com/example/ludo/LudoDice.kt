@@ -42,6 +42,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Shader
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import com.example.games.GameHaptics
 import com.example.games.GameSoundEngine
 import com.example.ui.theme.LocalReducedMotion
@@ -159,20 +166,141 @@ private val PIP_UNIT_CIRCLE_Y = FloatArray(PIP_POLYGON_SEGMENTS) { i ->
     sin(2.0 * PI * i / PIP_POLYGON_SEGMENTS).toFloat()
 }
 
-private data class VisibleProjectedFace(
-    val face: CubeFaceDef,
-    val v0: Vec3,
-    val v1: Vec3,
-    val v2: Vec3,
-    val v3: Vec3,
-    val p0: Offset,
-    val p1: Offset,
-    val p2: Offset,
-    val p3: Offset,
-    val avgZ: Float,
-    val normalZ: Float,
-    val lightFactor: Float
-)
+private class MutableVec3(var x: Float = 0f, var y: Float = 0f, var z: Float = 0f) {
+    fun set(nx: Float, ny: Float, nz: Float) {
+        x = nx
+        y = ny
+        z = nz
+    }
+}
+
+private class VisibleFaceSlot {
+    var face: CubeFaceDef = CUBE_FACES[0]
+    var v0: MutableVec3 = MutableVec3()
+    var v1: MutableVec3 = MutableVec3()
+    var v2: MutableVec3 = MutableVec3()
+    var v3: MutableVec3 = MutableVec3()
+    var p0x: Float = 0f
+    var p0y: Float = 0f
+    var p1x: Float = 0f
+    var p1y: Float = 0f
+    var p2x: Float = 0f
+    var p2y: Float = 0f
+    var p3x: Float = 0f
+    var p3y: Float = 0f
+    var avgZ: Float = 0f
+    var normalZ: Float = 0f
+    var lightFactor: Float = 0f
+}
+
+private class FaceGradientCache {
+    var c0: Int = 0
+    var c1: Int = 0
+    var shader: LinearGradient? = null
+    val matrix = Matrix()
+}
+
+private class DiceCubeScratchBuffer {
+    val rotated = Array(8) { MutableVec3() }
+    val projX = FloatArray(8)
+    val projY = FloatArray(8)
+    val faceSlots = Array(3) { VisibleFaceSlot() }
+    val visibleOrder = IntArray(3)
+    val shellPath = Path()
+    val platePath = Path()
+    val pipPath = Path()
+    val tmpCenter = MutableVec3()
+    val tmpShadowCenter = MutableVec3()
+    val tmpGlintCenter = MutableVec3()
+    val tmpWorldPt = MutableVec3()
+    val platePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.FILL
+    }
+    val faceGradients = Array(6) { FaceGradientCache() }
+
+    private var cachedShellStrokeWidth = -1f
+    private var cachedShellStroke = Stroke(width = 1f, join = StrokeJoin.Round)
+    private var cachedPlateStrokeWidth = -1f
+    private var cachedPlateStroke = Stroke(width = 1f, join = StrokeJoin.Round)
+    private var cachedNeutralStrokeWidth = -1f
+    private var cachedNeutralStroke = Stroke(width = 1f)
+
+    fun shellStroke(width: Float): Stroke {
+        if (cachedShellStrokeWidth != width) {
+            cachedShellStrokeWidth = width
+            cachedShellStroke = Stroke(width = width, join = StrokeJoin.Round)
+        }
+        return cachedShellStroke
+    }
+
+    fun plateStroke(width: Float): Stroke {
+        if (cachedPlateStrokeWidth != width) {
+            cachedPlateStrokeWidth = width
+            cachedPlateStroke = Stroke(width = width, join = StrokeJoin.Round)
+        }
+        return cachedPlateStroke
+    }
+
+    fun neutralStroke(width: Float): Stroke {
+        if (cachedNeutralStrokeWidth != width) {
+            cachedNeutralStrokeWidth = width
+            cachedNeutralStroke = Stroke(width = width)
+        }
+        return cachedNeutralStroke
+    }
+
+    fun updatePlateGradient(faceIndex: Int, c0: Int, c1: Int, p0x: Float, p0y: Float, p2x: Float, p2y: Float): LinearGradient {
+        val cache = faceGradients[faceIndex.coerceIn(0, 5)]
+        var shader = cache.shader
+        if (shader == null || cache.c0 != c0 || cache.c1 != c1) {
+            cache.c0 = c0
+            cache.c1 = c1
+            shader = LinearGradient(0f, 0f, 1f, 0f, c0, c1, Shader.TileMode.CLAMP)
+            cache.shader = shader
+        }
+        val dx = p2x - p0x
+        val dy = p2y - p0y
+        val len = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+        val angleDeg = (kotlin.math.atan2(dy.toDouble(), dx.toDouble()) * (180.0 / PI)).toFloat()
+        cache.matrix.reset()
+        cache.matrix.setScale(len, len)
+        cache.matrix.postRotate(angleDeg)
+        cache.matrix.postTranslate(p0x, p0y)
+        shader.setLocalMatrix(cache.matrix)
+        return shader
+    }
+
+    // Cached ready & special halo brushes to avoid per-frame RadialGradient allocations
+    var cachedHaloColor: Color = Color.Unspecified
+    var cachedHaloAlpha: Float = -1f
+    var cachedHaloCx: Float = -1f
+    var cachedHaloCy: Float = -1f
+    var cachedHaloRadius: Float = -1f
+    var cachedHaloBrush: Brush? = null
+
+    fun haloBrush(color: Color, alpha: Float, cx: Float, cy: Float, radius: Float): Brush {
+        val prev = cachedHaloBrush
+        if (prev != null &&
+            cachedHaloColor == color &&
+            abs(cachedHaloAlpha - alpha) < 0.01f &&
+            abs(cachedHaloCx - cx) < 0.5f &&
+            abs(cachedHaloCy - cy) < 0.5f &&
+            abs(cachedHaloRadius - radius) < 0.5f
+        ) {
+            return prev
+        }
+        cachedHaloColor = color
+        cachedHaloAlpha = alpha
+        cachedHaloCx = cx
+        cachedHaloCy = cy
+        cachedHaloRadius = radius
+        return Brush.radialGradient(
+            colors = listOf(color.copy(alpha = alpha), color.copy(alpha = 0f)),
+            center = Offset(cx, cy),
+            radius = radius.coerceAtLeast(1f)
+        ).also { cachedHaloBrush = it }
+    }
+}
 
 /**
  * Target resting Euler angles `(rotX, rotY)` in degrees that bring [face] straight forward
@@ -230,91 +358,127 @@ internal fun buildDeceleratingTumbleSequence(
     return result
 }
 
-private fun rotatePoint(
+private fun rotatePointInto(
     v: Vec3,
     cosX: Float, sinX: Float,
     cosY: Float, sinY: Float,
-    cosZ: Float, sinZ: Float
-): Vec3 {
+    cosZ: Float, sinZ: Float,
+    out: MutableVec3
+) {
     val y1 = v.y * cosX - v.z * sinX
     val z1 = v.y * sinX + v.z * cosX
     val x2 = v.x * cosY + z1 * sinY
     val z2 = -v.x * sinY + z1 * cosY
     val x3 = x2 * cosZ - y1 * sinZ
     val y3 = x2 * sinZ + y1 * cosZ
-    return Vec3(x3, y3, z2)
+    out.set(x3, y3, z2)
 }
 
-private fun projectPoint(v: Vec3, cx: Float, cy: Float, halfSize: Float): Offset {
-    val persp = CUBE_CAMERA_DIST / (CUBE_CAMERA_DIST - v.z)
-    return Offset(cx + v.x * halfSize * persp, cy + v.y * halfSize * persp)
+private fun projectX(x: Float, z: Float, cx: Float, halfSize: Float): Float {
+    val persp = CUBE_CAMERA_DIST / (CUBE_CAMERA_DIST - z)
+    return cx + x * halfSize * persp
 }
 
-private fun bilerp3D(v0: Vec3, v1: Vec3, v2: Vec3, v3: Vec3, s: Float, t: Float): Vec3 {
+private fun projectY(y: Float, z: Float, cy: Float, halfSize: Float): Float {
+    val persp = CUBE_CAMERA_DIST / (CUBE_CAMERA_DIST - z)
+    return cy + y * halfSize * persp
+}
+
+private fun bilerp3DInto(
+    v0: MutableVec3, v1: MutableVec3, v2: MutableVec3, v3: MutableVec3,
+    s: Float, t: Float,
+    out: MutableVec3
+) {
     val topX = v0.x + (v1.x - v0.x) * s
     val topY = v0.y + (v1.y - v0.y) * s
     val topZ = v0.z + (v1.z - v0.z) * s
     val botX = v3.x + (v2.x - v3.x) * s
     val botY = v3.y + (v2.y - v3.y) * s
     val botZ = v3.z + (v2.z - v3.z) * s
-    return Vec3(
+    out.set(
         topX + (botX - topX) * t,
         topY + (botY - topY) * t,
         topZ + (botZ - topZ) * t
     )
 }
 
-private fun bilerp2D(p0: Offset, p1: Offset, p2: Offset, p3: Offset, s: Float, t: Float): Offset {
-    val topX = p0.x + (p1.x - p0.x) * s
-    val topY = p0.y + (p1.y - p0.y) * s
-    val botX = p3.x + (p2.x - p3.x) * s
-    val botY = p3.y + (p2.y - p3.y) * s
-    return Offset(
-        topX + (botX - topX) * t,
-        topY + (botY - topY) * t
-    )
+private fun bilerp2DX(p0x: Float, p1x: Float, p2x: Float, p3x: Float, s: Float, t: Float): Float {
+    val topX = p0x + (p1x - p0x) * s
+    val botX = p3x + (p2x - p3x) * s
+    return topX + (botX - topX) * t
+}
+
+private fun bilerp2DY(p0y: Float, p1y: Float, p2y: Float, p3y: Float, s: Float, t: Float): Float {
+    val topY = p0y + (p1y - p0y) * s
+    val botY = p3y + (p2y - p3y) * s
+    return topY + (botY - topY) * t
 }
 
 private fun buildRoundedQuadPath(
     path: Path,
-    p0: Offset,
-    p1: Offset,
-    p2: Offset,
-    p3: Offset,
+    p0x: Float, p0y: Float,
+    p1x: Float, p1y: Float,
+    p2x: Float, p2y: Float,
+    p3x: Float, p3y: Float,
     inset: Float,
     roundFrac: Float
 ) {
-    val q0 = if (inset > 0f) bilerp2D(p0, p1, p2, p3, inset, inset) else p0
-    val q1 = if (inset > 0f) bilerp2D(p0, p1, p2, p3, 1f - inset, inset) else p1
-    val q2 = if (inset > 0f) bilerp2D(p0, p1, p2, p3, 1f - inset, 1f - inset) else p2
-    val q3 = if (inset > 0f) bilerp2D(p0, p1, p2, p3, inset, 1f - inset) else p3
+    val q0x: Float
+    val q0y: Float
+    val q1x: Float
+    val q1y: Float
+    val q2x: Float
+    val q2y: Float
+    val q3x: Float
+    val q3y: Float
+    if (inset > 0f) {
+        val inv = 1f - inset
+        q0x = bilerp2DX(p0x, p1x, p2x, p3x, inset, inset)
+        q0y = bilerp2DY(p0y, p1y, p2y, p3y, inset, inset)
+        q1x = bilerp2DX(p0x, p1x, p2x, p3x, inv, inset)
+        q1y = bilerp2DY(p0y, p1y, p2y, p3y, inv, inset)
+        q2x = bilerp2DX(p0x, p1x, p2x, p3x, inv, inv)
+        q2y = bilerp2DY(p0y, p1y, p2y, p3y, inv, inv)
+        q3x = bilerp2DX(p0x, p1x, p2x, p3x, inset, inv)
+        q3y = bilerp2DY(p0y, p1y, p2y, p3y, inset, inv)
+    } else {
+        q0x = p0x; q0y = p0y
+        q1x = p1x; q1y = p1y
+        q2x = p2x; q2y = p2y
+        q3x = p3x; q3y = p3y
+    }
 
-    fun lerpPt(a: Offset, b: Offset, t: Float): Offset =
-        Offset(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
-
-    val s01 = lerpPt(q0, q1, roundFrac)
-    val e01 = lerpPt(q1, q0, roundFrac)
-    val s12 = lerpPt(q1, q2, roundFrac)
-    val e12 = lerpPt(q2, q1, roundFrac)
-    val s23 = lerpPt(q2, q3, roundFrac)
-    val e23 = lerpPt(q3, q2, roundFrac)
-    val s30 = lerpPt(q3, q0, roundFrac)
-    val e30 = lerpPt(q0, q3, roundFrac)
+    val s01x = q0x + (q1x - q0x) * roundFrac
+    val s01y = q0y + (q1y - q0y) * roundFrac
+    val e01x = q1x + (q0x - q1x) * roundFrac
+    val e01y = q1y + (q0y - q1y) * roundFrac
+    val s12x = q1x + (q2x - q1x) * roundFrac
+    val s12y = q1y + (q2y - q1y) * roundFrac
+    val e12x = q2x + (q1x - q2x) * roundFrac
+    val e12y = q2y + (q1y - q2y) * roundFrac
+    val s23x = q2x + (q3x - q2x) * roundFrac
+    val s23y = q2y + (q3y - q2y) * roundFrac
+    val e23x = q3x + (q2x - q3x) * roundFrac
+    val e23y = q3y + (q2y - q3y) * roundFrac
+    val s30x = q3x + (q0x - q3x) * roundFrac
+    val s30y = q3y + (q0y - q3y) * roundFrac
+    val e30x = q0x + (q3x - q0x) * roundFrac
+    val e30y = q0y + (q3y - q0y) * roundFrac
 
     path.reset()
-    path.moveTo(s01.x, s01.y)
-    path.lineTo(e01.x, e01.y)
-    path.quadraticTo(q1.x, q1.y, s12.x, s12.y)
-    path.lineTo(e12.x, e12.y)
-    path.quadraticTo(q2.x, q2.y, s23.x, s23.y)
-    path.lineTo(e23.x, e23.y)
-    path.quadraticTo(q3.x, q3.y, s30.x, s30.y)
-    path.lineTo(e30.x, e30.y)
-    path.quadraticTo(q0.x, q0.y, s01.x, s01.y)
+    path.moveTo(s01x, s01y)
+    path.lineTo(e01x, e01y)
+    path.quadraticTo(q1x, q1y, s12x, s12y)
+    path.lineTo(e12x, e12y)
+    path.quadraticTo(q2x, q2y, s23x, s23y)
+    path.lineTo(e23x, e23y)
+    path.quadraticTo(q3x, q3y, s30x, s30y)
+    path.lineTo(e30x, e30y)
+    path.quadraticTo(q0x, q0y, s01x, s01y)
     path.close()
 }
 
-private fun faceLighting(v0: Vec3, v1: Vec3, v3: Vec3): Pair<Float, Float> {
+private fun faceNormalZ(v0: MutableVec3, v1: MutableVec3, v3: MutableVec3): Float {
     val ux = v1.x - v0.x
     val uy = v1.y - v0.y
     val uz = v1.z - v0.z
@@ -325,16 +489,26 @@ private fun faceLighting(v0: Vec3, v1: Vec3, v3: Vec3): Pair<Float, Float> {
     val ny = uz * vx - ux * vz
     val nz = ux * vy - uy * vx
     val len = sqrt(nx * nx + ny * ny + nz * nz)
-    if (len <= 1e-5f) return 0f to 0.5f
+    return if (len <= 1e-5f) 0f else nz / len
+}
+
+private fun faceLightFactor(v0: MutableVec3, v1: MutableVec3, v3: MutableVec3): Float {
+    val ux = v1.x - v0.x
+    val uy = v1.y - v0.y
+    val uz = v1.z - v0.z
+    val vx = v3.x - v0.x
+    val vy = v3.y - v0.y
+    val vz = v3.z - v0.z
+    val nx = uy * vz - uz * vy
+    val ny = uz * vx - ux * vz
+    val nz = ux * vy - uy * vx
+    val len = sqrt(nx * nx + ny * ny + nz * nz)
+    if (len <= 1e-5f) return 0.5f
     val nnx = nx / len
     val nny = ny / len
     val nnz = nz / len
     // Soft studio key light from slightly top-left-front.
-    val lx = -0.26f
-    val ly = -0.34f
-    val lz = 0.90f
-    val dot = (nnx * lx + nny * ly + nnz * lz).coerceIn(0f, 1f)
-    return nnz to dot
+    return (nnx * -0.26f + nny * -0.34f + nnz * 0.90f).coerceIn(0f, 1f)
 }
 
 /**
@@ -394,8 +568,10 @@ fun Ludo3DTumbleDice(
     val rotY = remember { Animatable(initialTarget.second) }
     val rotZ = remember { Animatable(0f) }
     val hopScale = remember { Animatable(1f) }
+    val settleShake = remember { Animatable(0f) }
     val bouncePhase = remember { mutableFloatStateOf(0f) }
     val specialGlowAlpha = remember { Animatable(0f) }
+    val scratch = remember { DiceCubeScratchBuffer() }
     var wasSpinning by remember { mutableStateOf(false) }
 
     val specialFace = if (highlightOneAsSpecial) 1 else 6
@@ -480,6 +656,13 @@ fun Ludo3DTumbleDice(
                                 )
                             )
                         }
+                        launch {
+                            settleShake.snapTo(1f)
+                            settleShake.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                            )
+                        }
                         if (isSpecial) {
                             launch {
                                 specialGlowAlpha.snapTo(0.95f)
@@ -498,6 +681,7 @@ fun Ludo3DTumbleDice(
                     rotZ.snapTo(0f)
                     bouncePhase.floatValue = 0f
                     hopScale.snapTo(1f)
+                    settleShake.snapTo(0f)
                     specialGlowAlpha.snapTo(if (isSpecial) 0.48f else 0f)
                 }
             } else {
@@ -507,6 +691,7 @@ fun Ludo3DTumbleDice(
                 rotZ.snapTo(0f)
                 bouncePhase.floatValue = 0f
                 hopScale.snapTo(1f)
+                settleShake.snapTo(0f)
                 specialGlowAlpha.snapTo(0f)
             }
         }
@@ -553,7 +738,13 @@ fun Ludo3DTumbleDice(
                 .graphicsLayer { clip = false }
         ) {
             val canvasMin = size.minDimension
-            val cx = size.width * 0.5f
+            val shakeP = settleShake.value
+            val shakeOffsetX = if (shakeP > 0.01f) {
+                sin((1f - shakeP) * 20f) * shakeP * 1.15.dp.toPx()
+            } else {
+                0f
+            }
+            val cx = size.width * 0.5f + shakeOffsetX
             val cyBase = size.height * 0.5f
             val liftFactor = if (spinning) bouncePhase.floatValue else 0f
             val liftPx = liftFactor * 2.2.dp.toPx()
@@ -565,37 +756,48 @@ fun Ludo3DTumbleDice(
             val cubeHalf = baseHalf * effectiveScale
             val frontFaceHalf = cubeHalf * (CUBE_CAMERA_DIST / (CUBE_CAMERA_DIST - 1f))
 
-            // Grounded oval contact shadow beneath the cube.
-            val shadowWidth = frontFaceHalf * (1.82f - 0.30f * liftFactor)
-            val shadowHeight = (frontFaceHalf * 0.38f * (1f - 0.24f * liftFactor)).coerceAtLeast(3.dp.toPx())
+            // Dual-layer ambient table contact shadow beneath the cube.
+            val shadowWidth = frontFaceHalf * (1.88f - 0.28f * liftFactor)
+            val shadowHeight = (frontFaceHalf * 0.42f * (1f - 0.22f * liftFactor)).coerceAtLeast(3.dp.toPx())
             val shadowCenterY = cyBase + frontFaceHalf * (1.06f + 0.14f * liftFactor)
-            val shadowAlpha = (0.34f - 0.13f * liftFactor).coerceIn(0.14f, 0.38f) * diceAlpha
+            val ambientAlpha = (0.20f - 0.08f * liftFactor).coerceIn(0.08f, 0.24f) * diceAlpha
+            val coreAlpha = (0.34f - 0.13f * liftFactor).coerceIn(0.14f, 0.38f) * diceAlpha
             drawOval(
-                color = Color.Black.copy(alpha = shadowAlpha),
-                topLeft = Offset(cx - shadowWidth * 0.5f, shadowCenterY - shadowHeight * 0.5f),
-                size = Size(shadowWidth, shadowHeight)
+                color = Color.Black.copy(alpha = ambientAlpha),
+                topLeft = Offset(cx - shadowWidth * 0.56f, shadowCenterY - shadowHeight * 0.62f),
+                size = Size(shadowWidth * 1.12f, shadowHeight * 1.24f)
+            )
+            drawOval(
+                color = Color.Black.copy(alpha = coreAlpha),
+                topLeft = Offset(cx - shadowWidth * 0.42f, shadowCenterY - shadowHeight * 0.38f),
+                size = Size(shadowWidth * 0.84f, shadowHeight * 0.76f)
             )
 
-            // Soft outer halo behind the bonus face when settled (6 in Ludo, 1 in Snakes).
+            // Breathing turn-ready aura (zero extra InfiniteTransition — rides existing readyScale).
+            val canRollNow = canRoll && !spinning
             if (isSpecialSettled && specialGlowAlpha.value > 0.02f) {
                 val haloColor = if (highlightOneAsSpecial) CRIMSON_ONE_PIP else GOLD_SIX_HALO
                 val haloR = frontFaceHalf * 1.38f
+                val haloAlpha = 0.50f * specialGlowAlpha.value * diceAlpha
                 drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            haloColor.copy(alpha = 0.50f * specialGlowAlpha.value * diceAlpha),
-                            haloColor.copy(alpha = 0f)
-                        ),
-                        center = Offset(cx, cy),
-                        radius = haloR
-                    ),
+                    brush = scratch.haloBrush(haloColor, haloAlpha, cx, cy, haloR),
                     center = Offset(cx, cy),
                     radius = haloR
+                )
+            } else if (canRollNow && !reducedMotion && !pauseIdleAnimations) {
+                val readyFrac = ((readyScale - 1f) / 0.045f).coerceIn(0f, 1f)
+                val readyHaloR = frontFaceHalf * (1.28f + 0.10f * readyFrac)
+                val readyHaloAlpha = (0.16f + 0.18f * readyFrac) * diceAlpha
+                drawCircle(
+                    brush = scratch.haloBrush(accentColor, readyHaloAlpha, cx, cy, readyHaloR),
+                    center = Offset(cx, cy),
+                    radius = readyHaloR
                 )
             }
 
             // ONE unified true 3D rounded cube for tumbling, landing ease, AND resting outcome.
             drawProjected3DCube(
+                scratch = scratch,
                 cx = cx,
                 cy = cy,
                 halfSize = cubeHalf,
@@ -603,7 +805,7 @@ fun Ludo3DTumbleDice(
                 rotYDeg = rotY.value,
                 rotZDeg = rotZ.value,
                 showNeutralEmblem = showNeutral,
-                highlightCanRoll = canRoll && !spinning,
+                highlightCanRoll = canRollNow,
                 highlightSpecialFace = isSpecialSettled,
                 tintBody = tintBody,
                 accentColor = accentColor,
@@ -617,6 +819,7 @@ fun Ludo3DTumbleDice(
 }
 
 private fun DrawScope.drawProjected3DCube(
+    scratch: DiceCubeScratchBuffer,
     cx: Float,
     cy: Float,
     halfSize: Float,
@@ -643,53 +846,78 @@ private fun DrawScope.drawProjected3DCube(
     val cosZ = cos(rz)
     val sinZ = sin(rz)
 
-    val rotated = Array(8) { i -> rotatePoint(CUBE_VERTICES[i], cosX, sinX, cosY, sinY, cosZ, sinZ) }
-    val projected = Array(8) { i -> projectPoint(rotated[i], cx, cy, halfSize) }
+    val rotated = scratch.rotated
+    val projX = scratch.projX
+    val projY = scratch.projY
+    for (i in 0 until 8) {
+        val rv = rotated[i]
+        rotatePointInto(CUBE_VERTICES[i], cosX, sinX, cosY, sinY, cosZ, sinZ, rv)
+        projX[i] = projectX(rv.x, rv.z, cx, halfSize)
+        projY[i] = projectY(rv.y, rv.z, cy, halfSize)
+    }
 
-    val visibleFaces = ArrayList<VisibleProjectedFace>(3)
-    for (face in CUBE_FACES) {
+    val faceSlots = scratch.faceSlots
+    val visibleOrder = scratch.visibleOrder
+    var visibleCount = 0
+    for (faceIdx in CUBE_FACES.indices) {
+        val face = CUBE_FACES[faceIdx]
         val i0 = face.vIdx[0]
         val i1 = face.vIdx[1]
         val i2 = face.vIdx[2]
         val i3 = face.vIdx[3]
-        val p0 = projected[i0]
-        val p1 = projected[i1]
-        val p2 = projected[i2]
-        val p3 = projected[i3]
+        val p0x = projX[i0]; val p0y = projY[i0]
+        val p1x = projX[i1]; val p1y = projY[i1]
+        val p2x = projX[i2]; val p2y = projY[i2]
+        val p3x = projX[i3]; val p3y = projY[i3]
         // 2D screen cross product back-face culling (clockwise winding visible => cross > 0)
-        val cross = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x)
-        if (cross <= 0f) continue
+        val cross = (p1x - p0x) * (p2y - p0y) - (p1y - p0y) * (p2x - p0x)
+        if (cross <= 0f || visibleCount >= 3) continue
 
         val v0 = rotated[i0]
         val v1 = rotated[i1]
         val v2 = rotated[i2]
         val v3 = rotated[i3]
-        val avgZ = (v0.z + v1.z + v2.z + v3.z) * 0.25f
-        val (normalZ, lightFactor) = faceLighting(v0, v1, v3)
-        visibleFaces.add(
-            VisibleProjectedFace(
-                face = face,
-                v0 = v0, v1 = v1, v2 = v2, v3 = v3,
-                p0 = p0, p1 = p1, p2 = p2, p3 = p3,
-                avgZ = avgZ,
-                normalZ = normalZ,
-                lightFactor = lightFactor
-            )
-        )
+        val slot = faceSlots[visibleCount]
+        slot.face = face
+        slot.v0 = v0; slot.v1 = v1; slot.v2 = v2; slot.v3 = v3
+        slot.p0x = p0x; slot.p0y = p0y
+        slot.p1x = p1x; slot.p1y = p1y
+        slot.p2x = p2x; slot.p2y = p2y
+        slot.p3x = p3x; slot.p3y = p3y
+        slot.avgZ = (v0.z + v1.z + v2.z + v3.z) * 0.25f
+        slot.normalZ = faceNormalZ(v0, v1, v3)
+        slot.lightFactor = faceLightFactor(v0, v1, v3)
+        visibleOrder[visibleCount] = visibleCount
+        visibleCount++
     }
 
-    // Painter's depth sort: back-most visible face drawn first.
-    visibleFaces.sortBy { it.avgZ }
+    // Zero-allocation insertion sort (max 3 visible faces): back-most drawn first.
+    for (i in 1 until visibleCount) {
+        val keyIdx = visibleOrder[i]
+        val keyZ = faceSlots[keyIdx].avgZ
+        var j = i - 1
+        while (j >= 0 && faceSlots[visibleOrder[j]].avgZ > keyZ) {
+            visibleOrder[j + 1] = visibleOrder[j]
+            j--
+        }
+        visibleOrder[j + 1] = keyIdx
+    }
 
-    val shellPath = Path()
-    val platePath = Path()
-    val pipPath = Path()
-    val shellSealStroke = 1.6.dp.toPx()
-    val plateBorderWidth = if (highlightCanRoll || highlightSpecialFace) 1.7.dp.toPx() else 1.0.dp.toPx()
+    val shellPath = scratch.shellPath
+    val platePath = scratch.platePath
+    val pipPath = scratch.pipPath
+    val shellSealStroke = scratch.shellStroke(1.6.dp.toPx())
+    val plateStroke = scratch.plateStroke(if (highlightCanRoll || highlightSpecialFace) 1.7.dp.toPx() else 1.0.dp.toPx())
+    val neutralRingStroke = scratch.neutralStroke(1.6.dp.toPx())
+    val tmpCenter = scratch.tmpCenter
+    val tmpShadowCenter = scratch.tmpShadowCenter
+    val tmpGlintCenter = scratch.tmpGlintCenter
+    val tmpWorldPt = scratch.tmpWorldPt
 
-    for (item in visibleFaces) {
+    for (orderPos in 0 until visibleCount) {
+        val item = faceSlots[visibleOrder[orderPos]]
         val faceVal = item.face.value
-        val isFrontMost = item === visibleFaces.last()
+        val isFrontMost = orderPos == visibleCount - 1
         val isSpecialFace = (!highlightOneAsSpecial && faceVal == 6) || (highlightOneAsSpecial && faceVal == 1)
         val shadeT = item.lightFactor.coerceIn(0f, 1f)
 
@@ -697,17 +925,19 @@ private fun DrawScope.drawProjected3DCube(
         val shellColor = if (tintBody) {
             lerp(accentDark.copy(alpha = 1f), accentColor, shadeT * 0.55f)
         } else {
-            val baseShell = if (isSpecialFace && !highlightOneAsSpecial && !showNeutralEmblem) {
+            if (isSpecialFace && !highlightOneAsSpecial && !showNeutralEmblem) {
                 lerp(Color(0xFFD5A94E), Color(0xFFF3D27C), shadeT)
             } else {
                 lerp(CUBE_SHELL_DARK, CUBE_SHELL_MID, shadeT)
             }
-            baseShell
         }.copy(alpha = alpha)
 
         buildRoundedQuadPath(
             path = shellPath,
-            p0 = item.p0, p1 = item.p1, p2 = item.p2, p3 = item.p3,
+            p0x = item.p0x, p0y = item.p0y,
+            p1x = item.p1x, p1y = item.p1y,
+            p2x = item.p2x, p2y = item.p2y,
+            p3x = item.p3x, p3y = item.p3y,
             inset = 0f,
             roundFrac = 0.16f
         )
@@ -715,10 +945,10 @@ private fun DrawScope.drawProjected3DCube(
         drawPath(
             path = shellPath,
             color = if (tintBody) Color.Black.copy(alpha = 0.34f * alpha) else CUBE_BEVEL_STROKE.copy(alpha = 0.52f * alpha),
-            style = Stroke(width = shellSealStroke, join = StrokeJoin.Round)
+            style = shellSealStroke
         )
 
-        // 2. Molded rounded face plate (IDENTICAL during tumble AND resting — zero crossfade!).
+        // 2. Molded rounded face plate (cached native LinearGradient + Matrix — zero per-frame List/Brush alloc).
         val plateStartColor: Color
         val plateEndColor: Color
         when {
@@ -731,25 +961,25 @@ private fun DrawScope.drawProjected3DCube(
                 plateEndColor = lerp(Color(0xFFE7C77C), CUBE_GOLD_TINT, shadeT)
             }
             else -> {
-                plateStartColor = lerp(Color(0xFFDCDFE8), CUBE_IVORY_LIGHT, 0.35f + 0.65f * shadeT)
-                plateEndColor = lerp(Color(0xFFC8CDD9), CUBE_IVORY_SHADE, 0.35f + 0.65f * shadeT)
+                plateStartColor = lerp(Color(0xFFE2E0DA), CUBE_IVORY_LIGHT, 0.38f + 0.62f * shadeT)
+                plateEndColor = lerp(Color(0xFFCBC9C3), CUBE_IVORY_SHADE, 0.38f + 0.62f * shadeT)
             }
         }
 
         buildRoundedQuadPath(
             path = platePath,
-            p0 = item.p0, p1 = item.p1, p2 = item.p2, p3 = item.p3,
+            p0x = item.p0x, p0y = item.p0y,
+            p1x = item.p1x, p1y = item.p1y,
+            p2x = item.p2x, p2y = item.p2y,
+            p3x = item.p3x, p3y = item.p3y,
             inset = FACE_PLATE_INSET,
             roundFrac = FACE_CORNER_ROUND
         )
-        drawPath(
-            path = platePath,
-            brush = Brush.linearGradient(
-                colors = listOf(plateStartColor.copy(alpha = alpha), plateEndColor.copy(alpha = alpha)),
-                start = item.p0,
-                end = item.p2
-            )
-        )
+        val c0Argb = plateStartColor.copy(alpha = alpha).toArgb()
+        val c1Argb = plateEndColor.copy(alpha = alpha).toArgb()
+        val shader = scratch.updatePlateGradient(faceVal - 1, c0Argb, c1Argb, item.p0x, item.p0y, item.p2x, item.p2y)
+        scratch.platePaint.shader = shader
+        drawContext.canvas.nativeCanvas.drawPath(platePath.asAndroidPath(), scratch.platePaint)
 
         // Specular bevel rim highlight / accent outline.
         val rimColor = when {
@@ -760,15 +990,15 @@ private fun DrawScope.drawProjected3DCube(
             isFrontMost && highlightCanRoll ->
                 accentColor
             tintBody ->
-                Color.White.copy(alpha = 0.26f + 0.16f * shadeT)
+                Color.White.copy(alpha = 0.28f + 0.16f * shadeT)
             else ->
-                Color.White.copy(alpha = 0.35f + 0.30f * shadeT)
+                Color.White.copy(alpha = 0.40f + 0.30f * shadeT)
         }.copy(alpha = alpha)
 
         drawPath(
             path = platePath,
             color = rimColor,
-            style = Stroke(width = plateBorderWidth, join = StrokeJoin.Round)
+            style = plateStroke
         )
 
         // 3. Draw face emblem (neutral waiting target OR true 3D-projected recessed pips).
@@ -780,7 +1010,7 @@ private fun DrawScope.drawProjected3DCube(
         val vz = ((item.v3.z - item.v0.z) + (item.v2.z - item.v1.z)) * 0.25f
 
         if (showNeutralEmblem && isFrontMost) {
-            val center = bilerp3D(item.v0, item.v1, item.v2, item.v3, 0.50f, 0.50f)
+            bilerp3DInto(item.v0, item.v1, item.v2, item.v3, 0.50f, 0.50f, tmpCenter)
             val emblemColor = if (!tintBody && (0.299f * accentColor.red + 0.587f * accentColor.green + 0.114f * accentColor.blue) > 0.62f) {
                 accentDark
             } else {
@@ -788,17 +1018,19 @@ private fun DrawScope.drawProjected3DCube(
             }
             drawProjectedCircle(
                 pipPath = pipPath,
-                center = center,
+                tmpWorldPt = tmpWorldPt,
+                center = tmpCenter,
                 ux = ux, uy = uy, uz = uz,
                 vx = vx, vy = vy, vz = vz,
                 rNorm = 0.42f,
                 cx = cx, cy = cy, halfSize = halfSize,
                 color = emblemColor.copy(alpha = (if (highlightCanRoll) 0.32f else 0.20f) * alpha),
-                strokeWidth = 1.6.dp.toPx()
+                stroke = neutralRingStroke
             )
             drawProjectedCircle(
                 pipPath = pipPath,
-                center = center,
+                tmpWorldPt = tmpWorldPt,
+                center = tmpCenter,
                 ux = ux, uy = uy, uz = uz,
                 vx = vx, vy = vy, vz = vz,
                 rNorm = 0.21f,
@@ -820,30 +1052,51 @@ private fun DrawScope.drawProjected3DCube(
         }.copy(alpha = alpha * (0.82f + 0.18f * shadeT))
 
         val rNorm = if (faceVal == 1) PIP_RADIUS_ONE_NORM else PIP_RADIUS_NORM
-        val shadowAlpha = (if (tintBody) 0.36f else 0.16f) * alpha
-        val glintAlpha = (if (tintBody) 0.58f else 0.28f) * alpha
+        val shadowAlpha = (if (tintBody) 0.38f else 0.22f) * alpha
+        val bevelRimAlpha = (if (tintBody) 0.26f else 0.45f) * alpha
+        val glintAlpha = (if (tintBody) 0.62f else 0.34f) * alpha
+        val pips = FACE_PIPS[faceVal]
 
-        for (st in FACE_PIPS[faceVal]) {
-            val pipCenter = bilerp3D(item.v0, item.v1, item.v2, item.v3, st.x, st.y)
-            // Subtle recessed shadow rim shifted slightly down in the face's local +t plane.
-            val shadowCenter = Vec3(
-                x = pipCenter.x + vx * 0.025f,
-                y = pipCenter.y + vy * 0.025f,
-                z = pipCenter.z + vz * 0.025f
+        for (pIdx in pips.indices) {
+            val st = pips[pIdx]
+            bilerp3DInto(item.v0, item.v1, item.v2, item.v3, st.x, st.y, tmpCenter)
+            // Recessed bottom bevel highlight (light catches lower rim of milled dimple).
+            tmpShadowCenter.set(
+                tmpCenter.x + vx * 0.032f + ux * 0.015f,
+                tmpCenter.y + vy * 0.032f + uy * 0.015f,
+                tmpCenter.z + vz * 0.032f + uz * 0.015f
             )
             drawProjectedCircle(
                 pipPath = pipPath,
-                center = shadowCenter,
+                tmpWorldPt = tmpWorldPt,
+                center = tmpShadowCenter,
                 ux = ux, uy = uy, uz = uz,
                 vx = vx, vy = vy, vz = vz,
-                rNorm = rNorm * 1.04f,
+                rNorm = rNorm * 1.07f,
+                cx = cx, cy = cy, halfSize = halfSize,
+                color = Color.White.copy(alpha = bevelRimAlpha)
+            )
+            // Inner recessed dimple shadow shifted slightly top-left.
+            tmpShadowCenter.set(
+                tmpCenter.x - vx * 0.022f - ux * 0.012f,
+                tmpCenter.y - vy * 0.022f - uy * 0.012f,
+                tmpCenter.z - vz * 0.022f - uz * 0.012f
+            )
+            drawProjectedCircle(
+                pipPath = pipPath,
+                tmpWorldPt = tmpWorldPt,
+                center = tmpShadowCenter,
+                ux = ux, uy = uy, uz = uz,
+                vx = vx, vy = vy, vz = vz,
+                rNorm = rNorm * 1.06f,
                 cx = cx, cy = cy, halfSize = halfSize,
                 color = Color.Black.copy(alpha = shadowAlpha)
             )
-            // Main 3D-projected pip body.
+            // Main 3D-projected recessed pip body.
             drawProjectedCircle(
                 pipPath = pipPath,
-                center = pipCenter,
+                tmpWorldPt = tmpWorldPt,
+                center = tmpCenter,
                 ux = ux, uy = uy, uz = uz,
                 vx = vx, vy = vy, vz = vz,
                 rNorm = rNorm,
@@ -851,17 +1104,18 @@ private fun DrawScope.drawProjected3DCube(
                 color = pipColor
             )
             // Tiny top-left specular glint projected inside the exact same 3D plane.
-            val glintCenter = Vec3(
-                x = pipCenter.x - (ux * 0.26f + vx * 0.26f) * rNorm,
-                y = pipCenter.y - (uy * 0.26f + vy * 0.26f) * rNorm,
-                z = pipCenter.z - (uz * 0.26f + vz * 0.26f) * rNorm
+            tmpGlintCenter.set(
+                tmpCenter.x - (ux * 0.25f + vx * 0.25f) * rNorm,
+                tmpCenter.y - (uy * 0.25f + vy * 0.25f) * rNorm,
+                tmpCenter.z - (uz * 0.25f + vz * 0.25f) * rNorm
             )
             drawProjectedCircle(
                 pipPath = pipPath,
-                center = glintCenter,
+                tmpWorldPt = tmpWorldPt,
+                center = tmpGlintCenter,
                 ux = ux, uy = uy, uz = uz,
                 vx = vx, vy = vy, vz = vz,
-                rNorm = rNorm * 0.28f,
+                rNorm = rNorm * 0.27f,
                 cx = cx, cy = cy, halfSize = halfSize,
                 color = Color.White.copy(alpha = glintAlpha)
             )
@@ -871,33 +1125,35 @@ private fun DrawScope.drawProjected3DCube(
 
 private fun DrawScope.drawProjectedCircle(
     pipPath: Path,
-    center: Vec3,
+    tmpWorldPt: MutableVec3,
+    center: MutableVec3,
     ux: Float, uy: Float, uz: Float,
     vx: Float, vy: Float, vz: Float,
     rNorm: Float,
     cx: Float, cy: Float, halfSize: Float,
     color: Color,
-    strokeWidth: Float? = null
+    stroke: Stroke? = null
 ) {
     pipPath.reset()
     for (k in 0 until PIP_POLYGON_SEGMENTS) {
         val c = PIP_UNIT_CIRCLE_X[k] * rNorm
         val s = PIP_UNIT_CIRCLE_Y[k] * rNorm
-        val worldPt = Vec3(
-            x = center.x + ux * c + vx * s,
-            y = center.y + uy * c + vy * s,
-            z = center.z + uz * c + vz * s
+        tmpWorldPt.set(
+            center.x + ux * c + vx * s,
+            center.y + uy * c + vy * s,
+            center.z + uz * c + vz * s
         )
-        val screenPt = projectPoint(worldPt, cx, cy, halfSize)
+        val sx = projectX(tmpWorldPt.x, tmpWorldPt.z, cx, halfSize)
+        val sy = projectY(tmpWorldPt.y, tmpWorldPt.z, cy, halfSize)
         if (k == 0) {
-            pipPath.moveTo(screenPt.x, screenPt.y)
+            pipPath.moveTo(sx, sy)
         } else {
-            pipPath.lineTo(screenPt.x, screenPt.y)
+            pipPath.lineTo(sx, sy)
         }
     }
     pipPath.close()
-    if (strokeWidth != null) {
-        drawPath(path = pipPath, color = color, style = Stroke(width = strokeWidth))
+    if (stroke != null) {
+        drawPath(path = pipPath, color = color, style = stroke)
     } else {
         drawPath(path = pipPath, color = color)
     }

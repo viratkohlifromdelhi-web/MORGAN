@@ -1564,60 +1564,87 @@ object SnakesBoardCache {
         val warmGoldEdge = Color(0xFFF2C974)
         val brassRivet = Color(0xFFFFF0C2)
 
-        // 1. Soft offset cast shadow
-        for (i in 1..rungCount) {
-            val f = i.toFloat() / (rungCount + 1).toFloat()
-            val a = Offset(l0.x + (l1.x - l0.x) * f + shadowOffset.x, l0.y + (l1.y - l0.y) * f + shadowOffset.y)
-            val b = Offset(r0.x + (r1.x - r0.x) * f + shadowOffset.x, r0.y + (r1.y - r0.y) * f + shadowOffset.y)
-            drawLine(shadowColor, a, b, strokeWidth = rungStroke * 1.18f, cap = StrokeCap.Round)
-        }
-        drawLine(shadowColor, l0 + shadowOffset, l1 + shadowOffset, strokeWidth = railStroke * 1.18f, cap = StrokeCap.Round)
-        drawLine(shadowColor, r0 + shadowOffset, r1 + shadowOffset, strokeWidth = railStroke * 1.18f, cap = StrokeCap.Round)
-
-        // 2. Sculpted wooden cross-rungs
+        // 1. Soft ambient offset cast shadow + crisp tight contact drop shadows beneath rungs
+        val tightShadow = Offset(cell * 0.032f, cell * 0.044f)
         for (i in 1..rungCount) {
             val f = i.toFloat() / (rungCount + 1).toFloat()
             val a = Offset(l0.x + (l1.x - l0.x) * f, l0.y + (l1.y - l0.y) * f)
             val b = Offset(r0.x + (r1.x - r0.x) * f, r0.y + (r1.y - r0.y) * f)
-            drawLine(darkWoodContour, a, b, strokeWidth = rungStroke * 1.25f, cap = StrokeCap.Round)
+            drawLine(Color(0x42000000), a + shadowOffset, b + shadowOffset, strokeWidth = rungStroke * 1.24f, cap = StrokeCap.Round)
+            drawLine(Color(0x68000000), a + tightShadow, b + tightShadow, strokeWidth = rungStroke * 0.94f, cap = StrokeCap.Round)
+        }
+        drawLine(shadowColor, l0 + shadowOffset, l1 + shadowOffset, strokeWidth = railStroke * 1.20f, cap = StrokeCap.Round)
+        drawLine(shadowColor, r0 + shadowOffset, r1 + shadowOffset, strokeWidth = railStroke * 1.20f, cap = StrokeCap.Round)
+
+        // 2. Sculpted beveled wooden cross-rungs (dark contour + lower bevel + oak fill + top specular ridge)
+        for (i in 1..rungCount) {
+            val f = i.toFloat() / (rungCount + 1).toFloat()
+            val a = Offset(l0.x + (l1.x - l0.x) * f, l0.y + (l1.y - l0.y) * f)
+            val b = Offset(r0.x + (r1.x - r0.x) * f, r0.y + (r1.y - r0.y) * f)
+            drawLine(darkWoodContour, a, b, strokeWidth = rungStroke * 1.28f, cap = StrokeCap.Round)
             drawLine(
-                brush = Brush.linearGradient(colors = listOf(teakDark, honeyOak, warmGoldEdge), start = a, end = b),
+                brush = Brush.linearGradient(colors = listOf(teakDark, honeyOak, warmGoldEdge, honeyOak), start = a, end = b),
                 start = a,
                 end = b,
-                strokeWidth = rungStroke * 0.80f,
+                strokeWidth = rungStroke * 0.84f,
+                cap = StrokeCap.Round
+            )
+            // Lower bevel chamfer shadow
+            drawLine(
+                color = Color(0x552E1505),
+                start = Offset(a.x + ux * rungStroke * 0.22f, a.y + uy * rungStroke * 0.22f),
+                end = Offset(b.x + ux * rungStroke * 0.22f, b.y + uy * rungStroke * 0.22f),
+                strokeWidth = rungStroke * 0.20f,
+                cap = StrokeCap.Round
+            )
+            // Top bevel specular ridge
+            drawLine(
+                color = Color(0x88FFF4D2),
+                start = Offset(a.x - ux * rungStroke * 0.20f, a.y - uy * rungStroke * 0.20f),
+                end = Offset(b.x - ux * rungStroke * 0.20f, b.y - uy * rungStroke * 0.20f),
+                strokeWidth = rungStroke * 0.22f,
                 cap = StrokeCap.Round
             )
         }
 
         // 3. Sculpted warm teak-to-honey-oak parallel rails with specular inner highlight
         listOf(l0 to l1, r0 to r1).forEach { (a, b) ->
-            drawLine(darkWoodContour, a, b, strokeWidth = railStroke * 1.24f, cap = StrokeCap.Round)
+            drawLine(darkWoodContour, a, b, strokeWidth = railStroke * 1.26f, cap = StrokeCap.Round)
             drawLine(
                 brush = Brush.linearGradient(colors = listOf(teakDark, honeyOak, warmGoldEdge), start = a, end = b),
                 start = a,
                 end = b,
-                strokeWidth = railStroke * 0.86f,
+                strokeWidth = railStroke * 0.88f,
                 cap = StrokeCap.Round
             )
             drawLine(
-                color = Color(0x88FFF4D2),
-                start = Offset(a.x - nx * railStroke * 0.14f, a.y - ny * railStroke * 0.14f),
-                end = Offset(b.x - nx * railStroke * 0.14f, b.y - ny * railStroke * 0.14f),
+                color = Color(0x452A1304),
+                start = Offset(a.x + nx * railStroke * 0.20f, a.y + ny * railStroke * 0.20f),
+                end = Offset(b.x + nx * railStroke * 0.20f, b.y + ny * railStroke * 0.20f),
+                strokeWidth = railStroke * 0.20f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = Color(0x90FFF4D2),
+                start = Offset(a.x - nx * railStroke * 0.16f, a.y - ny * railStroke * 0.16f),
+                end = Offset(b.x - nx * railStroke * 0.16f, b.y - ny * railStroke * 0.16f),
                 strokeWidth = railStroke * 0.24f,
                 cap = StrokeCap.Round
             )
         }
 
-        // 4. Brushed-brass joint rivets where rungs meet rails
+        // 4. Brushed-brass joint rivets with tiny glint where rungs meet rails
         val rivetR = (cell * 0.042f).coerceIn(1.5f, 3.4f)
         for (i in 1..rungCount) {
             val f = i.toFloat() / (rungCount + 1).toFloat()
             val a = Offset(l0.x + (l1.x - l0.x) * f, l0.y + (l1.y - l0.y) * f)
             val b = Offset(r0.x + (r1.x - r0.x) * f, r0.y + (r1.y - r0.y) * f)
-            drawCircle(darkWoodContour, radius = rivetR * 1.28f, center = a)
+            drawCircle(darkWoodContour, radius = rivetR * 1.32f, center = a)
             drawCircle(brassRivet, radius = rivetR, center = a)
-            drawCircle(darkWoodContour, radius = rivetR * 1.28f, center = b)
+            drawCircle(Color.White.copy(alpha = 0.72f), radius = rivetR * 0.36f, center = Offset(a.x - rivetR * 0.25f, a.y - rivetR * 0.25f))
+            drawCircle(darkWoodContour, radius = rivetR * 1.32f, center = b)
             drawCircle(brassRivet, radius = rivetR, center = b)
+            drawCircle(Color.White.copy(alpha = 0.72f), radius = rivetR * 0.36f, center = Offset(b.x - rivetR * 0.25f, b.y - rivetR * 0.25f))
         }
     }
 
@@ -1706,9 +1733,10 @@ object SnakesBoardCache {
             )
         )
 
-        // 3. Clipped low-contrast dorsal diamond scales + glossy top specular ridge
+        // 3. Clipped micro-scale texture, underside contour shadow, dorsal diamond scales & layered specular sheen
         clipPath(bodyPath) {
-            for (i in 4 until sampleCount - 6 step 4) {
+            val microScalePath = Path()
+            for (i in 2 until sampleCount - 3 step 2) {
                 val t = i.toFloat() / sampleCount.toFloat()
                 val w = halfWidthAt(t)
                 val p = pts[i]
@@ -1722,18 +1750,57 @@ object SnakesBoardCache {
                 val nx = normals[i].x
                 val ny = normals[i].y
 
-                val halfLen = w * 0.80f
-                val halfSpan = w * 0.56f
-                val diamond = Path().apply {
-                    moveTo(p.x - ux * halfLen, p.y - uy * halfLen)
-                    lineTo(p.x + nx * halfSpan, p.y + ny * halfSpan)
-                    lineTo(p.x + ux * halfLen, p.y + uy * halfLen)
-                    lineTo(p.x - nx * halfSpan, p.y - ny * halfSpan)
-                    close()
+                // Subtle overlapping scalloped micro-scale arc across the curved body width
+                microScalePath.reset()
+                microScalePath.moveTo(p.x - nx * w * 0.92f, p.y - ny * w * 0.92f)
+                microScalePath.quadraticTo(
+                    p.x + ux * w * 0.42f,
+                    p.y + uy * w * 0.42f,
+                    p.x + nx * w * 0.92f,
+                    p.y + ny * w * 0.92f
+                )
+                drawPath(
+                    path = microScalePath,
+                    color = sp.outlineColor.copy(alpha = 0.16f),
+                    style = Stroke(width = (cell * 0.015f).coerceAtLeast(0.75f), cap = StrokeCap.Round)
+                )
+
+                // Low-contrast dorsal diamond markings on every other scale band
+                if (i % 4 == 0 && i in 4 until sampleCount - 6) {
+                    val halfLen = w * 0.78f
+                    val halfSpan = w * 0.54f
+                    val diamond = Path().apply {
+                        moveTo(p.x - ux * halfLen, p.y - uy * halfLen)
+                        lineTo(p.x + nx * halfSpan, p.y + ny * halfSpan)
+                        lineTo(p.x + ux * halfLen, p.y + uy * halfLen)
+                        lineTo(p.x - nx * halfSpan, p.y - ny * halfSpan)
+                        close()
+                    }
+                    drawPath(path = diamond, color = sp.dorsalPattern.copy(alpha = 0.24f))
+                    drawPath(
+                        path = diamond,
+                        color = sp.outlineColor.copy(alpha = 0.14f),
+                        style = Stroke(width = (cell * 0.012f).coerceAtLeast(0.6f), join = StrokeJoin.Round)
+                    )
                 }
-                drawPath(path = diamond, color = sp.dorsalPattern.copy(alpha = 0.22f))
             }
 
+            // Subtle underside belly ambient shadow for cylindrical volume
+            val bellyShadowPath = Path().apply {
+                for (i in 1 until sampleCount - 2) {
+                    val w = halfWidthAt(i.toFloat() / sampleCount.toFloat())
+                    val bx = pts[i].x - normals[i].x * (w * 0.52f)
+                    val by = pts[i].y - normals[i].y * (w * 0.52f)
+                    if (i == 1) moveTo(bx, by) else lineTo(bx, by)
+                }
+            }
+            drawPath(
+                path = bellyShadowPath,
+                color = sp.outlineColor.copy(alpha = 0.22f),
+                style = Stroke(width = (cell * 0.095f).coerceAtLeast(2.2f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+
+            // Two-pass glossy top specular sheen ribbon (soft broad glow + crisp fine highlight)
             val sheenPath = Path().apply {
                 for (i in 1 until sampleCount - 3) {
                     val w = halfWidthAt(i.toFloat() / sampleCount.toFloat())
@@ -1744,8 +1811,13 @@ object SnakesBoardCache {
             }
             drawPath(
                 path = sheenPath,
-                color = Color(0x38FFFFFF),
-                style = Stroke(width = (cell * 0.036f).coerceAtLeast(1.2f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                color = Color(0x28FFFFFF),
+                style = Stroke(width = (cell * 0.072f).coerceAtLeast(2.0f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+            drawPath(
+                path = sheenPath,
+                color = Color(0x52FFFFFF),
+                style = Stroke(width = (cell * 0.026f).coerceAtLeast(1.0f), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         }
 

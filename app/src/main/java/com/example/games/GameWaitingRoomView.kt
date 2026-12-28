@@ -118,6 +118,7 @@ import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.morganDisplayFont
 import com.example.ui.theme.safeCutoutTopPadding
+import com.example.ui.theme.withTabularDigits
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -351,7 +352,7 @@ fun GameWaitingRoomView(
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.Bold
-                        ),
+                        ).withTabularDigits(),
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -508,7 +509,7 @@ fun GameWaitingRoomView(
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.ExtraBold,
                                         letterSpacing = 5.sp
-                                    ),
+                                    ).withTabularDigits(),
                                     color = colors.accentGold
                                 )
                             }
@@ -1319,7 +1320,7 @@ private fun InteractiveWaitingRosterCard(
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
-                    ),
+                    ).withTabularDigits(),
                     color = colors.textPrimary
                 )
                 Text(
@@ -1624,9 +1625,20 @@ private fun ChessWaitingSideRoster(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val chessIsNothing = colors.isNothing
+                val whiteSlotAccent = if (chessIsNothing) {
+                    com.example.ui.theme.nothingTokensFor(colors.isDark).inkPrimary
+                } else {
+                    colors.textPrimary
+                }
+                val blackSlotAccent = if (chessIsNothing) {
+                    com.example.ui.theme.nothingTokensFor(colors.isDark).nothingRed
+                } else {
+                    colors.secondary
+                }
                 ChessSideSlotCard(
                     sideLabel = "WHITE",
-                    sideColor = Color(0xFFE8D8C3),
+                    sideColor = whiteSlotAccent,
                     seat = whiteSeat,
                     currentUserId = currentUserId,
                     isInVoice = isInVoice,
@@ -1665,7 +1677,7 @@ private fun ChessWaitingSideRoster(
                 }
                 ChessSideSlotCard(
                     sideLabel = "BLACK",
-                    sideColor = Color(0xFF4AA97C),
+                    sideColor = blackSlotAccent,
                     seat = blackSeat,
                     currentUserId = currentUserId,
                     isInVoice = isInVoice,

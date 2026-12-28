@@ -63,7 +63,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -73,6 +72,8 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.InAppBannerKind
 import com.example.data.InAppNotificationBanner
+import com.example.ui.theme.GeistMonoFontFamily
+import com.example.ui.theme.GeistSansFontFamily
 import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -410,7 +411,8 @@ fun MorganInAppNotificationBanner(
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = if (isGameInvite) FontFamily.Monospace else FontFamily.Default,
+                                    fontFamily = if (isGameInvite) GeistMonoFontFamily else GeistSansFontFamily,
+                                    fontFeatureSettings = "tnum",
                                     letterSpacing = 0.4.sp
                                 ),
                                 color = badgeTextColor,

@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object GameAudioRecorder {
     private const val TAG = "GameAudioRecorder"
     private const val LOW_DISK_THRESHOLD_BYTES = 150L * 1024L * 1024L // 150 MB warning threshold
+    private const val WAV_JOIN_TIMEOUT_MS = 3_000L
     private const val RTDB_ROOMS = "rooms"
     private const val RTDB_ACTIVE_RECORDERS = "activeRecorders"
 
@@ -308,6 +309,61 @@ object GameAudioRecorder {
         val appCtx = context.applicationContext
         val current = _sessionState.value
         if (!current.isRecording) return null
+        val wavJobToJoin = if (current.mode != RecordingCaptureMode.CHANNEL_MIX &&
+            current.quality == RecordingQualityPreset.LOSSLESS_WAV
+        ) {
+            wavStopping.set(true)
+            val rec = audioRecord
+            runCatching { rec?.stop() }
+            wavWriterJob
+        } else null
+
+        if (wavJobToJoin != null) {
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeoutOrNull(WAV_JOIN_TIMEOUT_MS) {
+                    wavJobToJoin.join()
+                }
+            }
+            if (wavJobToJoin.isActive) {
+                Log.w(TAG, "WAV writer job did not complete within ${WAV_JOIN_TIMEOUT_MS}ms; cancelling.")
+                wavJobToJoin.cancel()
+            }
+        }
+        return finalizeStopAndStage(appCtx, current)
+    }
+
+    /**
+     * Non-blocking variant of [stopAndStage] for coroutine callers so WAV header finalization
+     * suspends cleanly off the calling thread before releasing [AudioRecord] and reading file size.
+     */
+    suspend fun stopAndStageAsync(context: Context): PendingSavedRecording? {
+        val appCtx = context.applicationContext
+        val current = _sessionState.value
+        if (!current.isRecording) return null
+        if (current.mode != RecordingCaptureMode.CHANNEL_MIX &&
+            current.quality == RecordingQualityPreset.LOSSLESS_WAV
+        ) {
+            wavStopping.set(true)
+            val rec = audioRecord
+            runCatching { rec?.stop() }
+            val job = wavWriterJob
+            if (job != null) {
+                kotlinx.coroutines.withTimeoutOrNull(WAV_JOIN_TIMEOUT_MS) {
+                    job.join()
+                }
+                if (job.isActive) {
+                    Log.w(TAG, "WAV writer job did not complete within ${WAV_JOIN_TIMEOUT_MS}ms; cancelling.")
+                    job.cancel()
+                }
+            }
+        }
+        return finalizeStopAndStage(appCtx, current)
+    }
+
+    private fun finalizeStopAndStage(
+        appCtx: Context,
+        current: ActiveRecordingSessionState
+    ): PendingSavedRecording? {
         val nowMs = System.currentTimeMillis()
         val elapsedMs = current.accumulatedElapsedMs +
             if (!current.isPaused && current.startedAtMs > 0L) (nowMs - current.startedAtMs).coerceAtLeast(0L) else 0L
@@ -333,10 +389,10 @@ object GameAudioRecorder {
             wavWriterJob = null
             runCatching { rec?.stop() }
             // Wait briefly for wavWriterJob to flush trailing PCM bytes & finalize the 44-byte RIFF header.
-            if (job != null) {
+            if (job != null && job.isActive) {
                 runCatching {
                     kotlinx.coroutines.runBlocking {
-                        kotlinx.coroutines.withTimeoutOrNull(2500L) { job.join() }
+                        kotlinx.coroutines.withTimeoutOrNull(WAV_JOIN_TIMEOUT_MS) { job.join() }
                     }
                 }
                 if (job.isActive) runCatching { job.cancel() }

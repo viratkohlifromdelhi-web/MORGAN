@@ -32,8 +32,16 @@ import androidx.compose.ui.unit.dp
  * or editorial [DisplayFontFamily] on all other themes.
  */
 @Composable
-fun morganDisplayFont(): FontFamily =
-    if (MorganTheme.colors.isNothing) DotGothicFontFamily else DisplayFontFamily
+fun morganDisplayFont(): FontFamily {
+    val preset = LocalAppearanceStudioPrefs.current.displayFontPreset
+    return if (MorganTheme.colors.isNothing) {
+        displayFontFamilyFor(preset)
+    } else if (preset != com.example.data.DisplayFontPreset.DOT_MATRIX) {
+        displayFontFamilyFor(preset)
+    } else {
+        DisplayFontFamily
+    }
+}
 
 /**
  * Resolves the active card corner radius (sharper industrial box geometry in Nothing OS).
@@ -51,6 +59,7 @@ fun morganCardShape(): Shape =
 
 /**
  * Subtle cached OLED micro dot-matrix background modifier (zero allocations on scroll/redraw).
+ * Delegates dot-grid drawing to the shared [drawDotGridPattern] helper in `NothingPrimitives.kt`.
  */
 fun Modifier.nothingDotGridBackground(
     enabled: Boolean,
@@ -61,15 +70,7 @@ fun Modifier.nothingDotGridBackground(
     val step = spacing.toPx().coerceAtLeast(8f)
     val radius = dotRadius.toPx().coerceAtLeast(0.8f)
     onDrawBehind {
-        var y = step * 0.5f
-        while (y < size.height) {
-            var x = step * 0.5f
-            while (x < size.width) {
-                drawCircle(color = dotColor, radius = radius, center = Offset(x, y))
-                x += step
-            }
-            y += step
-        }
+        drawDotGridPattern(stepPx = step, radiusPx = radius, color = dotColor)
     }
 }
 

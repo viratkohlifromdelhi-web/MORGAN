@@ -248,7 +248,11 @@ fun ChessPostGameReviewStrip(
                         text = infoText,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 11.sp,
-                            fontFamily = if (eval?.bestMoveSan?.isNotBlank() == true) FontFamily.Monospace else FontFamily.Default
+                            fontFamily = if (eval?.bestMoveSan?.isNotBlank() == true) {
+                                com.example.ui.theme.GeistMonoFontFamily
+                            } else {
+                                com.example.ui.theme.GeistSansFontFamily
+                            }
                         ),
                         color = colors.textPrimary,
                         maxLines = 1,

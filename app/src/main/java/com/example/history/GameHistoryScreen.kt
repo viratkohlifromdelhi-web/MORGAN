@@ -32,12 +32,11 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,12 +61,18 @@ import com.example.audio.VaultRecordingItem
 import com.example.audio.VaultRecordingPlayer
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
+import com.example.ui.components.NothingMatrixLoader
 import com.example.ui.theme.MorganEditorial
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val HISTORY_DATE_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d • HH:mm", Locale.US)
 
 private enum class HistoryPlayerScope { ALL, MINE, SELECTED }
 
@@ -86,6 +91,7 @@ fun GameHistoryScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = MorganTheme.colors
+    val tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
     val myUid = remember { FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty() }
 
     val historyFlow = remember { MatchHistoryRepository.observeRecentMatches(limit = 100L) }
@@ -201,10 +207,12 @@ fun GameHistoryScreen(
                 modifier = Modifier.testTag("game_history_refresh_button")
             ) {
                 if (isBackfilling) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        color = colors.primary,
-                        modifier = Modifier.size(18.dp)
+                    NothingMatrixLoader(
+                        sizeDp = 20.dp,
+                        tokens = tokens.copy(
+                            nothingRed = colors.primary,
+                            dotMatrixActive = colors.primary
+                        )
                     )
                 } else {
                     Icon(
@@ -221,40 +229,30 @@ fun GameHistoryScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
+            HistoryPillChip(
+                label = "All Matches",
                 selected = selectedScope == HistoryPlayerScope.ALL,
                 onClick = { selectedScope = HistoryPlayerScope.ALL },
-                label = { Text("All Matches") },
                 modifier = Modifier.testTag("history_scope_all")
             )
-            FilterChip(
+            HistoryPillChip(
+                label = "My Matches",
                 selected = selectedScope == HistoryPlayerScope.MINE,
                 onClick = { selectedScope = HistoryPlayerScope.MINE },
-                label = { Text("My Matches") },
                 modifier = Modifier.testTag("history_scope_mine")
             )
-            FilterChip(
+            HistoryPillChip(
+                label = if (selectedScope == HistoryPlayerScope.SELECTED && pickedPlayerName.isNotBlank()) {
+                    pickedPlayerName
+                } else {
+                    "Pick Player"
+                },
                 selected = selectedScope == HistoryPlayerScope.SELECTED,
+                leadingIcon = Icons.Rounded.PersonSearch,
                 onClick = { showPlayerPicker = true },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.PersonSearch,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        if (selectedScope == HistoryPlayerScope.SELECTED && pickedPlayerName.isNotBlank()) {
-                            pickedPlayerName
-                        } else {
-                            "Pick Player"
-                        }
-                    )
-                },
                 modifier = Modifier.testTag("history_scope_player")
             )
         }
@@ -267,24 +265,24 @@ fun GameHistoryScreen(
                 .padding(horizontal = 16.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
+            HistoryPillChip(
+                label = "All Games",
                 selected = selectedGame == null,
-                onClick = { selectedGame = null },
-                label = { Text("All Games") }
+                onClick = { selectedGame = null }
             )
             MatchGameType.entries.forEach { game ->
-                FilterChip(
+                HistoryPillChip(
+                    label = game.shortLabel,
                     selected = selectedGame == game,
-                    onClick = { selectedGame = if (selectedGame == game) null else game },
-                    label = { Text(game.shortLabel) }
+                    onClick = { selectedGame = if (selectedGame == game) null else game }
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))
             MatchMode.entries.forEach { mode ->
-                FilterChip(
+                HistoryPillChip(
+                    label = mode.label,
                     selected = selectedMode == mode,
-                    onClick = { selectedMode = if (selectedMode == mode) null else mode },
-                    label = { Text(mode.label) }
+                    onClick = { selectedMode = if (selectedMode == mode) null else mode }
                 )
             }
         }
@@ -306,7 +304,7 @@ fun GameHistoryScreen(
             ) {
                 AggregateStatCell("Matches", "${aggregates.totalMatches}", colors.textPrimary)
                 if (focusUid != null) {
-                    AggregateStatCell("Wins", "${aggregates.wins}", Color(0xFF10B981))
+                    AggregateStatCell("Wins", "${aggregates.wins}", tokens.sageGreenTint)
                     AggregateStatCell("Win %", "${aggregates.winRatePct}%", colors.accentGold)
                 } else {
                     AggregateStatCell("Top Game", aggregates.favoriteGame?.shortLabel ?: "—", colors.primary)
@@ -339,7 +337,17 @@ fun GameHistoryScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(filteredMatches, key = { it.matchId }) { match ->
+                item(
+                    key = "weekly_activity_dot_plot",
+                    contentType = "weekly_activity_chart"
+                ) {
+                    WeeklyActivityDotPlot(matches = filteredMatches)
+                }
+                items(
+                    items = filteredMatches,
+                    key = { it.matchId },
+                    contentType = { "match_history_card" }
+                ) { match ->
                     MatchHistoryCard(
                         match = match,
                         onClick = {
@@ -362,7 +370,16 @@ fun GameHistoryScreen(
         }
         AlertDialog(
             onDismissRequest = { showPlayerPicker = false },
-            title = { Text("Inspect Player History") },
+            shape = RoundedCornerShape(20.dp),
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            title = {
+                Text(
+                    "Inspect Player History",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -370,6 +387,12 @@ fun GameHistoryScreen(
                         onValueChange = { query = it },
                         placeholder = { Text("Search player...") },
                         singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.primary,
+                            unfocusedBorderColor = colors.hairline,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                     LazyColumn(
@@ -378,7 +401,11 @@ fun GameHistoryScreen(
                             .heightIn(max = 260.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(candidates, key = { it.uid }) { p ->
+                        items(
+                            items = candidates,
+                            key = { it.uid },
+                            contentType = { "player_picker_row" }
+                        ) { p ->
                             Surface(
                                 onClick = {
                                     pickedPlayerUid = p.uid
@@ -387,7 +414,8 @@ fun GameHistoryScreen(
                                     showPlayerPicker = false
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                color = colors.surface,
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.55f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
@@ -417,10 +445,58 @@ fun GameHistoryScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showPlayerPicker = false }) {
-                    Text("Close")
+                    Text("Close", color = colors.primary, fontWeight = FontWeight.Bold)
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun HistoryPillChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null
+) {
+    val colors = MorganTheme.colors
+    Surface(
+        onClick = {
+            FeedbackManager.playUiTap()
+            onClick()
+        },
+        shape = CircleShape,
+        color = if (selected) colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f) else colors.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) colors.primary else colors.hairline.copy(alpha = 0.72f)
+        ),
+        modifier = modifier.heightIn(min = 40.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = if (selected) colors.primary else colors.textSecondary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = if (selected) colors.primary else colors.textPrimary,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -430,7 +506,10 @@ private fun AggregateStatCell(label: String, value: String, valueColor: Color) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             text = value,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.ExtraBold,
+                fontFeatureSettings = "tnum"
+            ),
             color = valueColor,
             maxLines = 1
         )
@@ -449,9 +528,13 @@ private fun MatchHistoryCard(
     onClick: () -> Unit
 ) {
     val colors = MorganTheme.colors
+    val tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
+    val recTint = tokens.sageGreenTint
     val dateLabel = remember(match.endedAtMs) {
         if (match.endedAtMs > 0L) {
-            SimpleDateFormat("MMM d • HH:mm", Locale.US).format(Date(match.endedAtMs))
+            Instant.ofEpochMilli(match.endedAtMs)
+                .atZone(ZoneId.systemDefault())
+                .format(HISTORY_DATE_FORMATTER)
         } else ""
     }
     Surface(
@@ -497,7 +580,7 @@ private fun MatchHistoryCard(
                 if (match.hasRecording) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFF10B981).copy(alpha = 0.15f)
+                        color = recTint.copy(alpha = 0.15f)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -507,13 +590,13 @@ private fun MatchHistoryCard(
                             Icon(
                                 imageVector = Icons.Rounded.GraphicEq,
                                 contentDescription = "Has game recording",
-                                tint = Color(0xFF10B981),
+                                tint = recTint,
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
                                 text = "REC",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
-                                color = Color(0xFF10B981)
+                                color = recTint
                             )
                         }
                     }
@@ -534,7 +617,10 @@ private fun MatchHistoryCard(
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
                     text = dateLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
                     color = colors.textSecondary
                 )
             }
@@ -608,7 +694,7 @@ private fun MatchHistoryCard(
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
                     text = match.formattedDuration,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.textSecondary
                 )
             }

@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -295,7 +294,10 @@ fun StrikePitchLobbySection(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    items(STRIKE_CUSTOM_KIT_PALETTES.size) { idx ->
+                                    items(
+                                        count = STRIKE_CUSTOM_KIT_PALETTES.size,
+                                        key = { idx -> "${idx}_${STRIKE_CUSTOM_KIT_PALETTES[idx].first}_${STRIKE_CUSTOM_KIT_PALETTES[idx].second}" }
+                                    ) { idx ->
                                         val pair = STRIKE_CUSTOM_KIT_PALETTES[idx]
                                         val isPicked = customPaletteIndex == idx
                                         Surface(
@@ -525,11 +527,7 @@ fun StrikePitchLobbySection(
                             .testTag("strike_pitch_join_room_button")
                     ) {
                         if (lobbyState.isLoading) {
-                            CircularProgressIndicator(
-                                color = colors.onPrimary,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            com.example.ui.components.NothingMatrixLoader(sizeDp = 16.dp)
                         } else {
                             Spacer(modifier = Modifier.width(2.dp))
                             Text(
@@ -728,16 +726,12 @@ fun StrikePitchLobbySection(
                             )
                         }
                     }
-                    Switch(
+                    com.example.ui.components.NothingToggleSwitch(
                         checked = powerUpsEnabled,
                         onCheckedChange = { enabled ->
                             FeedbackManager.playUiTap()
                             powerUpsEnabled = enabled
                         },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onPrimary,
-                            checkedTrackColor = colors.primary
-                        ),
                         modifier = Modifier.testTag("strike_powerups_switch")
                     )
                 }

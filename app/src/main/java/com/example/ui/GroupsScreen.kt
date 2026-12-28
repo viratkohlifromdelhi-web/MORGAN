@@ -245,14 +245,15 @@ fun GroupsScreen(
                     )
                 }
 
-                // Compact Terracotta "+ New Group" pill CTA (never clips text)
+                // Compact "+ New Group" pill CTA (48.dp touch target, never clips text)
                 Surface(
                     shape = CircleShape,
                     color = colors.primary,
                     shadowElevation = 0.dp,
                     modifier = Modifier
-                        .height(38.dp)
+                        .height(48.dp)
                         .wrapContentWidth()
+                        .padding(vertical = 4.dp)
                         .clip(CircleShape)
                         .morganBounceClick(
                             pressedScale = 0.94f,
@@ -288,7 +289,7 @@ fun GroupsScreen(
                 }
             }
 
-            // Sleek Borderless Tonal Community Music Vault & DJ Banner
+            // Sleek Hardware Tonal Community Music Vault & DJ Banner
             Spacer(modifier = Modifier.height(10.dp))
             val vaultCount = vaultTracks.size
             val vaultTrackWord = if (vaultCount == 1) "track" else "tracks"
@@ -300,15 +301,20 @@ fun GroupsScreen(
                 else ->
                     "Community Music Vault · Add squad MP3s & Radio"
             }
+            val vaultBadgeFg = com.example.ui.theme.resolveContrastForeground(djPalette.accent)
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surface,
-                border = if (soloState.isPlaying) {
-                    BorderStroke(1.dp, djPalette.accent.copy(alpha = 0.55f))
-                } else if (!colors.isDark) {
-                    BorderStroke(0.8.dp, colors.hairline.copy(alpha = 0.6f))
+                color = if (colors.isNothing) {
+                    if (colors.isDark) colors.surface else colors.surface
+                } else if (colors.isDark) {
+                    colors.surfaceElevated.copy(alpha = 0.72f)
                 } else {
-                    null
+                    colors.surface
+                },
+                border = if (soloState.isPlaying) {
+                    BorderStroke(1.dp, djPalette.accent.copy(alpha = 0.65f))
+                } else {
+                    BorderStroke(1.dp, colors.hairline.copy(alpha = if (colors.isDark) 0.75f else 0.65f))
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -332,7 +338,7 @@ fun GroupsScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(
                                 androidx.compose.ui.graphics.Brush.linearGradient(
-                                    colors = listOf(Color(0xFFE85D2A), Color(0xFFF59E0B))
+                                    colors = listOf(djPalette.accent, djPalette.accent.copy(alpha = 0.80f))
                                 )
                             ),
                         contentAlignment = Alignment.Center
@@ -340,7 +346,7 @@ fun GroupsScreen(
                         if (soloState.isPlaying) {
                             AnimatedEqualizerBars(
                                 isPlaying = true,
-                                barColor = Color.White,
+                                barColor = vaultBadgeFg,
                                 barWidth = 2.6.dp,
                                 maxHeight = 16.dp
                             )
@@ -348,7 +354,7 @@ fun GroupsScreen(
                             Icon(
                                 imageVector = Icons.Rounded.LibraryMusic,
                                 contentDescription = "Open Community Music Vault",
-                                tint = Color.White,
+                                tint = vaultBadgeFg,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -525,28 +531,40 @@ private fun GroupFloatingTonalTile(
     val memberCount = chat.participantIds.size.coerceAtLeast(1)
 
     val tileBg = when {
-        isSelected -> when {
-            colors.isNothing -> colors.surfaceElevated
-            colors.isDark -> Color(0xFF28201B)
-            else -> Color(0xFFF3E6D8)
+        isSelected -> if (colors.isNothing) {
+            colors.surfaceElevated
+        } else {
+            androidx.compose.ui.graphics.lerp(
+                colors.surfaceElevated,
+                colors.primary,
+                if (colors.isDark) 0.14f else 0.10f
+            )
         }
-        isVoiceLive -> when {
-            colors.isNothing -> colors.secondaryContainer
-            colors.isDark -> Color(0xFF17211C)
-            else -> Color(0xFFEDF6F0)
+        isVoiceLive -> if (colors.isNothing) {
+            colors.secondaryContainer
+        } else {
+            androidx.compose.ui.graphics.lerp(
+                colors.surface,
+                colors.secondary,
+                if (colors.isDark) 0.12f else 0.08f
+            )
         }
-        hasUnread -> when {
-            colors.isNothing -> colors.surfaceElevated
-            colors.isDark -> Color(0xFF221C18)
-            else -> Color(0xFFF7F0E6)
+        hasUnread -> if (colors.isNothing) {
+            colors.surfaceElevated
+        } else {
+            androidx.compose.ui.graphics.lerp(
+                colors.surface,
+                colors.primary,
+                if (colors.isDark) 0.07f else 0.05f
+            )
         }
         else -> colors.surface
     }
     val tileBorderColor = when {
-        isSelected -> colors.primary.copy(alpha = 0.42f)
-        isVoiceLive -> colors.secondary.copy(alpha = if (colors.isDark) 0.40f else 0.34f)
-        hasUnread -> colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.20f)
-        else -> colors.hairline.copy(alpha = if (colors.isDark) 0.55f else 0.72f)
+        isSelected -> colors.primary.copy(alpha = 0.45f)
+        isVoiceLive -> colors.secondary.copy(alpha = if (colors.isDark) 0.42f else 0.36f)
+        hasUnread -> colors.primary.copy(alpha = if (colors.isDark) 0.26f else 0.22f)
+        else -> colors.hairline.copy(alpha = if (colors.isDark) 0.65f else 0.72f)
     }
 
     val typingText = remember(row.typingPreview, typingMembers) {

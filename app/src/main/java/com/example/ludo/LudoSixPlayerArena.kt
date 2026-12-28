@@ -38,10 +38,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.luminance
 import com.example.data.VoiceCallManager
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VoiceAvatarMuteBadge
 import com.example.ui.components.rememberIsPlayerSpeaking
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.withTabularDigits
 
 /**
  * Ultra-compact edge-to-edge 5–6 player hexagonal Ludo arena.
@@ -146,8 +149,8 @@ internal fun LudoSixPlayerArenaContent(
                         Box(contentAlignment = Alignment.Center) {
                             Text(
                                 text = face.toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = Color.White
+                                style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(fontWeight = FontWeight.ExtraBold),
+                                color = if (boardTheme.hudCardBg.luminance() > 0.45f) MorganTheme.colors.textPrimary else Color.White
                             )
                         }
                     }
@@ -239,23 +242,31 @@ internal fun LudoSixPlayerArenaContent(
             )
 
             // Center Local Seat Pill + Dice Button
+            val colors = MorganTheme.colors
+            val isLightCard = colors.isNothing && !colors.isDark
             val centerPlayer = boardState.playerBySeat(bottomCenterSeat)
             val centerSeat = LudoSeat.fromIndex(bottomCenterSeat)
             val centerPal = boardTheme.seatPalette(bottomCenterSeat)
             val isCenterTurn = game.turnSeat == bottomCenterSeat && !isMatchFinished
             val pillShape = RoundedCornerShape(14.dp)
+            val centerBg = when {
+                isLightCard && isCenterTurn -> colors.surfaceElevated
+                isLightCard -> colors.surface.copy(alpha = 0.96f)
+                isCenterTurn -> centerPal.dark.copy(alpha = 0.65f)
+                colors.isNothing -> colors.surface.copy(alpha = 0.94f)
+                else -> boardTheme.hudCardBg.copy(alpha = 0.94f)
+            }
+            val centerTextPrimary = if (isLightCard || colors.isDark) colors.textPrimary else Color.White
+            val centerTextMuted = if (isLightCard || colors.isDark) colors.textSecondary else Color(0xFFB6C2D4)
             Box(
                 modifier = Modifier
                     .weight(1.35f)
                     .height(54.dp)
                     .graphicsLayer { clip = false }
-                    .background(
-                        if (isCenterTurn) centerPal.dark.copy(alpha = 0.65f) else boardTheme.hudCardBg.copy(alpha = 0.94f),
-                        pillShape
-                    )
+                    .background(centerBg, pillShape)
                     .border(
                         width = if (isCenterTurn) 1.8.dp else 1.dp,
-                        color = if (isCenterTurn) centerPal.primary else boardTheme.hudBorder.copy(alpha = 0.72f),
+                        color = if (isCenterTurn) centerPal.primary else if (colors.isNothing) colors.hairline else boardTheme.hudBorder.copy(alpha = 0.72f),
                         shape = pillShape
                     )
             ) {
@@ -270,7 +281,7 @@ internal fun LudoSixPlayerArenaContent(
                         Text(
                             text = centerPlayer?.handle ?: centerSeat.label,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                            color = Color.White,
+                            color = centerTextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -282,11 +293,12 @@ internal fun LudoSixPlayerArenaContent(
                                 isMyRollPhase -> "Tap Dice"
                                 else -> "🏠 $homeCount/$tokensToWin"
                             },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                             color = when {
-                                centerPlayer?.isLeft == true -> Color(0xFF94A3B8)
-                                centerPlayer != null && !centerPlayer.isEffectivelyOnline -> Color(0xFFFBBF24)
-                                isMyRollPhase -> Color(0xFFFFE57F)
+                                centerPlayer?.isLeft == true -> centerTextMuted
+                                centerPlayer != null && !centerPlayer.isEffectivelyOnline -> colors.accentGold
+                                isMyRollPhase -> if (isLightCard) centerPal.dark else Color(0xFFF4D06F)
+                                isLightCard -> centerPal.dark
                                 else -> centerPal.highlight
                             },
                             maxLines = 1
@@ -352,24 +364,46 @@ private fun HexPlayerCompactPill(
         Spacer(modifier = modifier.height(44.dp))
         return
     }
+    val colors = MorganTheme.colors
+    val isLightCard = colors.isNothing && !colors.isDark
     val pal = boardTheme.seatPalette(seatIdx)
     val isLeft = player.isLeft
     val isOfflineAi = !player.isEffectivelyOnline && !isLeft
     val isSpeaking = rememberIsPlayerSpeaking(player.uid, isInVoice && !isLeft)
 
+    val pillBg = when {
+        isLeft && isLightCard -> colors.surfaceSubtle.copy(alpha = 0.90f)
+        isLeft && colors.isDark -> colors.surfaceSubtle.copy(alpha = 0.85f)
+        isLeft -> colors.surfaceSubtle.copy(alpha = 0.88f)
+        isLightCard && isActiveTurn -> colors.surfaceElevated
+        isLightCard -> colors.surface.copy(alpha = 0.94f)
+        isActiveTurn -> pal.dark.copy(alpha = 0.65f)
+        colors.isNothing -> colors.surface.copy(alpha = 0.92f)
+        else -> boardTheme.hudCardBg.copy(alpha = 0.90f)
+    }
+    val nameColor = when {
+        isLeft -> colors.textSecondary
+        isLightCard || colors.isDark -> colors.textPrimary
+        else -> Color.White
+    }
+    val subColor = when {
+        isLeft -> colors.textSecondary
+        isOfflineAi -> colors.accentGold
+        isActiveTurn -> if (isLightCard) pal.dark else pal.highlight
+        isLightCard || colors.isDark -> colors.textSecondary
+        else -> Color(0xFFD6DCE8)
+    }
+
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = when {
-            isLeft -> Color(0xCC1E293B)
-            isActiveTurn -> pal.dark.copy(alpha = 0.65f)
-            else -> boardTheme.hudCardBg.copy(alpha = 0.90f)
-        },
+        color = pillBg,
         border = BorderStroke(
             width = if (isActiveTurn && !isLeft) 1.6.dp else 1.dp,
             color = when {
-                isLeft -> Color(0xFF64748B).copy(alpha = 0.55f)
-                isSpeaking -> Color(0xFF22C55E)
+                isLeft -> colors.hairline.copy(alpha = 0.72f)
+                isSpeaking -> colors.success
                 isActiveTurn -> pal.primary
+                colors.isNothing -> colors.hairline
                 else -> boardTheme.hudBorder.copy(alpha = 0.65f)
             }
         ),
@@ -419,7 +453,7 @@ private fun HexPlayerCompactPill(
                         fontWeight = FontWeight.Bold,
                         fontSize = 10.5.sp
                     ),
-                    color = if (isLeft) Color(0xFF94A3B8) else Color.White,
+                    color = nameColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -430,16 +464,11 @@ private fun HexPlayerCompactPill(
                         isMe -> "You · $homeCount/$tokensToWin"
                         else -> "🏠 $homeCount/$tokensToWin"
                     },
-                    style = MaterialTheme.typography.labelSmall.copy(
+                    style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.SemiBold
                     ),
-                    color = when {
-                        isLeft -> Color(0xFF94A3B8)
-                        isOfflineAi -> Color(0xFFFBBF24)
-                        isActiveTurn -> pal.highlight
-                        else -> Color(0xFFCBD5E1)
-                    },
+                    color = subColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

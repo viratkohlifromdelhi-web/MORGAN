@@ -41,7 +41,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -50,12 +49,14 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.GeistMonoFontFamily
+import com.example.ui.theme.GeistSansFontFamily
 import com.example.ui.theme.MorganThemeDefaults
 import java.net.URI
 import kotlin.math.max
 
 val ChatMessageBodyStyle = TextStyle(
-    fontFamily = FontFamily.SansSerif,
+    fontFamily = GeistSansFontFamily,
     fontWeight = FontWeight.Normal,
     fontSize = 15.5.sp,
     lineHeight = 21.sp,
@@ -281,7 +282,7 @@ private fun CodeBlockCard(
             ) {
                 Text(
                     text = language.ifBlank { "code" }.lowercase(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMonoFontFamily),
                     color = headerColor
                 )
                 Row(
@@ -312,7 +313,7 @@ private fun CodeBlockCard(
             Text(
                 text = code,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = GeistMonoFontFamily,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp
                 ),
@@ -486,7 +487,7 @@ private fun parseInlineMarkdown(
             token.startsWith("`") && token.endsWith("`") && token.length >= 2 -> {
                 withStyle(
                     SpanStyle(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = GeistMonoFontFamily,
                         background = inlineCodeBg,
                         color = inlineCodeText,
                         fontSize = 13.5.sp

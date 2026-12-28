@@ -121,8 +121,6 @@ import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.withTabularDigits
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -145,6 +143,8 @@ data class ModernRoomChatMessage(
 )
 
 private const val MESSAGE_GROUP_WINDOW_MS = 60_000L
+private val ROOM_CHAT_CLOCK_FORMATTER: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
 
 private fun parseAccentColor(hex: String, fallback: Color): Color {
     val clean = hex.trim()
@@ -155,7 +155,9 @@ private fun parseAccentColor(hex: String, fallback: Color): Color {
 private fun formatShortClock(tsMs: Long): String {
     if (tsMs <= 0L) return ""
     return runCatching {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(tsMs))
+        java.time.Instant.ofEpochMilli(tsMs)
+            .atZone(java.time.ZoneId.systemDefault())
+            .format(ROOM_CHAT_CLOCK_FORMATTER)
     }.getOrDefault("")
 }
 
@@ -410,8 +412,16 @@ fun ModernRoomChatSheet(
         }
     }
 
-    val emeraldTint = if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)
-    val sheetBg = if (colors.isDark) Color(0xFF141312) else colors.surface
+    val emeraldTint = if (colors.isNothing) {
+        com.example.ui.theme.nothingTokensFor(colors.isDark).nothingRed
+    } else {
+        colors.success
+    }
+    val sheetBg = if (colors.isNothing) {
+        com.example.ui.theme.nothingTokensFor(colors.isDark).surfaceCard
+    } else {
+        colors.surface
+    }
     val pillBg = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.surfaceElevated
     val hairlineColor = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.hairline.copy(alpha = 0.6f)
     val topHighlight = if (colors.isDark) Color.White.copy(alpha = 0.14f) else colors.primary.copy(alpha = 0.12f)
@@ -801,7 +811,11 @@ fun ModernRoomChatSheet(
                         visible = showJumpButton,
                         unreadCount = unseenWhileScrolledCount,
                         unreadPreview = latestUnreadPreview,
-                        containerColor = if (colors.isDark) Color(0xFF201E1D) else colors.surfaceElevated,
+                        containerColor = if (colors.isNothing) {
+                            com.example.ui.theme.nothingTokensFor(colors.isDark).surfaceElevated
+                        } else {
+                            colors.surfaceElevated
+                        },
                         borderColor = hairlineColor,
                         iconTint = colors.textPrimary,
                         contentDescription = "Jump to latest message",
@@ -1245,7 +1259,11 @@ private fun ModernRoomBubbleRow(
                 }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = if (colors.isDark) Color(0xFF1F1D1B) else colors.surfaceElevated,
+                    color = if (colors.isNothing) {
+                        com.example.ui.theme.nothingTokensFor(colors.isDark).surfaceElevated
+                    } else {
+                        colors.surfaceElevated
+                    },
                     border = BorderStroke(0.8.dp, senderAccent.copy(alpha = 0.25f)),
                     modifier = if (onTapReply != null) {
                         Modifier.clickable { onTapReply(message) }

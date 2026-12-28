@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -28,11 +30,21 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
+import com.example.data.ChatBackdropIds
 import com.example.data.MorganChatTheme
 import com.example.ui.theme.CarnivalFeedBackdrop
+import com.example.ui.theme.MorganChatColors
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.NothingPaletteTokens
+import com.example.ui.theme.buildChatColors
+import com.example.ui.theme.nothingTokensFor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -126,6 +138,7 @@ private val AMBER_MOTES = floatArrayOf(
 )
 
 private val STROKE_THIN = Stroke(width = 1.4f)
+private val STROKE_HAIRLINE = Stroke(width = 1.0f)
 private val STROKE_GROOVE = Stroke(width = 1.2f)
 private val STROKE_CONTOUR = Stroke(width = 2.2f)
 private val STROKE_WAVE_COMPACT = Stroke(width = 2.2f, cap = StrokeCap.Round)
@@ -137,41 +150,6 @@ private val STROKE_ECLIPSE_FULL = Stroke(width = 2.5f)
 private val STROKE_CORONA_COMPACT = Stroke(width = 2.4f, cap = StrokeCap.Round)
 private val STROKE_CORONA_FULL = Stroke(width = 3.0f, cap = StrokeCap.Round)
 private val STROKE_TOPO = Stroke(width = 1.5f)
-
-private val COLOR_GOLDEN_HALO = Color(0xFFF6C66A)
-private val COLOR_GOLDEN_FIREFLY_GLOW = Color(0xFFFFE199)
-private val COLOR_GOLDEN_FIREFLY_CORE = Color(0xFFFFF4CC)
-private val COLOR_GOLDEN_ORB = Color(0xFFFFEAC0)
-private val COLOR_GOLDEN_STAR = Color(0xFFFFF2D1)
-private val COLOR_GOLDEN_MOTE = Color(0xFFFFDC8C)
-private val COLOR_SAKURA_MOON = Color(0xFFFDE6F0)
-private val COLOR_SAKURA_BRANCH = Color(0xFF47284E)
-private val COLOR_SAKURA_BLOSSOM = Color(0xFFF9BCD6)
-private val COLOR_SAKURA_BLOSSOM_CORE = Color(0xFFFFEEF5)
-private val COLOR_SAKURA_PETAL = Color(0xFFF6A8C9)
-private val COLOR_SAKURA_STAR = Color(0xFFFFEDF4)
-private val COLOR_SAKURA_LAVENDER = Color(0xFF8E4D8C)
-private val COLOR_MATCHA_SUN = Color(0xFFE4E8CF)
-private val COLOR_MATCHA_LEAF = Color(0xFF4A785B)
-private val COLOR_MATCHA_CONTOUR = Color(0xFF2E5A44)
-private val COLOR_MATCHA_POLLEN = Color(0xFF4A6B4D)
-private val COLOR_OCEAN_RAY = Color(0xFF7BE7FF)
-private val COLOR_OCEAN_WAVE = Color(0xFF56D4F5)
-private val COLOR_OCEAN_BUBBLE = Color(0xFF8BE8FF)
-private val COLOR_AMBER_LAMP = Color(0xFFFFDE9E)
-private val COLOR_AMBER_GROOVE = Color(0xFFE8AE5C)
-private val COLOR_AMBER_SHEEN = Color(0xFFFFD891)
-private val COLOR_AMBER_MOTE = Color(0xFFF6D28B)
-private val COLOR_STORM_ECLIPSE = Color(0xFFE85D2A)
-private val COLOR_STORM_CORONA = Color(0xFFFF8F61)
-private val COLOR_STORM_RAIN = Color(0xFFEDE8DF)
-private val COLOR_STORM_WASH = Color(0xFF282224)
-private val COLOR_RICE_SEAL = Color(0xFFD14B32)
-private val COLOR_RICE_ARC = Color(0xFF8C7A66)
-private val COLOR_RICE_SPECK = Color(0xFF7D6C58)
-private val COLOR_NOTHING_RED = Color(0xFFD71921)
-private val COLOR_NOTHING_DOT = Color(0xFF232327)
-private val COLOR_NOTHING_DOT_LIT = Color(0xFF5A5A60)
 private val STROKE_NOTHING_RING = Stroke(width = 2.0f, cap = StrokeCap.Round)
 private val STROKE_NOTHING_ARC = Stroke(width = 3.2f, cap = StrokeCap.Round)
 
@@ -242,28 +220,123 @@ fun MidnightCarnivalWallpaper(
 }
 
 /**
- * Renders continuously animated, bespoke procedural atmospheric artwork for every [MorganChatTheme].
+ * Renders continuously animated, bespoke procedural atmospheric artwork for every [MorganChatTheme],
+ * plus curated static/ambient Appearance Studio backdrops (`blueprint`, `linen`, `topo`,
+ * `arcade_grid`, `aurora`, `custom_photo`).
  *
  * Performance design:
- * - Static gradients, non-moving vinyl grooves, and ridge paths are cached once per `(chatTheme, size)`
- *   inside `drawWithCache` instead of being rebuilt every frame.
+ * - Static gradients, non-moving vinyl grooves, contour paths, and grid geometries are cached once
+ *   per `(chatTheme, backdropId, size)` inside `drawWithCache`.
  * - Moving particles reuse pre-allocated [Path] objects and immutable float tables (zero GC churn).
+ * - Static procedural backdrops (`blueprint`, `linen`, `topo`, `arcade_grid`) run zero frame loops.
  * - Ambient frames are paced at ~20 fps in full chat (~30 fps in picker previews) and cleanly hold
- *   when [isPaused] returns `true` (e.g., during active `LazyColumn` scrolling) so scrolling receives
- *   100% of the CPU/GPU frame budget with zero visual flicker.
+ *   when [isPaused] returns `true` (e.g., during active `LazyColumn` scrolling).
  */
 @Composable
 fun ChatThemeWallpaper(
     chatTheme: MorganChatTheme,
     modifier: Modifier = Modifier,
     compactPreview: Boolean = false,
+    backdropId: String = ChatBackdropIds.THEME_DEFAULT,
+    customPhotoUri: String = "",
+    customPhotoDim: Float = 0.55f,
+    scrollOffsetProvider: () -> Float = { 0f },
     isPaused: () -> Boolean = { false }
 ) {
-    val cycleState = remember(chatTheme) { mutableFloatStateOf(0f) }
+    val palette = remember(chatTheme) { buildChatColors(chatTheme) }
+    val isDark = !chatTheme.isLight
+    val studioPrefs = MorganTheme.appearanceStudio
+    val nothingTokens = remember(isDark, studioPrefs.accentMode) {
+        nothingTokensFor(isDark = isDark, accentMode = studioPrefs.accentMode)
+    }
+
+    // Custom gallery photo backdrop rendered via Coil with dim/tint scrim overlay.
+    if (backdropId == ChatBackdropIds.CUSTOM_PHOTO && customPhotoUri.isNotBlank()) {
+        val context = LocalContext.current
+        val clampedDim = customPhotoDim.coerceIn(0f, 0.90f)
+        val scrimColor = remember(palette.chatFeedCanvas, isDark) {
+            if (isDark) Color.Black else palette.chatFeedCanvas
+        }
+        val tintColor = remember(palette.displayAccent, isDark) {
+            palette.displayAccent.copy(alpha = if (isDark) 0.10f else 0.06f)
+        }
+        val imageRequest = remember(context, customPhotoUri) {
+            ImageRequest.Builder(context)
+                .data(Uri.parse(customPhotoUri))
+                .crossfade(true)
+                .build()
+        }
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(palette.chatFeedCanvas)
+        ) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scrimColor.copy(alpha = clampedDim))
+                    .background(tintColor)
+            )
+        }
+        return
+    }
+
+    // Curated static procedural backdrops (zero frame loops — optimal on Redmi 10 GPU).
+    when (backdropId) {
+        ChatBackdropIds.BLUEPRINT -> {
+            BlueprintBackdrop(
+                palette = palette,
+                nothingTokens = nothingTokens,
+                isDark = isDark,
+                compact = compactPreview,
+                scrollOffsetProvider = scrollOffsetProvider,
+                modifier = modifier
+            )
+            return
+        }
+        ChatBackdropIds.LINEN -> {
+            LinenPaperBackdrop(
+                palette = palette,
+                nothingTokens = nothingTokens,
+                isDark = isDark,
+                compact = compactPreview,
+                modifier = modifier
+            )
+            return
+        }
+        ChatBackdropIds.TOPO -> {
+            TopographicBackdrop(
+                palette = palette,
+                nothingTokens = nothingTokens,
+                isDark = isDark,
+                compact = compactPreview,
+                modifier = modifier
+            )
+            return
+        }
+        ChatBackdropIds.ARCADE_GRID -> {
+            ArcadeGridBackdrop(
+                palette = palette,
+                nothingTokens = nothingTokens,
+                isDark = isDark,
+                compact = compactPreview,
+                modifier = modifier
+            )
+            return
+        }
+    }
+
+    val cycleState = remember(chatTheme, backdropId) { mutableFloatStateOf(0f) }
     val frameIntervalNs = if (compactPreview) PREVIEW_FRAME_INTERVAL_NS else FULL_CHAT_FRAME_INTERVAL_NS
 
-    LaunchedEffect(chatTheme, compactPreview) {
-        androidx.compose.runtime.snapshotFlow { isPaused() }
+    LaunchedEffect(chatTheme, backdropId, compactPreview) {
+        snapshotFlow { isPaused() }
             .distinctUntilChanged()
             .collectLatest { paused ->
                 if (paused) return@collectLatest
@@ -289,8 +362,31 @@ fun ChatThemeWallpaper(
             }
     }
 
+    if (backdropId == ChatBackdropIds.AURORA) {
+        AuroraMeshBackdrop(
+            palette = palette,
+            nothingTokens = nothingTokens,
+            isDark = isDark,
+            compact = compactPreview,
+            cycleState = { cycleState.floatValue },
+            modifier = modifier
+        )
+        return
+    }
+
     val scratchPath = remember { Path() }
     val scratchPath2 = remember { Path() }
+
+    // Theme-derived atmospheric color stops (zero hardcoded hex literals outside ui/theme/).
+    val goldenHalo = remember(palette) { palette.outgoingBubble }
+    val goldenGlow = remember(palette) { lerp(palette.outgoingBubble, Color.White, 0.25f) }
+    val goldenCore = remember(palette) { lerp(palette.outgoingBubble, Color.White, 0.55f) }
+    val sakuraBloom = remember(palette) { lerp(palette.displayAccent, Color.White, 0.48f) }
+    val sakuraBranch = remember(palette) { lerp(palette.chatFeedCanvas, palette.displayAccent, 0.36f) }
+    val matchaLeaf = remember(palette) { lerp(palette.displayAccent, palette.quotedAccentBar, 0.40f) }
+    val oceanGlow = remember(palette) { lerp(palette.displayAccent, Color.White, 0.32f) }
+    val amberGlow = remember(palette) { lerp(palette.outgoingBubble, Color.White, 0.22f) }
+    val stormAccent = remember(palette) { palette.displayAccent }
 
     if (chatTheme == MorganChatTheme.MIDNIGHT_CARNIVAL && !compactPreview) {
         Box(modifier = modifier.fillMaxSize()) {
@@ -302,7 +398,7 @@ fun ChatThemeWallpaper(
                         val haloCenterBase = Offset(size.width * 0.62f, size.height * 0.20f)
                         val haloR = size.minDimension * 0.60f
                         val haloBrush = Brush.radialGradient(
-                            colors = listOf(COLOR_GOLDEN_HALO.copy(alpha = 0.14f), Color.Transparent),
+                            colors = listOf(goldenHalo.copy(alpha = 0.14f), Color.Transparent),
                             center = haloCenterBase,
                             radius = haloR
                         )
@@ -311,7 +407,9 @@ fun ChatThemeWallpaper(
                                 cycle = cycleState.floatValue,
                                 haloBrush = haloBrush,
                                 haloCenter = haloCenterBase,
-                                haloRadius = haloR
+                                haloRadius = haloR,
+                                glowColor = goldenGlow,
+                                coreColor = goldenCore
                             )
                         }
                     }
@@ -325,53 +423,36 @@ fun ChatThemeWallpaper(
             .fillMaxSize()
             .drawWithCache {
                 val backdropBrush = when (chatTheme) {
-                    MorganChatTheme.MIDNIGHT_CARNIVAL -> Brush.verticalGradient(
-                        colors = listOf(Color(0xFF0A1B29), Color(0xFF133345), Color(0xFF2B3A42))
-                    )
-                    MorganChatTheme.SAKURA_DUSK -> Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF171022),
-                            Color(0xFF23152C),
-                            Color(0xFF2E1931),
-                            Color(0xFF181020)
-                        )
-                    )
-                    MorganChatTheme.MATCHA_PAPER -> Brush.verticalGradient(
-                        colors = listOf(Color(0xFFF6F8F0), Color(0xFFEBEFE2), Color(0xFFE2E9D7))
-                    )
-                    MorganChatTheme.OCEAN_ABYSS -> Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF0A283C),
-                            Color(0xFF081C2A),
-                            Color(0xFF06131D),
-                            Color(0xFF0B2634)
-                        )
-                    )
-                    MorganChatTheme.AMBER_VINYL -> Brush.verticalGradient(
-                        colors = listOf(Color(0xFF1F160F), Color(0xFF18110C), Color(0xFF25190F))
-                    )
-                    MorganChatTheme.ESPRESSO_DARK -> Brush.verticalGradient(
-                        colors = listOf(Color(0xFF141316), Color(0xFF1B1718), Color(0xFF111013))
-                    )
-                    MorganChatTheme.OAT_LIGHT -> Brush.verticalGradient(
-                        colors = listOf(Color(0xFFFAF5EC), Color(0xFFF3ECE0), Color(0xFFECE3D3))
-                    )
                     MorganChatTheme.NOTHING -> Brush.verticalGradient(
-                        colors = listOf(Color(0xFF000000), Color(0xFF020203), Color(0xFF000000))
+                        colors = listOf(nothingTokens.bgBase, nothingTokens.surfaceLow, nothingTokens.bgBase)
                     )
                     MorganChatTheme.NOTHING_LIGHT -> Brush.verticalGradient(
-                        colors = listOf(Color(0xFFF2F2EE), Color(0xFFECECE7), Color(0xFFF2F2EE))
+                        colors = listOf(nothingTokens.bgBase, nothingTokens.surfaceElevated, nothingTokens.bgBase)
+                    )
+                    MorganChatTheme.MIDNIGHT_CARNIVAL -> Brush.verticalGradient(
+                        colors = listOf(
+                            lerp(palette.chatFeedCanvas, Color.Black, 0.25f),
+                            palette.headerGradientStart,
+                            palette.opaqueBarBg
+                        )
+                    )
+                    else -> Brush.verticalGradient(
+                        colors = listOf(
+                            palette.headerGradientStart,
+                            palette.chatFeedCanvas,
+                            lerp(palette.chatFeedCanvas, palette.opaqueBarBg, 0.55f),
+                            palette.headerGradientEnd
+                        )
                     )
                 }
 
-                // Cached static radial glow & geometry per theme/size.
                 val w = size.width
                 val h = size.height
                 val minDim = size.minDimension
 
                 val orbCenter = Offset(w * 0.58f, h * 0.29f)
                 val goldenPreviewHalo = Brush.radialGradient(
-                    colors = listOf(Color(0xFFF9CF7A).copy(alpha = 0.58f), Color.Transparent),
+                    colors = listOf(goldenHalo.copy(alpha = 0.58f), Color.Transparent),
                     center = orbCenter,
                     radius = minDim * 0.68f
                 )
@@ -397,8 +478,8 @@ fun ChatThemeWallpaper(
                 val sakuraMoonHaloR = minDim * 0.82f
                 val sakuraMoonBrush = Brush.radialGradient(
                     colors = listOf(
-                        COLOR_SAKURA_PETAL.copy(alpha = if (compactPreview) 0.40f else 0.26f),
-                        Color(0xFFB55D9E).copy(alpha = 0.09f),
+                        sakuraBloom.copy(alpha = if (compactPreview) 0.40f else 0.26f),
+                        palette.displayAccent.copy(alpha = 0.09f),
                         Color.Transparent
                     ),
                     center = sakuraMoonCenter,
@@ -406,7 +487,7 @@ fun ChatThemeWallpaper(
                 )
                 val sakuraHorizonCenter = Offset(w * 0.14f, h * 0.88f)
                 val sakuraHorizonBrush = Brush.radialGradient(
-                    colors = listOf(COLOR_SAKURA_LAVENDER.copy(alpha = 0.17f), Color.Transparent),
+                    colors = listOf(palette.quotedAccentBar.copy(alpha = 0.17f), Color.Transparent),
                     center = sakuraHorizonCenter,
                     radius = minDim * 0.9f
                 )
@@ -414,7 +495,7 @@ fun ChatThemeWallpaper(
                 val matchaSunCenter = Offset(w * 0.24f, h * 0.22f)
                 val matchaSunR = minDim * 0.90f
                 val matchaSunBrush = Brush.radialGradient(
-                    colors = listOf(Color(0xFFFFFBEA).copy(alpha = 0.82f), Color.Transparent),
+                    colors = listOf(Color.White.copy(alpha = 0.62f), Color.Transparent),
                     center = matchaSunCenter,
                     radius = matchaSunR
                 )
@@ -423,8 +504,8 @@ fun ChatThemeWallpaper(
                 val oceanBloomR = minDim * 1.12f
                 val oceanBloomBrush = Brush.radialGradient(
                     colors = listOf(
-                        Color(0xFF3BD8F8).copy(alpha = if (compactPreview) 0.38f else 0.25f),
-                        Color(0xFF0EA5C6).copy(alpha = 0.08f),
+                        oceanGlow.copy(alpha = if (compactPreview) 0.36f else 0.23f),
+                        palette.displayAccent.copy(alpha = 0.08f),
                         Color.Transparent
                     ),
                     center = oceanBloomCenter,
@@ -432,7 +513,7 @@ fun ChatThemeWallpaper(
                 )
                 val oceanRayBrush = Brush.verticalGradient(
                     colors = listOf(
-                        COLOR_OCEAN_RAY.copy(alpha = if (compactPreview) 0.12f else 0.06f),
+                        oceanGlow.copy(alpha = if (compactPreview) 0.12f else 0.06f),
                         Color.Transparent
                     ),
                     startY = 0f,
@@ -443,8 +524,8 @@ fun ChatThemeWallpaper(
                 val amberLampR = minDim * 0.94f
                 val amberLampBrush = Brush.radialGradient(
                     colors = listOf(
-                        Color(0xFFF3BA62).copy(alpha = if (compactPreview) 0.36f else 0.22f),
-                        Color(0xFFC26D2D).copy(alpha = 0.06f),
+                        amberGlow.copy(alpha = if (compactPreview) 0.34f else 0.20f),
+                        palette.displayAccent.copy(alpha = 0.06f),
                         Color.Transparent
                     ),
                     center = amberLampCenter,
@@ -454,8 +535,8 @@ fun ChatThemeWallpaper(
                 val amberMaxR = minDim * (if (compactPreview) 0.90f else 0.72f)
                 val amberLabelBrush = Brush.radialGradient(
                     colors = listOf(
-                        COLOR_AMBER_GROOVE.copy(alpha = if (compactPreview) 0.40f else 0.23f),
-                        Color(0xFF8C4A1C).copy(alpha = if (compactPreview) 0.22f else 0.11f),
+                        palette.displayAccent.copy(alpha = if (compactPreview) 0.38f else 0.22f),
+                        palette.quotedAccentBar.copy(alpha = if (compactPreview) 0.20f else 0.10f),
                         Color.Transparent
                     ),
                     center = amberDiscCenter,
@@ -469,7 +550,7 @@ fun ChatThemeWallpaper(
                 val stormGlowR = minDim * 0.66f
                 val stormGlowBrush = Brush.radialGradient(
                     colors = listOf(
-                        COLOR_STORM_ECLIPSE.copy(alpha = if (compactPreview) 0.34f else 0.19f),
+                        stormAccent.copy(alpha = if (compactPreview) 0.32f else 0.18f),
                         Color.Transparent
                     ),
                     center = stormSunCenter,
@@ -485,7 +566,10 @@ fun ChatThemeWallpaper(
                             orbCenter = orbCenter,
                             haloBrush = goldenPreviewHalo,
                             ridge1 = ridge1,
-                            ridge2 = ridge2
+                            ridge2 = ridge2,
+                            coreColor = goldenCore,
+                            ridgeColor1 = palette.opaqueBarBg.copy(alpha = 0.78f),
+                            ridgeColor2 = lerp(palette.chatFeedCanvas, Color.Black, 0.35f).copy(alpha = 0.92f)
                         )
                         MorganChatTheme.SAKURA_DUSK -> drawSakuraDuskArtwork(
                             compact = compactPreview,
@@ -495,6 +579,9 @@ fun ChatThemeWallpaper(
                             moonHaloR = sakuraMoonHaloR,
                             horizonCenter = sakuraHorizonCenter,
                             horizonBrush = sakuraHorizonBrush,
+                            bloomColor = sakuraBloom,
+                            branchColor = sakuraBranch,
+                            petalColor = palette.displayAccent,
                             path = scratchPath
                         )
                         MorganChatTheme.MATCHA_PAPER -> drawMatchaStudioArtwork(
@@ -503,6 +590,8 @@ fun ChatThemeWallpaper(
                             sunCenter = matchaSunCenter,
                             sunBrush = matchaSunBrush,
                             sunR = matchaSunR,
+                            leafColor = matchaLeaf,
+                            contourColor = palette.quotedAccentBar,
                             path = scratchPath
                         )
                         MorganChatTheme.OCEAN_ABYSS -> drawOceanAbyssArtwork(
@@ -512,6 +601,7 @@ fun ChatThemeWallpaper(
                             bloomBrush = oceanBloomBrush,
                             bloomR = oceanBloomR,
                             rayBrush = oceanRayBrush,
+                            waveColor = oceanGlow,
                             path = scratchPath
                         )
                         MorganChatTheme.AMBER_VINYL -> drawAmberVinylArtwork(
@@ -522,7 +612,9 @@ fun ChatThemeWallpaper(
                             lampR = amberLampR,
                             discCenter = amberDiscCenter,
                             maxR = amberMaxR,
-                            labelBrush = amberLabelBrush
+                            labelBrush = amberLabelBrush,
+                            lampColor = amberGlow,
+                            grooveColor = palette.displayAccent
                         )
                         MorganChatTheme.ESPRESSO_DARK -> drawStormInkArtwork(
                             compact = compactPreview,
@@ -530,20 +622,385 @@ fun ChatThemeWallpaper(
                             sunCenter = stormSunCenter,
                             glowBrush = stormGlowBrush,
                             glowR = stormGlowR,
+                            eclipseColor = stormAccent,
+                            coronaColor = lerp(stormAccent, Color.White, 0.25f),
+                            streakColor = palette.datePillText,
+                            washColor = lerp(palette.chatFeedCanvas, palette.opaqueBarBg, 0.45f),
                             path = scratchPath2
                         )
                         MorganChatTheme.OAT_LIGHT -> drawRicePaperArtwork(
                             compact = compactPreview,
                             cycle = cycle,
+                            sealColor = palette.displayAccent,
+                            arcColor = palette.quotedAccentBar,
+                            speckColor = palette.datePillText,
                             path = scratchPath
                         )
-                        MorganChatTheme.NOTHING,
+                        MorganChatTheme.NOTHING -> drawNothingOsArtwork(
+                            compact = compactPreview,
+                            cycle = cycle,
+                            isDark = true,
+                            tokens = nothingTokens
+                        )
                         MorganChatTheme.NOTHING_LIGHT -> drawNothingOsArtwork(
                             compact = compactPreview,
                             cycle = cycle,
-                            isLight = chatTheme == MorganChatTheme.NOTHING_LIGHT
+                            isDark = false,
+                            tokens = nothingTokens
                         )
                     }
+                }
+            }
+    )
+}
+
+@Composable
+private fun BlueprintBackdrop(
+    palette: MorganChatColors,
+    nothingTokens: NothingPaletteTokens,
+    isDark: Boolean,
+    compact: Boolean,
+    scrollOffsetProvider: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val baseColor = if (palette.isNothing) nothingTokens.bgBase else palette.chatFeedCanvas
+                val lineColor = (if (palette.isNothing) nothingTokens.inkPrimary else palette.displayAccent)
+                    .copy(alpha = if (isDark) 0.08f else 0.10f)
+                val dotColor = (if (palette.isNothing) nothingTokens.inkPrimary else palette.datePillText)
+                    .copy(alpha = if (isDark) 0.14f else 0.16f)
+                val accentColor = (if (palette.isNothing) nothingTokens.signalAccent else palette.displayAccent)
+                    .copy(alpha = if (isDark) 0.26f else 0.22f)
+                val minorStep = if (compact) 14.dp.toPx() else 20.dp.toPx()
+                val majorEvery = 4
+                val majorStep = minorStep * majorEvery
+                val vignetteBrush = Brush.radialGradient(
+                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = if (isDark) 0.34f else 0.09f)),
+                    center = Offset(size.width * 0.5f, size.height * 0.45f),
+                    radius = size.maxDimension * 0.72f
+                )
+                val crossArm = if (compact) 3.dp.toPx() else 4.5.dp.toPx()
+                val dotR = if (compact) 0.85.dp.toPx() else 1.1.dp.toPx()
+
+                onDrawBehind {
+                    drawRect(color = baseColor)
+                    val parallaxY = if (compact) 0f else (scrollOffsetProvider() * 0.14f) % majorStep
+                    // Micro-dot intersections + major architectural grid hairlines with scroll parallax
+                    var y = -majorStep + parallaxY
+                    var row = 0
+                    while (y < size.height + majorStep) {
+                        val isMajorRow = row % majorEvery == 0
+                        if (isMajorRow) {
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(0f, y),
+                                end = Offset(size.width, y),
+                                strokeWidth = STROKE_HAIRLINE.width
+                            )
+                        }
+                        var x = 0f
+                        var col = 0
+                        while (x < size.width + minorStep) {
+                            val isMajorCol = col % majorEvery == 0
+                            if (isMajorRow && isMajorCol) {
+                                // Architectural crosshair marker
+                                drawLine(
+                                    color = accentColor,
+                                    start = Offset(x - crossArm, y),
+                                    end = Offset(x + crossArm, y),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                                drawLine(
+                                    color = accentColor,
+                                    start = Offset(x, y - crossArm),
+                                    end = Offset(x, y + crossArm),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            } else if (!compact || (row + col) % 2 == 0) {
+                                drawCircle(color = dotColor, radius = dotR, center = Offset(x, y))
+                            }
+                            x += minorStep
+                            col++
+                        }
+                        y += minorStep
+                        row++
+                    }
+                    // Subtle vertical major grid lines
+                    var vx = 0f
+                    while (vx < size.width + majorStep) {
+                        drawLine(
+                            color = lineColor,
+                            start = Offset(vx, 0f),
+                            end = Offset(vx, size.height),
+                            strokeWidth = STROKE_HAIRLINE.width
+                        )
+                        vx += majorStep
+                    }
+                    drawRect(brush = vignetteBrush)
+                }
+            }
+    )
+}
+
+@Composable
+private fun LinenPaperBackdrop(
+    palette: MorganChatColors,
+    nothingTokens: NothingPaletteTokens,
+    isDark: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val baseTop = if (isDark) nothingTokens.surfaceLow else lerp(nothingTokens.bgBase, Color.White, 0.25f)
+                val baseBot = if (isDark) nothingTokens.bgBase else lerp(nothingTokens.bgBase, palette.opaqueBarBg, 0.35f)
+                val bgBrush = Brush.verticalGradient(listOf(baseTop, baseBot))
+                val fiberColorA = (if (isDark) Color.White else nothingTokens.inkPrimary)
+                    .copy(alpha = if (isDark) 0.032f else 0.035f)
+                val fiberColorB = palette.displayAccent.copy(alpha = if (isDark) 0.025f else 0.028f)
+                val step = if (compact) 4.dp.toPx() else 6.dp.toPx()
+                val fleckCount = if (compact) 18 else 48
+                val flecks = FloatArray(fleckCount * 2) { i ->
+                    val seed = ((i + 1) * 0.6180339f * 13.7f) % 1f
+                    seed
+                }
+                val vignetteBrush = Brush.radialGradient(
+                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = if (isDark) 0.26f else 0.06f)),
+                    center = Offset(size.width * 0.5f, size.height * 0.5f),
+                    radius = size.maxDimension * 0.78f
+                )
+
+                onDrawBehind {
+                    drawRect(brush = bgBrush)
+                    var y = 0f
+                    var row = 0
+                    while (y < size.height) {
+                        drawLine(
+                            color = if (row % 3 == 0) fiberColorB else fiberColorA,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 0.8f
+                        )
+                        y += step
+                        row++
+                    }
+                    var x = 0f
+                    var col = 0
+                    while (x < size.width) {
+                        drawLine(
+                            color = fiberColorA,
+                            start = Offset(x, 0f),
+                            end = Offset(x, size.height),
+                            strokeWidth = if (col % 4 == 0) 0.9f else 0.6f
+                        )
+                        x += step * 1.4f
+                        col++
+                    }
+                    var i = 0
+                    while (i < flecks.size) {
+                        val fx = flecks[i] * size.width
+                        val fy = flecks[i + 1] * size.height
+                        drawCircle(color = fiberColorA.copy(alpha = fiberColorA.alpha * 1.8f), radius = 1.2f, center = Offset(fx, fy))
+                        i += 2
+                    }
+                    drawRect(brush = vignetteBrush)
+                }
+            }
+    )
+}
+
+@Composable
+private fun TopographicBackdrop(
+    palette: MorganChatColors,
+    nothingTokens: NothingPaletteTokens,
+    isDark: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val baseColor = if (palette.isNothing) nothingTokens.bgBase else palette.chatFeedCanvas
+                val lineColor = (if (palette.isNothing) nothingTokens.inkPrimary else palette.displayAccent)
+                    .copy(alpha = if (isDark) 0.11f else 0.12f)
+                val accentLineColor = (if (palette.isNothing) nothingTokens.signalAccent else palette.displayAccent)
+                    .copy(alpha = if (isDark) 0.22f else 0.20f)
+                val w = size.width
+                val h = size.height
+                val contourCount = if (compact) 7 else 14
+                val contourPaths = List(contourCount) { idx ->
+                    val frac = idx.toFloat() / contourCount.coerceAtLeast(1)
+                    val baseY = h * (0.04f + frac * 0.94f)
+                    val amp1 = h * (0.025f + (idx % 3) * 0.014f)
+                    val amp2 = h * (0.018f + ((idx + 1) % 3) * 0.010f)
+                    val phase = idx * 0.85f
+                    Path().apply {
+                        val steps = 20
+                        moveTo(0f, baseY + sin(phase) * amp1)
+                        for (s in 1..steps) {
+                            val t = s.toFloat() / steps
+                            val x = w * t
+                            val y = baseY +
+                                sin(t * TWO_PI * 1.15f + phase) * amp1 +
+                                cos(t * TWO_PI * 2.1f - phase * 0.7f) * amp2
+                            lineTo(x, y)
+                        }
+                    }
+                }
+                val glowCenter = Offset(w * 0.72f, h * 0.26f)
+                val glowBrush = Brush.radialGradient(
+                    colors = listOf(accentLineColor.copy(alpha = if (isDark) 0.12f else 0.08f), Color.Transparent),
+                    center = glowCenter,
+                    radius = size.minDimension * 0.65f
+                )
+
+                onDrawBehind {
+                    drawRect(color = baseColor)
+                    drawCircle(brush = glowBrush, center = glowCenter, radius = size.minDimension * 0.65f)
+                    contourPaths.forEachIndexed { idx, p ->
+                        val isIndexContour = idx % 4 == 2
+                        drawPath(
+                            path = p,
+                            color = if (isIndexContour) accentLineColor else lineColor,
+                            style = if (isIndexContour) STROKE_CONTOUR else STROKE_HAIRLINE
+                        )
+                    }
+                }
+            }
+    )
+}
+
+@Composable
+private fun ArcadeGridBackdrop(
+    palette: MorganChatColors,
+    nothingTokens: NothingPaletteTokens,
+    isDark: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val skyTop = if (palette.isNothing) nothingTokens.bgBase else lerp(palette.chatFeedCanvas, Color.Black, if (isDark) 0.25f else 0f)
+                val skyBot = if (palette.isNothing) nothingTokens.surfaceLow else palette.headerGradientEnd
+                val bgBrush = Brush.verticalGradient(listOf(skyTop, skyBot))
+                val gridColor = (if (palette.isNothing) nothingTokens.inkPrimary else palette.displayAccent)
+                    .copy(alpha = if (isDark) 0.14f else 0.14f)
+                val accentColor = (if (palette.isNothing) nothingTokens.signalAccent else palette.displayAccent)
+                    .copy(alpha = if (isDark) 0.30f else 0.24f)
+                val w = size.width
+                val h = size.height
+                val horizonY = h * 0.42f
+                val horizonGlow = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, accentColor.copy(alpha = 0.20f), Color.Transparent),
+                    startY = horizonY - h * 0.14f,
+                    endY = horizonY + h * 0.14f
+                )
+                val vanishX = w * 0.5f
+                val rayCount = if (compact) 7 else 11
+                val horizCount = if (compact) 6 else 10
+
+                onDrawBehind {
+                    drawRect(brush = bgBrush)
+                    drawRect(brush = horizonGlow)
+                    // Horizon line
+                    drawLine(
+                        color = accentColor,
+                        start = Offset(0f, horizonY),
+                        end = Offset(w, horizonY),
+                        strokeWidth = 1.4.dp.toPx()
+                    )
+                    // Perspective receding vertical lines
+                    for (i in -rayCount..rayCount) {
+                        val bottomX = vanishX + i * (w / rayCount) * 1.45f
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(vanishX + i * (w * 0.03f), horizonY),
+                            end = Offset(bottomX, h),
+                            strokeWidth = 1.0f
+                        )
+                    }
+                    // Perspective receding horizontal lines (quadratic spacing)
+                    for (j in 1..horizCount) {
+                        val t = j.toFloat() / horizCount
+                        val y = horizonY + (h - horizonY) * (t * t)
+                        drawLine(
+                            color = gridColor.copy(alpha = gridColor.alpha * (0.4f + 0.6f * t)),
+                            start = Offset(0f, y),
+                            end = Offset(w, y),
+                            strokeWidth = 1.0f
+                        )
+                    }
+                }
+            }
+    )
+}
+
+@Composable
+private fun AuroraMeshBackdrop(
+    palette: MorganChatColors,
+    nothingTokens: NothingPaletteTokens,
+    isDark: Boolean,
+    compact: Boolean,
+    cycleState: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val baseColor = if (palette.isNothing) nothingTokens.bgBase else palette.chatFeedCanvas
+                val primaryGlow = if (palette.isNothing) nothingTokens.signalAccent else palette.displayAccent
+                val secondaryGlow = if (palette.isNothing) nothingTokens.frostedBlueTint else palette.outgoingBubble
+                val tertiaryGlow = if (palette.isNothing) nothingTokens.sageGreenTint else palette.quotedAccentBar
+                val radiusPrimary = size.minDimension * (if (compact) 0.85f else 0.92f)
+                val radiusSecondary = size.minDimension * (if (compact) 0.78f else 0.84f)
+                val radiusTertiary = size.minDimension * (if (compact) 0.72f else 0.78f)
+                val alphaScale = if (isDark) 0.24f else 0.18f
+
+                onDrawBehind {
+                    val cycle = cycleState()
+                    val swayX = sin(cycle * TWO_PI) * size.width * 0.08f
+                    val swayY = cos(cycle * TWO_PI) * size.height * 0.06f
+                    drawRect(color = baseColor)
+
+                    val c1 = Offset(size.width * 0.22f + swayX, size.height * 0.22f + swayY)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(primaryGlow.copy(alpha = alphaScale), Color.Transparent),
+                            center = c1,
+                            radius = radiusPrimary
+                        ),
+                        center = c1,
+                        radius = radiusPrimary
+                    )
+                    val c2 = Offset(size.width * 0.82f - swayX, size.height * 0.36f - swayY)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(secondaryGlow.copy(alpha = alphaScale * 0.85f), Color.Transparent),
+                            center = c2,
+                            radius = radiusSecondary
+                        ),
+                        center = c2,
+                        radius = radiusSecondary
+                    )
+                    val c3 = Offset(size.width * 0.45f + swayY * 0.6f, size.height * 0.82f - swayX * 0.4f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(tertiaryGlow.copy(alpha = alphaScale * 0.75f), Color.Transparent),
+                            center = c3,
+                            radius = radiusTertiary
+                        ),
+                        center = c3,
+                        radius = radiusTertiary
+                    )
                 }
             }
     )
@@ -553,7 +1010,9 @@ private fun DrawScope.drawGoldenValleyOverlay(
     cycle: Float,
     haloBrush: Brush,
     haloCenter: Offset,
-    haloRadius: Float
+    haloRadius: Float,
+    glowColor: Color,
+    coreColor: Color
 ) {
     val breath = 0.5f + 0.5f * sin(cycle * TWO_PI * 2f)
     drawCircle(
@@ -573,12 +1032,12 @@ private fun DrawScope.drawGoldenValleyOverlay(
         val y = size.height * (by + 0.020f * cos(cycle * TWO_PI * 2f + offset))
         val coreR = 2.0f + (idx % 3) * 0.8f
         drawCircle(
-            color = COLOR_GOLDEN_FIREFLY_GLOW.copy(alpha = 0.14f * twinkle),
+            color = glowColor.copy(alpha = 0.14f * twinkle),
             radius = coreR * 3.8f,
             center = Offset(x, y)
         )
         drawCircle(
-            color = COLOR_GOLDEN_FIREFLY_CORE.copy(alpha = 0.30f + 0.45f * twinkle),
+            color = coreColor.copy(alpha = 0.30f + 0.45f * twinkle),
             radius = coreR,
             center = Offset(x, y)
         )
@@ -592,7 +1051,10 @@ private fun DrawScope.drawGoldenValleyPreview(
     orbCenter: Offset,
     haloBrush: Brush,
     ridge1: Path,
-    ridge2: Path
+    ridge2: Path,
+    coreColor: Color,
+    ridgeColor1: Color,
+    ridgeColor2: Color
 ) {
     val breath = 0.5f + 0.5f * sin(cycle * TWO_PI * 2f)
     drawCircle(
@@ -602,7 +1064,7 @@ private fun DrawScope.drawGoldenValleyPreview(
         radius = size.minDimension * 0.68f
     )
     drawCircle(
-        color = COLOR_GOLDEN_ORB.copy(alpha = 0.52f + 0.18f * breath),
+        color = coreColor.copy(alpha = 0.52f + 0.18f * breath),
         radius = size.minDimension * 0.105f,
         center = orbCenter
     )
@@ -613,7 +1075,7 @@ private fun DrawScope.drawGoldenValleyPreview(
         val fy = GOLDEN_PREVIEW_STARS[i + 1]
         val twinkle = 0.45f + 0.55f * sin(cycle * TWO_PI * 3f + idx * 1.7f)
         drawCircle(
-            color = COLOR_GOLDEN_STAR.copy(alpha = 0.25f + 0.5f * twinkle),
+            color = coreColor.copy(alpha = 0.25f + 0.5f * twinkle),
             radius = 1.9f,
             center = Offset(size.width * fx, size.height * fy)
         )
@@ -626,13 +1088,13 @@ private fun DrawScope.drawGoldenValleyPreview(
         val y = size.height * (0.48f - 0.18f * t)
         val alpha = sin(t * PI_F).coerceIn(0f, 1f)
         drawCircle(
-            color = COLOR_GOLDEN_MOTE.copy(alpha = 0.55f * alpha),
+            color = coreColor.copy(alpha = 0.55f * alpha),
             radius = 2.2f,
             center = Offset(x, y)
         )
     }
-    drawPath(ridge1, Color(0xFF0C2230).copy(alpha = 0.76f))
-    drawPath(ridge2, Color(0xFF071520).copy(alpha = 0.90f))
+    drawPath(ridge1, ridgeColor1)
+    drawPath(ridge2, ridgeColor2)
 }
 
 private fun DrawScope.drawSakuraDuskArtwork(
@@ -643,6 +1105,9 @@ private fun DrawScope.drawSakuraDuskArtwork(
     moonHaloR: Float,
     horizonCenter: Offset,
     horizonBrush: Brush,
+    bloomColor: Color,
+    branchColor: Color,
+    petalColor: Color,
     path: Path
 ) {
     val breath = 0.5f + 0.5f * sin(cycle * TWO_PI * 2f)
@@ -654,7 +1119,7 @@ private fun DrawScope.drawSakuraDuskArtwork(
         radius = moonHaloR
     )
     drawCircle(
-        color = COLOR_SAKURA_MOON.copy(alpha = (if (compact) 0.34f else 0.14f) + 0.05f * breath),
+        color = bloomColor.copy(alpha = (if (compact) 0.34f else 0.14f) + 0.05f * breath),
         radius = size.minDimension * (if (compact) 0.115f else 0.105f),
         center = moonCenter
     )
@@ -675,7 +1140,7 @@ private fun DrawScope.drawSakuraDuskArtwork(
     )
     drawPath(
         path = path,
-        color = COLOR_SAKURA_BRANCH.copy(alpha = if (compact) 0.80f else 0.46f),
+        color = branchColor.copy(alpha = if (compact) 0.80f else 0.46f),
         style = if (compact) STROKE_BRANCH_COMPACT else STROKE_BRANCH_FULL
     )
     val clusterR = size.minDimension * (if (compact) 0.036f else 0.018f)
@@ -687,12 +1152,12 @@ private fun DrawScope.drawSakuraDuskArtwork(
         val cx = size.width * bx
         val cy = branchBaseY + size.height * dy + branchTipOffset * (cIdx + 1) * 0.3f
         drawCircle(
-            color = COLOR_SAKURA_BLOSSOM.copy(alpha = if (compact) 0.44f else 0.24f),
+            color = bloomColor.copy(alpha = if (compact) 0.44f else 0.24f),
             radius = clusterR,
             center = Offset(cx, cy)
         )
         drawCircle(
-            color = COLOR_SAKURA_BLOSSOM_CORE.copy(alpha = if (compact) 0.50f else 0.28f),
+            color = Color.White.copy(alpha = if (compact) 0.46f else 0.26f),
             radius = clusterR * 0.45f,
             center = Offset(cx + clusterR * 0.25f, cy - clusterR * 0.15f)
         )
@@ -719,7 +1184,7 @@ private fun DrawScope.drawSakuraDuskArtwork(
             path.cubicTo(x - r * 0.65f, y + r * 0.85f, x - r * 0.85f, y - r * 0.35f, x, y - r)
             path.close()
             val a = ((if (compact) 0.32f else 0.17f) + (idx % 3) * 0.04f) * (0.35f + 0.65f * edgeFade)
-            drawPath(path, COLOR_SAKURA_PETAL.copy(alpha = a))
+            drawPath(path, petalColor.copy(alpha = a))
         }
         p += 3
         idx++
@@ -731,7 +1196,7 @@ private fun DrawScope.drawSakuraDuskArtwork(
         val fy = SAKURA_STARS[s + 1]
         val twinkle = 0.35f + 0.65f * (0.5f + 0.5f * sin(cycle * TWO_PI * (3 + sIdx % 2) + sIdx * 1.4f))
         drawCircle(
-            color = COLOR_SAKURA_STAR.copy(alpha = (if (compact) 0.45f else 0.30f) * twinkle),
+            color = Color.White.copy(alpha = (if (compact) 0.45f else 0.30f) * twinkle),
             radius = if (compact) 2.2f else 2.4f,
             center = Offset(size.width * fx, size.height * fy)
         )
@@ -746,6 +1211,8 @@ private fun DrawScope.drawMatchaStudioArtwork(
     sunCenter: Offset,
     sunBrush: Brush,
     sunR: Float,
+    leafColor: Color,
+    contourColor: Color,
     path: Path
 ) {
     val breath = 0.5f + 0.5f * sin(cycle * TWO_PI * 2f)
@@ -757,12 +1224,12 @@ private fun DrawScope.drawMatchaStudioArtwork(
         radius = sunR
     )
     drawCircle(
-        color = COLOR_MATCHA_SUN.copy(alpha = (if (compact) 0.42f else 0.24f) + 0.08f * breath),
+        color = lerp(leafColor, Color.White, 0.72f).copy(alpha = (if (compact) 0.42f else 0.24f) + 0.08f * breath),
         radius = size.minDimension * (if (compact) 0.12f else 0.095f),
         center = sunCenter
     )
     drawCircle(
-        color = COLOR_MATCHA_LEAF.copy(alpha = if (compact) 0.18f else 0.09f),
+        color = leafColor.copy(alpha = if (compact) 0.18f else 0.09f),
         radius = size.minDimension * (if (compact) 0.17f else 0.135f + 0.008f * breath),
         center = sunCenter,
         style = STROKE_THIN
@@ -774,7 +1241,7 @@ private fun DrawScope.drawMatchaStudioArtwork(
     path.quadraticTo(size.width * 0.64f, size.height * 0.28f, size.width * 0.72f, tip1Y)
     path.quadraticTo(size.width * 0.92f, size.height * 0.40f, size.width * 1.04f, size.height * 0.22f)
     path.close()
-    drawPath(path, COLOR_MATCHA_LEAF.copy(alpha = if (compact) 0.18f else 0.09f))
+    drawPath(path, leafColor.copy(alpha = if (compact) 0.18f else 0.09f))
 
     path.reset()
     path.moveTo(-size.width * 0.05f, size.height * 0.88f)
@@ -786,7 +1253,7 @@ private fun DrawScope.drawMatchaStudioArtwork(
     )
     path.quadraticTo(size.width * 0.18f, size.height * 1.02f, -size.width * 0.05f, size.height * 0.88f)
     path.close()
-    drawPath(path, COLOR_MATCHA_LEAF.copy(alpha = if (compact) 0.14f else 0.075f))
+    drawPath(path, leafColor.copy(alpha = if (compact) 0.14f else 0.075f))
 
     path.reset()
     path.moveTo(0f, size.height * (0.38f + 0.014f * sway))
@@ -797,7 +1264,7 @@ private fun DrawScope.drawMatchaStudioArtwork(
     )
     drawPath(
         path,
-        color = COLOR_MATCHA_CONTOUR.copy(alpha = if (compact) 0.18f else 0.085f),
+        color = contourColor.copy(alpha = if (compact) 0.18f else 0.085f),
         style = STROKE_CONTOUR
     )
 
@@ -811,7 +1278,7 @@ private fun DrawScope.drawMatchaStudioArtwork(
         val driftY = -0.035f * t
         val env = sin(t * PI_F).coerceIn(0f, 1f)
         drawCircle(
-            color = COLOR_MATCHA_POLLEN.copy(alpha = 0.22f * env),
+            color = leafColor.copy(alpha = 0.22f * env),
             radius = if (compact) 1.8f else 2.2f,
             center = Offset(size.width * (fx + driftX), size.height * (fy + driftY))
         )
@@ -827,6 +1294,7 @@ private fun DrawScope.drawOceanAbyssArtwork(
     bloomBrush: Brush,
     bloomR: Float,
     rayBrush: Brush,
+    waveColor: Color,
     path: Path
 ) {
     val breath = 0.5f + 0.5f * sin(cycle * TWO_PI * 2f)
@@ -862,7 +1330,7 @@ private fun DrawScope.drawOceanAbyssArtwork(
         }
         drawPath(
             path = path,
-            color = COLOR_OCEAN_WAVE.copy(alpha = (if (compact) 0.22f else 0.105f) - waveIdx * 0.015f),
+            color = waveColor.copy(alpha = (if (compact) 0.22f else 0.105f) - waveIdx * 0.015f),
             style = waveStroke
         )
     }
@@ -879,7 +1347,7 @@ private fun DrawScope.drawOceanAbyssArtwork(
         val r = size.minDimension * fr * (if (compact) 1.45f else 1f)
         val fade = sin(progress * PI_F).coerceIn(0f, 1f)
         drawCircle(
-            color = COLOR_OCEAN_BUBBLE.copy(alpha = (if (compact) 0.30f else 0.18f) * fade),
+            color = waveColor.copy(alpha = (if (compact) 0.30f else 0.18f) * fade),
             radius = r,
             center = Offset(x, y),
             style = STROKE_THIN
@@ -902,7 +1370,9 @@ private fun DrawScope.drawAmberVinylArtwork(
     lampR: Float,
     discCenter: Offset,
     maxR: Float,
-    labelBrush: Brush
+    labelBrush: Brush,
+    lampColor: Color,
+    grooveColor: Color
 ) {
     val breath = 0.5f + 0.5f * sin(cycle * TWO_PI * 2f)
     drawCircle(
@@ -912,7 +1382,7 @@ private fun DrawScope.drawAmberVinylArtwork(
         radius = lampR
     )
     drawCircle(
-        color = COLOR_AMBER_LAMP.copy(alpha = (if (compact) 0.30f else 0.15f) + 0.06f * breath),
+        color = lampColor.copy(alpha = (if (compact) 0.30f else 0.15f) + 0.06f * breath),
         radius = size.minDimension * (if (compact) 0.08f else 0.065f),
         center = lampCenter
     )
@@ -921,7 +1391,7 @@ private fun DrawScope.drawAmberVinylArtwork(
         val ratio = i.toFloat() / grooveCount
         val r = maxR * (0.28f + 0.72f * ratio)
         drawCircle(
-            color = COLOR_AMBER_GROOVE.copy(alpha = (if (compact) 0.16f else 0.08f) * (1f - ratio * 0.42f)),
+            color = grooveColor.copy(alpha = (if (compact) 0.16f else 0.08f) * (1f - ratio * 0.42f)),
             radius = r,
             center = discCenter,
             style = STROKE_GROOVE
@@ -931,7 +1401,7 @@ private fun DrawScope.drawAmberVinylArtwork(
         val topLeft = Offset(discCenter.x - maxR, discCenter.y - maxR)
         val arcSize = Size(maxR * 2f, maxR * 2f)
         drawArc(
-            color = COLOR_AMBER_SHEEN.copy(alpha = if (compact) 0.22f else 0.12f),
+            color = lampColor.copy(alpha = if (compact) 0.22f else 0.12f),
             startAngle = -26f,
             sweepAngle = 52f,
             useCenter = true,
@@ -939,7 +1409,7 @@ private fun DrawScope.drawAmberVinylArtwork(
             size = arcSize
         )
         drawArc(
-            color = COLOR_AMBER_SHEEN.copy(alpha = if (compact) 0.16f else 0.09f),
+            color = lampColor.copy(alpha = if (compact) 0.16f else 0.09f),
             startAngle = 154f,
             sweepAngle = 48f,
             useCenter = true,
@@ -963,7 +1433,7 @@ private fun DrawScope.drawAmberVinylArtwork(
         val y = size.height * (fy - 0.045f * t)
         val a = 0.12f + 0.22f * sin(t * PI_F).coerceIn(0f, 1f)
         drawCircle(
-            color = COLOR_AMBER_MOTE.copy(alpha = a),
+            color = lampColor.copy(alpha = a),
             radius = if (compact) 2.0f else 2.3f,
             center = Offset(x, y)
         )
@@ -978,6 +1448,10 @@ private fun DrawScope.drawStormInkArtwork(
     sunCenter: Offset,
     glowBrush: Brush,
     glowR: Float,
+    eclipseColor: Color,
+    coronaColor: Color,
+    streakColor: Color,
+    washColor: Color,
     path: Path
 ) {
     val breath = 0.5f + 0.5f * sin(cycle * TWO_PI * 2f)
@@ -989,13 +1463,13 @@ private fun DrawScope.drawStormInkArtwork(
     )
     val eclipseR = size.minDimension * (if (compact) 0.125f else 0.115f)
     drawCircle(
-        color = COLOR_STORM_ECLIPSE.copy(alpha = if (compact) 0.38f else 0.18f),
+        color = eclipseColor.copy(alpha = if (compact) 0.38f else 0.18f),
         radius = eclipseR,
         center = sunCenter,
         style = if (compact) STROKE_ECLIPSE_COMPACT else STROKE_ECLIPSE_FULL
     )
     drawArc(
-        color = COLOR_STORM_CORONA.copy(alpha = if (compact) 0.58f else 0.32f),
+        color = coronaColor.copy(alpha = if (compact) 0.58f else 0.32f),
         startAngle = cycle * 360f * 2f,
         sweepAngle = 78f,
         useCenter = false,
@@ -1003,7 +1477,7 @@ private fun DrawScope.drawStormInkArtwork(
         size = Size(eclipseR * 2f, eclipseR * 2f),
         style = if (compact) STROKE_CORONA_COMPACT else STROKE_CORONA_FULL
     )
-    val streakColor = COLOR_STORM_RAIN.copy(alpha = if (compact) 0.12f else 0.06f)
+    val rainColor = streakColor.copy(alpha = if (compact) 0.12f else 0.06f)
     val count = if (compact) 8 else 16
     val len = size.height * 0.11f
     for (i in 0 until count) {
@@ -1012,7 +1486,7 @@ private fun DrawScope.drawStormInkArtwork(
         val y = -len + progress * (size.height + len * 2f)
         val x = size.width * ((i + 0.4f) / count) - progress * size.width * 0.05f
         drawLine(
-            color = streakColor,
+            color = rainColor,
             start = Offset(x, y),
             end = Offset(x - len * 0.22f, y + len),
             strokeWidth = 1.25f,
@@ -1030,12 +1504,15 @@ private fun DrawScope.drawStormInkArtwork(
     path.lineTo(size.width, size.height)
     path.lineTo(0f, size.height)
     path.close()
-    drawPath(path, COLOR_STORM_WASH.copy(alpha = 0.58f))
+    drawPath(path, washColor.copy(alpha = 0.58f))
 }
 
 private fun DrawScope.drawRicePaperArtwork(
     compact: Boolean,
     cycle: Float,
+    sealColor: Color,
+    arcColor: Color,
+    speckColor: Color,
     path: Path
 ) {
     val breath = 0.5f + 0.5f * sin(cycle * TWO_PI * 2f)
@@ -1045,17 +1522,17 @@ private fun DrawScope.drawRicePaperArtwork(
         size.height * (if (compact) 0.29f else 0.24f)
     )
     drawCircle(
-        color = COLOR_RICE_SEAL.copy(alpha = (if (compact) 0.22f else 0.11f) + 0.05f * breath),
+        color = sealColor.copy(alpha = (if (compact) 0.22f else 0.11f) + 0.05f * breath),
         radius = size.minDimension * (if (compact) 0.135f else 0.125f),
         center = sealCenter
     )
     drawCircle(
-        color = COLOR_RICE_SEAL.copy(alpha = (if (compact) 0.28f else 0.14f) * (0.65f + 0.35f * breath)),
+        color = sealColor.copy(alpha = (if (compact) 0.28f else 0.14f) * (0.65f + 0.35f * breath)),
         radius = size.minDimension * ((if (compact) 0.195f else 0.18f) + 0.020f * breath),
         center = sealCenter,
         style = STROKE_THIN
     )
-    val arcColor = COLOR_RICE_ARC.copy(alpha = if (compact) 0.18f else 0.085f)
+    val resolvedArc = arcColor.copy(alpha = if (compact) 0.18f else 0.085f)
     for (i in 0..2) {
         val y = size.height * (0.50f + i * 0.15f)
         val wave = size.height * 0.016f * sin(cycle * TWO_PI * 2f + i * 1.1f)
@@ -1066,9 +1543,9 @@ private fun DrawScope.drawRicePaperArtwork(
             size.width * 0.70f, y + size.height * 0.07f + wave,
             size.width, y - size.height * 0.03f - wave * 0.5f
         )
-        drawPath(path, color = arcColor, style = STROKE_TOPO)
+        drawPath(path, color = resolvedArc, style = STROKE_TOPO)
     }
-    val speck = COLOR_RICE_SPECK.copy(alpha = 0.095f)
+    val speck = speckColor.copy(alpha = 0.095f)
     for (i in 0 until 12) {
         val angle = i * 2.3f
         val fx = (0.5f + 0.42f * cos(angle) + 0.015f * sin(cycle * TWO_PI + i)).coerceIn(0.05f, 0.95f)
@@ -1077,24 +1554,31 @@ private fun DrawScope.drawRicePaperArtwork(
     }
 }
 
+/**
+ * Polarity-aware Nothing OS 4.0 / 5.0 hardware artwork (fixes B-03):
+ * - Dark mode (`isDark = true`): white ink dot-matrix & Glyph arcs on `#000000` OLED.
+ * - Light mode (`isDark = false`): `#0B0B0D` ink dot-matrix & Glyph arcs on `#F2F2EE` ceramic.
+ */
 private fun DrawScope.drawNothingOsArtwork(
     compact: Boolean,
     cycle: Float,
-    isLight: Boolean = false
+    isDark: Boolean,
+    tokens: NothingPaletteTokens
 ) {
     val w = size.width
     val h = size.height
     val breath = 0.5f + 0.5f * sin(cycle * TWO_PI * 2f)
     val step = if (compact) 22f else 42f
     val dotR = if (compact) 1.35f else 1.75f
-    val dotBase = if (isLight) Color(0xFFCFCFC7) else COLOR_NOTHING_DOT
-    val dotLit = if (isLight) Color(0xFF8E8E86) else COLOR_NOTHING_DOT_LIT
-    val arcInk = if (isLight) Color(0xFF0B0B0D) else Color.White
     val glyphCenter = Offset(
         w * (if (compact) 0.68f else 0.72f),
         h * (if (compact) 0.30f else 0.24f)
     )
     val ringR = size.minDimension * (if (compact) 0.20f else 0.16f)
+    val inkColor = tokens.inkPrimary
+    val dotIdleColor = tokens.dotMatrixInactive
+    val dotLitColor = if (isDark) tokens.hairlineStrong else tokens.inkSecondary
+    val signalColor = tokens.signalAccent
 
     // Exposed monochrome dot-matrix grid
     var y = step * 0.6f
@@ -1109,9 +1593,9 @@ private fun DrawScope.drawNothingOsArtwork(
             val nearGlyph = distSq < (ringR * 1.9f) * (ringR * 1.9f)
             val wave = if (nearGlyph) (0.35f + 0.65f * breath) else 1f
             val dotColor = if (nearGlyph) {
-                dotLit.copy(alpha = (if (isLight) 0.36f else 0.42f) * wave)
+                dotLitColor.copy(alpha = (if (isDark) 0.42f else 0.36f) * wave)
             } else {
-                dotBase.copy(alpha = if ((row + col) % 7 == 0) 0.90f else 0.55f)
+                dotIdleColor.copy(alpha = if ((row + col) % 7 == 0) 0.90f else 0.55f)
             }
             drawCircle(color = dotColor, radius = dotR, center = Offset(x, y))
             x += step
@@ -1125,7 +1609,7 @@ private fun DrawScope.drawNothingOsArtwork(
     val arcSize = Size(ringR * 2f, ringR * 2f)
     val topLeft = Offset(glyphCenter.x - ringR, glyphCenter.y - ringR)
     drawArc(
-        color = arcInk.copy(alpha = if (compact) 0.22f else if (isLight) 0.14f else 0.13f),
+        color = inkColor.copy(alpha = if (compact) 0.22f else if (!isDark) 0.14f else 0.13f),
         startAngle = -75f,
         sweepAngle = 120f,
         useCenter = false,
@@ -1134,7 +1618,7 @@ private fun DrawScope.drawNothingOsArtwork(
         style = STROKE_NOTHING_RING
     )
     drawArc(
-        color = arcInk.copy(alpha = if (compact) 0.16f else if (isLight) 0.10f else 0.09f),
+        color = inkColor.copy(alpha = if (compact) 0.16f else if (!isDark) 0.10f else 0.09f),
         startAngle = 80f,
         sweepAngle = 155f,
         useCenter = false,
@@ -1143,7 +1627,7 @@ private fun DrawScope.drawNothingOsArtwork(
         style = STROKE_NOTHING_RING
     )
     drawArc(
-        color = arcInk.copy(alpha = (if (compact) 0.68f else 0.42f) * (0.65f + 0.35f * breath)),
+        color = inkColor.copy(alpha = (if (compact) 0.72f else 0.42f) * (0.65f + 0.35f * breath)),
         startAngle = cycle * 360f * 2f,
         sweepAngle = 52f,
         useCenter = false,
@@ -1152,26 +1636,26 @@ private fun DrawScope.drawNothingOsArtwork(
         style = STROKE_NOTHING_ARC
     )
 
-    // Signature pulsing Signal Red dot core
+    // Signature pulsing signal dot core
     drawCircle(
-        color = COLOR_NOTHING_RED.copy(alpha = (if (compact) 0.30f else 0.20f) + 0.16f * breath),
+        color = signalColor.copy(alpha = (if (compact) 0.30f else 0.20f) + 0.16f * breath),
         radius = ringR * (0.34f + 0.08f * breath),
         center = glyphCenter
     )
     drawCircle(
-        color = COLOR_NOTHING_RED,
+        color = signalColor,
         radius = if (compact) 5.5f else 7.5f,
         center = glyphCenter
     )
 
-    // Subtle secondary binary red pips drifting vertically along opposite column
+    // Subtle secondary binary pips drifting vertically along opposite column
     val pipX = w * 0.14f
     for (i in 0..2) {
         val t = (cycle * 2f + i * 0.33f) % 1f
         val py = h * (0.18f + t * 0.66f)
         val env = sin(t * PI_F).coerceIn(0f, 1f)
         drawCircle(
-            color = if (i == 0) COLOR_NOTHING_RED.copy(alpha = 0.62f * env) else arcInk.copy(alpha = 0.28f * env),
+            color = if (i == 0) signalColor.copy(alpha = 0.62f * env) else inkColor.copy(alpha = 0.28f * env),
             radius = if (compact) 2.2f else 2.8f,
             center = Offset(pipX, py)
         )

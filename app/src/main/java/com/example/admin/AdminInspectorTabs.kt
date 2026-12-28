@@ -52,14 +52,13 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -69,8 +68,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -242,7 +239,7 @@ internal fun AdminUsersDataTab(
 
         if (isLoading && users.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                com.example.ui.components.NothingMatrixLoader()
             }
         } else if (filtered.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -258,7 +255,7 @@ internal fun AdminUsersDataTab(
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(filtered, key = { it.uid }) { user ->
+                items(filtered, key = { it.uid }, contentType = { "admin_user_row" }) { user ->
                     val name = user.displayName.ifBlank { user.username.ifBlank { "Morgan User" } }
                     val isOnline = user.uid in onlineUserIds
                     val isExpanded = expandedUserUid == user.uid
@@ -506,6 +503,7 @@ internal fun AdminUsersDataTab(
 
     pendingDeleteUser?.let { target ->
         AlertDialog(
+            shape = RoundedCornerShape(24.dp),
             onDismissRequest = { pendingDeleteUser = null },
             title = { Text("Permanently Delete User?", fontWeight = FontWeight.ExtraBold) },
             text = {
@@ -667,10 +665,7 @@ internal fun AdminUserInspectionSheet(
                     .testTag("admin_user_toggle_world_visibility")
             ) {
                 if (isTogglingWorldVisibility) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp
-                    )
+                    com.example.ui.components.NothingMatrixLoader(sizeDp = 16.dp)
                     Spacer(modifier = Modifier.width(8.dp))
                 } else {
                     Icon(
@@ -704,11 +699,7 @@ internal fun AdminUserInspectionSheet(
                         .testTag("admin_user_delete_button")
                 ) {
                     if (isDeletingUser) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onError
-                        )
+                        com.example.ui.components.NothingMatrixLoader(sizeDp = 16.dp)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Deleting User...", fontWeight = FontWeight.Bold)
                     } else {
@@ -728,7 +719,7 @@ internal fun AdminUserInspectionSheet(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
+                    com.example.ui.components.NothingMatrixLoader()
                 }
             } else {
                 val priv = bundle?.privateDetails
@@ -816,7 +807,7 @@ internal fun AdminUserInspectionSheet(
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Open Map", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                 }
@@ -939,7 +930,7 @@ internal fun AdminUserInspectionSheet(
                         val whenStr = (log.timestamp?.toDate() ?: Date(log.clientTimeMs)).let { exactFmt.format(it) }
                         Text(
                             text = "• [$whenStr] ${log.eventType} (${log.screen}) ${if (log.payload.isNotEmpty()) log.payload.toString() else ""}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.example.ui.theme.GeistMonoFontFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
@@ -953,6 +944,7 @@ internal fun AdminUserInspectionSheet(
     if (showDeleteConfirm) {
         val targetProfile = bundle?.profile ?: user
         AlertDialog(
+            shape = RoundedCornerShape(24.dp),
             onDismissRequest = { if (!isDeletingUser) showDeleteConfirm = false },
             title = {
                 Text(
@@ -1109,7 +1101,7 @@ internal fun AdminAllChatsTab(
 
         if (isLoading && chats.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                com.example.ui.components.NothingMatrixLoader()
             }
         } else if (filtered.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -1125,7 +1117,7 @@ internal fun AdminAllChatsTab(
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(filtered, key = { it.id }) { room ->
+                items(filtered, key = { it.id }, contentType = { "admin_chat_room_row" }) { room ->
                     val title = if (room.isGroup) {
                         room.groupName?.takeIf { it.isNotBlank() } ?: "Group (${room.participantIds.size})"
                     } else {
@@ -1336,7 +1328,7 @@ internal fun AdminAllGamesTab(
                         .padding(vertical = 48.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
+                    com.example.ui.components.NothingMatrixLoader()
                 }
             }
         } else if (rooms.isEmpty()) {
@@ -1397,7 +1389,7 @@ internal fun AdminAllGamesTab(
                             )
                         }
                     } else {
-                        items(liveRooms, key = { "live_${it.roomCode}" }) { room ->
+                        items(liveRooms, key = { "live_${it.roomCode}" }, contentType = { "admin_live_ludo_room" }) { room ->
                             AdminLudoRoomCard(
                                 room = room,
                                 isLive = true,
@@ -1430,7 +1422,7 @@ internal fun AdminAllGamesTab(
                             )
                         }
                     } else {
-                        items(staleOrClosedRooms, key = { "closed_${it.roomCode}" }) { room ->
+                        items(staleOrClosedRooms, key = { "closed_${it.roomCode}" }, contentType = { "admin_closed_ludo_room" }) { room ->
                             AdminLudoRoomCard(
                                 room = room,
                                 isLive = false,
@@ -1478,7 +1470,7 @@ internal fun AdminAllGamesTab(
                     )
                 }
             } else {
-                items(snakesRooms, key = { "snakes_${it.meta.roomCode}" }) { sRoom ->
+                items(snakesRooms, key = { "snakes_${it.meta.roomCode}" }, contentType = { "admin_snakes_room" }) { sRoom ->
                     AdminSnakesRoomCard(
                         room = sRoom,
                         timeFmt = timeFmt,
@@ -1522,7 +1514,7 @@ internal fun AdminAllGamesTab(
                     )
                 }
             } else {
-                items(chessRooms, key = { "chess_${it.meta.roomCode}" }) { cRoom ->
+                items(chessRooms, key = { "chess_${it.meta.roomCode}" }, contentType = { "admin_chess_room" }) { cRoom ->
                     AdminChessRoomCard(
                         room = cRoom,
                         timeFmt = timeFmt,
@@ -1566,7 +1558,7 @@ internal fun AdminAllGamesTab(
                     )
                 }
             } else {
-                items(dotsRooms, key = { "dots_${it.meta.roomCode}" }) { dRoom ->
+                items(dotsRooms, key = { "dots_${it.meta.roomCode}" }, contentType = { "admin_dots_room" }) { dRoom ->
                     AdminDotsRoomCard(
                         room = dRoom,
                         timeFmt = timeFmt,
@@ -1579,6 +1571,7 @@ internal fun AdminAllGamesTab(
 
     confirmForceCloseCode?.let { targetCode ->
         AlertDialog(
+            shape = RoundedCornerShape(24.dp),
             onDismissRequest = { confirmForceCloseCode = null },
             title = { Text("Force Close & Delete Room $targetCode?", fontWeight = FontWeight.ExtraBold) },
             text = {
@@ -1608,6 +1601,7 @@ internal fun AdminAllGamesTab(
 
     confirmForceCloseSnakesCode?.let { targetCode ->
         AlertDialog(
+            shape = RoundedCornerShape(24.dp),
             onDismissRequest = { confirmForceCloseSnakesCode = null },
             title = { Text("Delete Snakes Room #$targetCode?", fontWeight = FontWeight.ExtraBold) },
             text = {
@@ -1637,6 +1631,7 @@ internal fun AdminAllGamesTab(
 
     confirmForceCloseChessCode?.let { targetCode ->
         AlertDialog(
+            shape = RoundedCornerShape(24.dp),
             onDismissRequest = { confirmForceCloseChessCode = null },
             title = { Text("Delete Chess Room #$targetCode?", fontWeight = FontWeight.ExtraBold) },
             text = {
@@ -1666,6 +1661,7 @@ internal fun AdminAllGamesTab(
 
     confirmForceCloseDotsCode?.let { targetCode ->
         AlertDialog(
+            shape = RoundedCornerShape(24.dp),
             onDismissRequest = { confirmForceCloseDotsCode = null },
             title = { Text("Delete Dots & Boxes Room #$targetCode?", fontWeight = FontWeight.ExtraBold) },
             text = {
@@ -1754,20 +1750,13 @@ private fun AdminSnakesDiceEngineCard(
                     )
                 }
                 if (isSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
-                        color = emerald
-                    )
+                    com.example.ui.components.NothingMatrixLoader(sizeDp = 20.dp)
                 }
-                Switch(
+                com.example.ui.components.NothingToggleSwitch(
                     checked = config.enabled,
                     enabled = !isSaving,
                     onCheckedChange = onToggleEnabled,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color(0xFF0A1F18),
-                        checkedTrackColor = emerald
-                    ),
+                    useRedAccent = colors.isNothing,
                     modifier = Modifier.testTag("admin_snakes_dice_engine_switch")
                 )
             }
@@ -1799,7 +1788,7 @@ private fun AdminSnakesDiceEngineCard(
             }
             Text(
                 text = updatedFooter,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.example.ui.theme.GeistMonoFontFamily),
                 color = colors.textSecondary.copy(alpha = 0.85f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1845,7 +1834,7 @@ private fun AdminSnakesRoomCard(
                         text = "#${room.meta.roomCode}",
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = com.example.ui.theme.GeistMonoFontFamily
                         ),
                         color = colors.textPrimary
                     )
@@ -1948,7 +1937,7 @@ private fun AdminChessRoomCard(
                         text = "#${room.meta.roomCode}",
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = com.example.ui.theme.GeistMonoFontFamily
                         ),
                         color = colors.textPrimary
                     )
@@ -2037,7 +2026,7 @@ private fun AdminDotsRoomCard(
                         text = "#${room.meta.roomCode}",
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = com.example.ui.theme.GeistMonoFontFamily
                         ),
                         color = colors.textPrimary
                     )
@@ -2197,21 +2186,14 @@ private fun AdminLudoDiceEngineCard(
                 }
 
                 if (isSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.accentGold
-                    )
+                    com.example.ui.components.NothingMatrixLoader(sizeDp = 20.dp)
                 }
 
-                Switch(
+                com.example.ui.components.NothingToggleSwitch(
                     checked = config.enabled,
                     enabled = !isSaving,
                     onCheckedChange = onToggleEnabled,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.onPrimary,
-                        checkedTrackColor = colors.accentGold
-                    ),
+                    useRedAccent = colors.isNothing,
                     modifier = Modifier.testTag("admin_ludo_dice_engine_switch")
                 )
             }
@@ -2262,7 +2244,7 @@ private fun AdminLudoDiceEngineCard(
             }
             Text(
                 text = updatedFooter,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.example.ui.theme.GeistMonoFontFamily),
                 color = colors.textSecondary.copy(alpha = 0.85f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -2314,7 +2296,7 @@ private fun AdminLudoRoomCard(
                         text = room.roomCode,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = com.example.ui.theme.GeistMonoFontFamily
                         )
                     )
                     Surface(
@@ -2438,11 +2420,7 @@ private fun AdminLudoRoomCard(
                     .testTag("admin_force_close_room_${room.roomCode}")
             ) {
                 if (isForcingClose) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    com.example.ui.components.NothingMatrixLoader(sizeDp = 14.dp)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Closing Room…", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                 } else {
@@ -2596,7 +2574,7 @@ internal fun AdminLiveLogsTab(
 
         if (isLoading && logs.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                com.example.ui.components.NothingMatrixLoader()
             }
         } else {
             val displayList = if (showRecentLoginsSummary) recentLogins else filtered
@@ -2633,7 +2611,7 @@ internal fun AdminLiveLogsTab(
                         }
                     }
 
-                    items(displayList, key = { it.logId }) { entry ->
+                    items(displayList, key = { it.logId }, contentType = { "admin_log_entry" }) { entry ->
                         val expanded = expandedLogId == entry.logId
                         val tsMs = entry.effectiveTimeMs
                         val tsText = if (tsMs > 0L) shortFmt.format(Date(tsMs)) else "Now"
@@ -2689,7 +2667,7 @@ internal fun AdminLiveLogsTab(
                                                 text = actionLabel,
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontWeight = FontWeight.Bold,
-                                                    fontFamily = FontFamily.Monospace
+                                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily
                                                 ),
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
@@ -2727,7 +2705,7 @@ internal fun AdminLiveLogsTab(
                                                 text = "Room ${entry.roomCode}",
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontWeight = FontWeight.Bold,
-                                                    fontFamily = FontFamily.Monospace
+                                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily
                                                 ),
                                                 color = AdminGoldAccent,
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -2768,20 +2746,20 @@ internal fun AdminLiveLogsTab(
                                         ) {
                                             Text(
                                                 text = "actorUid: ${entry.uid}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.example.ui.theme.GeistMonoFontFamily),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             if (entry.targetUid.isNotBlank()) {
                                                 Text(
                                                     text = "targetUid: ${entry.targetUid}",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.example.ui.theme.GeistMonoFontFamily),
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
                                             if (entry.payload.isEmpty()) {
                                                 Text(
                                                     text = "details: (none)",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.example.ui.theme.GeistMonoFontFamily),
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             } else {
@@ -2790,7 +2768,7 @@ internal fun AdminLiveLogsTab(
                                                     Text(
                                                         text = "$k: $v",
                                                         style = MaterialTheme.typography.labelSmall.copy(
-                                                            fontFamily = FontFamily.Monospace,
+                                                            fontFamily = com.example.ui.theme.GeistMonoFontFamily,
                                                             fontWeight = if (highlight) FontWeight.Bold else FontWeight.Normal
                                                         ),
                                                         color = if (highlight) AdminGoldAccent else MaterialTheme.colorScheme.onSurface
@@ -2891,7 +2869,7 @@ internal fun AdminDiagnosticErrorCard(
             }
             Text(
                 text = message,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.example.ui.theme.GeistMonoFontFamily),
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
         }

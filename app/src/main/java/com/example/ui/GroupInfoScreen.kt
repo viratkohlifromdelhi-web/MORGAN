@@ -47,7 +47,6 @@ import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.RemoveModerator
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,8 +56,6 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -337,11 +334,7 @@ fun GroupInfoScreen(
                                             .background(Color.Black.copy(alpha = 0.48f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(28.dp),
-                                            strokeWidth = 2.5.dp,
-                                            color = Color.White
-                                        )
+                                        com.example.ui.components.NothingMatrixLoader(sizeDp = 28.dp)
                                     }
                                 } else if (canEditInfo) {
                                     Surface(
@@ -1269,18 +1262,15 @@ private fun GroupPermissionToggleRow(
                 color = colors.textSecondary
             )
         }
-        Switch(
+        com.example.ui.components.NothingToggleSwitch(
             checked = checked,
+            useRedAccent = colors.isNothing,
             onCheckedChange = { newValue ->
                 if (newValue != checked) {
                     if (newValue) FeedbackManager.playUiSelect() else FeedbackManager.playUiClose()
                 }
                 onCheckedChange(newValue)
             },
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onPrimary,
-                checkedTrackColor = colors.primary
-            ),
             modifier = Modifier.testTag(testTag)
         )
     }

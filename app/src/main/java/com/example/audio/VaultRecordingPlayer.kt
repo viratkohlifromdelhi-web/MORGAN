@@ -2,6 +2,7 @@ package com.example.audio
 
 import android.content.Context
 import android.net.Uri
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
@@ -13,6 +14,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -86,6 +88,19 @@ object VaultRecordingPlayer {
 
     private var tickerJob: Job? = null
 
+    private fun extractHttpStatusCode(error: PlaybackException): Int? {
+        var cause: Throwable? = error.cause
+        var depth = 0
+        while (cause != null && depth < 6) {
+            if (cause is HttpDataSource.InvalidResponseCodeException) {
+                return cause.responseCode
+            }
+            cause = cause.cause
+            depth++
+        }
+        return null
+    }
+
     private fun ensurePlayer(context: Context): ExoPlayer {
         exoPlayer?.let { return it }
         val appCtx = context.applicationContext
@@ -131,12 +146,14 @@ object VaultRecordingPlayer {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Log.w(TAG, "VaultRecordingPlayer error: ${error.errorCodeName} ${error.message}")
+                val httpStatus = extractHttpStatusCode(error)
+                Log.w(TAG, "VaultRecordingPlayer error: ${error.errorCodeName} http=$httpStatus ${error.message}")
                 val item = currentItem
+                val isAuthExpiry = httpStatus == 401 || httpStatus == 403
                 val isRemote = item != null &&
                     !item.isLocal &&
                     item.audioUrl.startsWith("https://", ignoreCase = true)
-                if (isRemote && item != null && retriedRefreshForId != item.id) {
+                if (isRemote && isAuthExpiry && item != null && retriedRefreshForId != item.id) {
                     retriedRefreshForId = item.id
                     scope.launch {
                         val refreshed = storageService.refreshVaultDownloadUrl(
@@ -155,10 +172,10 @@ object VaultRecordingPlayer {
                         }
                     }
                 } else {
-                    val msg = if (item == null || item.isLocal) {
-                        "Could not play local recording."
-                    } else {
-                        "Could not stream recording."
+                    val msg = when {
+                        item == null || item.isLocal -> "Could not play local recording."
+                        isAuthExpiry -> "Link expired. Tap to retry."
+                        else -> "Could not stream recording."
                     }
                     _state.update {
                         it.copy(isPlaying = false, isBuffering = false, error = msg)
@@ -339,6 +356,37 @@ object VaultRecordingPlayer {
         currentPreviewPath = ""
         _state.update {
             VaultRecordingPlaybackState(speed = it.speed)
+        }
+    }
+
+    /**
+     * Releases the singleton ExoPlayer and backing SimpleCache cleanly. Safe to call from any thread;
+     * subsequent calls to [togglePlay] or [playLocalPreview] reinitialize lazily.
+     */
+    fun release() {
+        stopTicker()
+        currentItem = null
+        currentPreviewPath = ""
+        retriedRefreshForId = ""
+        _state.value = VaultRecordingPlaybackState()
+        val doRelease = {
+            runCatching {
+                exoPlayer?.stop()
+                exoPlayer?.clearMediaItems()
+                exoPlayer?.release()
+            }
+            exoPlayer = null
+            localMediaSourceFactory = null
+            remoteMediaSourceFactory = null
+            synchronized(this) {
+                runCatching { simpleCache?.release() }
+                simpleCache = null
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            doRelease()
+        } else {
+            scope.launch { doRelease() }
         }
     }
 

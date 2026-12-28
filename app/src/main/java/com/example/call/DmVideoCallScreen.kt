@@ -81,6 +81,7 @@ import coil.compose.AsyncImage
 import com.example.data.CallForegroundService
 import com.example.data.VoiceCallManager
 import com.example.data.VoiceConnectionState
+import com.example.ui.theme.NothingDarkTokens
 import com.example.video.LocalScreenRecorder
 import com.example.video.VideoNoteConstants
 import kotlinx.coroutines.delay
@@ -191,7 +192,7 @@ fun DmVideoCallScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0D12))
+            .background(NothingDarkTokens.bgBase)
             .testTag("dm_video_call_screen")
     ) {
         val maxW = constraints.maxWidth.toFloat()
@@ -222,10 +223,10 @@ fun DmVideoCallScreen(
                     modifier = Modifier
                         .size(124.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF1A222D))
+                        .background(NothingDarkTokens.surfaceCard)
                         .border(
                             width = if (isSpeaking) 4.dp else 2.dp,
-                            color = if (isSpeaking) Color(0xFF22C55E) else Color.White.copy(alpha = 0.25f),
+                            color = if (isSpeaking) NothingDarkTokens.sageGreenTint else Color.White.copy(alpha = 0.25f),
                             shape = CircleShape
                         ),
                     contentAlignment = Alignment.Center
@@ -303,7 +304,7 @@ fun DmVideoCallScreen(
                             .clickable { LocalScreenRecorder.stopRecording(context) }
                             .testTag("dm_call_rec_pill"),
                         shape = RoundedCornerShape(999.dp),
-                        color = Color(0xFFDC2626)
+                        color = NothingDarkTokens.nothingRed
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -332,7 +333,7 @@ fun DmVideoCallScreen(
                             if (voiceState.isCallPaused) "PAUSED" else VideoNoteConstants.formatTimer(elapsedMs)
                         } else "Ringing…",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = if (voiceState.isCallPaused) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.8f)
+                        color = if (voiceState.isCallPaused) NothingDarkTokens.nothingYellow else Color.White.copy(alpha = 0.8f)
                     )
                 }
             }
@@ -349,7 +350,8 @@ fun DmVideoCallScreen(
                     .fillMaxWidth()
                     .testTag("dm_call_saved_video_banner"),
                 shape = RoundedCornerShape(16.dp),
-                color = Color(0xFF14222D).copy(alpha = 0.94f),
+                color = NothingDarkTokens.surfaceGlass,
+                border = androidx.compose.foundation.BorderStroke(1.dp, NothingDarkTokens.hairline),
                 shadowElevation = 8.dp
             ) {
                 Row(
@@ -361,7 +363,7 @@ fun DmVideoCallScreen(
                         Text(
                             text = "Video saved to Movies/Morgan",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF34D399),
+                            color = NothingDarkTokens.sageGreenTint,
                             maxLines = 1
                         )
                         Text(
@@ -429,7 +431,7 @@ fun DmVideoCallScreen(
                     .size(width = 104.dp, height = 144.dp)
                     .shadow(10.dp, RoundedCornerShape(16.dp))
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF151A22))
+                    .background(NothingDarkTokens.surfaceCard)
                     .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
                     .pointerInput(maxW, maxH) {
                         detectDragGestures { change, dragAmount ->
@@ -465,7 +467,8 @@ fun DmVideoCallScreen(
                 .navigationBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 18.dp),
             shape = RoundedCornerShape(30.dp),
-            color = Color(0xFF141922).copy(alpha = 0.90f),
+            color = NothingDarkTokens.surfaceGlass,
+            border = androidx.compose.foundation.BorderStroke(1.dp, NothingDarkTokens.hairline),
             shadowElevation = 12.dp
         ) {
             Row(
@@ -516,7 +519,7 @@ fun DmVideoCallScreen(
                 DockToggle(
                     icon = Icons.AutoMirrored.Filled.VolumeUp,
                     active = voiceState.isSpeakerOn,
-                    activeColor = Color(0xFF0EA5E9),
+                    activeColor = NothingDarkTokens.frostedBlueTint,
                     description = "Toggle speaker",
                     testTag = "dm_call_speaker",
                     onClick = { VoiceCallManager.toggleSpeaker() }
@@ -524,7 +527,7 @@ fun DmVideoCallScreen(
                 DockToggle(
                     icon = if (screenRecState.isRecording) Icons.Rounded.StopCircle else Icons.Rounded.FiberManualRecord,
                     active = screenRecState.isRecording,
-                    activeColor = Color(0xFFDC2626),
+                    activeColor = NothingDarkTokens.nothingRed,
                     description = if (screenRecState.isRecording) "Stop video recording" else "Record call video locally",
                     testTag = "dm_call_record_video",
                     onClick = {
@@ -540,7 +543,7 @@ fun DmVideoCallScreen(
                 DockToggle(
                     icon = if (voiceState.isCallPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
                     active = voiceState.isCallPaused,
-                    activeColor = Color(0xFFF59E0B),
+                    activeColor = NothingDarkTokens.nothingYellow,
                     description = if (voiceState.isCallPaused) "Resume call" else "Pause call",
                     testTag = "dm_call_pause",
                     onClick = {
@@ -551,7 +554,7 @@ fun DmVideoCallScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFEF4444))
+                        .background(NothingDarkTokens.nothingRed)
                         .clickable(onClick = handleEndCall)
                         .testTag("dm_call_end"),
                     contentAlignment = Alignment.Center
@@ -592,8 +595,8 @@ private fun MinimizedDmCallBubble(
                 .size(width = 88.dp, height = 124.dp)
                 .shadow(10.dp, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF141922))
-                .border(1.5.dp, Color(0xFF10B981), RoundedCornerShape(16.dp))
+                .background(NothingDarkTokens.surfaceCard)
+                .border(1.5.dp, NothingDarkTokens.sageGreenTint, RoundedCornerShape(16.dp))
                 .pointerInput(Unit) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
@@ -646,7 +649,7 @@ private fun MinimizedDmCallBubble(
                     .padding(4.dp)
                     .size(22.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFEF4444))
+                    .background(NothingDarkTokens.nothingRed)
                     .clickable(onClick = onEnd),
                 contentAlignment = Alignment.Center
             ) {
@@ -675,7 +678,7 @@ private fun DockToggle(
         active -> activeColor
         else -> Color.White.copy(alpha = 0.14f)
     }
-    val fg = if (active && activeColor == Color.White) Color(0xFF101318) else Color.White
+    val fg = if (active && activeColor == Color.White) NothingDarkTokens.bgBase else Color.White
     Box(
         modifier = Modifier
             .size(48.dp)
@@ -705,9 +708,9 @@ private fun NetworkQualityBars(quality: Int) {
         else -> 3
     }
     val barColor = when (activeBars) {
-        3 -> Color(0xFF22C55E)
-        2 -> Color(0xFFFBBF24)
-        else -> Color(0xFFEF4444)
+        3 -> NothingDarkTokens.sageGreenTint
+        2 -> NothingDarkTokens.nothingYellow
+        else -> NothingDarkTokens.nothingRed
     }
     Row(
         modifier = Modifier.padding(end = 8.dp),

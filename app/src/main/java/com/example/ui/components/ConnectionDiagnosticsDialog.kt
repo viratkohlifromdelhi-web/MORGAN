@@ -26,7 +26,6 @@ import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,13 +43,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -59,6 +56,9 @@ import com.example.R
 import com.example.data.ConnectionDiagnosticsService
 import com.example.data.DiagnosticCheckItem
 import com.example.data.DiagnosticStatus
+import com.example.ui.theme.GeistMonoFontFamily
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
 import kotlinx.coroutines.delay
 
 /**
@@ -130,7 +130,10 @@ fun CopyableErrorBanner(
 
             Text(
                 text = message,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = GeistMonoFontFamily,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
 
@@ -245,7 +248,7 @@ fun ConnectionDiagnosticsDialog(
                             } else {
                                 "$passCount/${items.size} passed · $failCount failed"
                             },
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = if (failCount > 0 && !isRunning) {
                                 MaterialTheme.colorScheme.error
                             } else {
@@ -345,7 +348,8 @@ fun ConnectionDiagnosticsDialog(
 
 @Composable
 private fun DiagnosticCheckRow(item: DiagnosticCheckItem) {
-    val passGreen = Color(0xFF22C55E)
+    val tokens = nothingTokensFor(MorganTheme.colors.isDark, MorganTheme.appearanceStudio.accentMode)
+    val passGreen = if (MorganTheme.colors.isDark) tokens.sageGreenTint else tokens.monoSuccess
     val failRed = MaterialTheme.colorScheme.error
     val bgColor = when (item.status) {
         DiagnosticStatus.PASS -> passGreen.copy(alpha = 0.10f)
@@ -378,9 +382,9 @@ private fun DiagnosticCheckRow(item: DiagnosticCheckItem) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 when (item.status) {
-                    DiagnosticStatus.RUNNING -> CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp
+                    DiagnosticStatus.RUNNING -> NothingMatrixLoader(
+                        sizeDp = 18.dp,
+                        tokens = tokens
                     )
                     DiagnosticStatus.PASS -> Icon(
                         imageVector = Icons.Rounded.CheckCircle,
@@ -423,7 +427,10 @@ private fun DiagnosticCheckRow(item: DiagnosticCheckItem) {
             }
             Text(
                 text = item.detail,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = GeistMonoFontFamily,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = if (item.status == DiagnosticStatus.FAIL) {
                     MaterialTheme.colorScheme.onErrorContainer
                 } else {

@@ -112,8 +112,8 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-private val VaultCrimson = Color(0xFFEF4444)
-private val VaultEmerald = Color(0xFF22C55E)
+private val VaultCrimson = Color.hsl(0f, 0.84f, 0.60f)
+private val VaultEmerald = Color.hsl(142f, 0.71f, 0.45f)
 
 /**
  * Full-screen Vault Overlay for per-chat 4-digit PIN lock flows.
@@ -140,13 +140,12 @@ fun ChatLockScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val colors = MorganTheme.colors
-    val nothingTokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
-
-    val vaultBg = when {
-        colors.isNothing -> colors.canvas
-        colors.isDark -> Color(0xFF0E0D0D)
-        else -> Color(0xFFF6EFE4)
-    }
+    val studioPrefs = MorganTheme.appearanceStudio
+    val nothingTokens = com.example.ui.theme.nothingTokensFor(
+        isDark = colors.isDark,
+        accentMode = studioPrefs.accentMode
+    )
+    val vaultBg = if (colors.isNothing) nothingTokens.bgBase else colors.canvas
     val accentPrimary = MaterialTheme.colorScheme.primary
 
     var currentMode by remember(chatId, initialMode) { mutableStateOf(initialMode) }
@@ -651,11 +650,7 @@ fun ChatLockScreen(
                 if (confirmDelete) {
                     Surface(
                         shape = RoundedCornerShape(if (colors.isNothing) 18.dp else 24.dp),
-                        color = when {
-                            colors.isNothing -> nothingTokens.surfaceCard
-                            colors.isDark -> Color(0xFF1A1717)
-                            else -> Color.White
-                        },
+                        color = if (colors.isNothing) nothingTokens.surfaceCard else colors.surface,
                         border = BorderStroke(
                             1.dp,
                             when {
@@ -898,17 +893,22 @@ private fun VaultPadlockOrb(
         label = "vault_shackle_lift"
     )
 
-    val coreBg = if (isDark) Color(0xFF191616) else Color(0xFFFFFFFF)
+    val coreBg = if (isDark) MorganTheme.colors.surfaceElevated else MorganTheme.colors.surface
     val iconColor = when {
         isError -> VaultCrimson
         isSuccess -> VaultEmerald
         else -> accentColor
     }
 
+    val gyroTilt = com.example.ui.components.rememberGyroParallaxTiltState(isActive = true)
     Box(
         modifier = modifier
             .graphicsLayer {
-                translationX = shakeOffsetDp * density
+                val tilt = gyroTilt.value
+                translationX = shakeOffsetDp * density + (tilt.x * 8f)
+                translationY = tilt.y * 6f
+                rotationY = tilt.x * 5f
+                rotationX = -tilt.y * 4f
             }
             .semantics {
                 contentDescription = when {
@@ -936,6 +936,28 @@ private fun VaultPadlockOrb(
                 radius = baseRadius * 1.48f * breath,
                 center = center
             )
+
+            // Precision radial combination-dial ring (12 major ticks + 24 minor ticks)
+            val dialR = baseRadius * 1.18f
+            drawCircle(
+                color = iconColor.copy(alpha = if (isDark) 0.16f else 0.18f),
+                radius = dialR,
+                center = center,
+                style = Stroke(width = 1.dp.toPx())
+            )
+            for (tick in 0 until 36) {
+                val isMajor = tick % 3 == 0
+                val deg = tick * 10f + tickAngle * 0.2f
+                val rad = (deg * PI / 180.0).toFloat()
+                val inner = dialR - (if (isMajor) 7.dp.toPx() else 3.5.dp.toPx())
+                drawLine(
+                    color = iconColor.copy(alpha = if (isMajor) 0.42f else 0.18f),
+                    start = Offset(center.x + cos(rad) * inner, center.y + sin(rad) * inner),
+                    end = Offset(center.x + cos(rad) * dialR, center.y + sin(rad) * dialR),
+                    strokeWidth = if (isMajor) 1.5.dp.toPx() else 0.9.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
 
             // Shockwave ring on success / lock snap
             if (shockwave in 0.01f..0.99f) {
@@ -1036,7 +1058,7 @@ private fun VaultPadlockOrb(
             )
 
             // Keyhole dot + stem
-            val keyholeColor = if (isDark) Color(0xFF141111) else Color(0xFFFFFFFF)
+            val keyholeColor = if (isDark) Color.Black else Color.White
             val keyholeCenter = Offset(center.x, lockBodyTop + lockBodyH * 0.44f)
             drawCircle(
                 color = keyholeColor,
@@ -1184,7 +1206,7 @@ private fun PinOrbNode(
             isSuccess -> VaultEmerald
             isFilled -> accentColor
             colors.isNothing -> colors.surfaceElevated
-            else -> if (isDark) Color(0xFF1A1717) else Color(0xFFF3ECE2)
+            else -> if (isDark) colors.surfaceElevated else colors.surface
         },
         animationSpec = tween(140),
         label = "orb_fill"

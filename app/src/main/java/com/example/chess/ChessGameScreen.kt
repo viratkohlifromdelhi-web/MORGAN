@@ -154,6 +154,7 @@ import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.flow.flowOf
@@ -508,7 +509,7 @@ fun ChessGameScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(ChessTimeControl.entries) { tc ->
+                        items(ChessTimeControl.entries, key = { it.wire }) { tc ->
                             val active = room.meta.timeControlEnum == tc
                             Surface(
                                 onClick = {
@@ -1160,7 +1161,10 @@ fun ChessGameScreen(
                             .weight(1f)
                             .fillMaxHeight()
                     ) {
-                        itemsIndexed(pairs) { index, pair ->
+                        itemsIndexed(
+                            items = pairs,
+                            key = { index, pair -> "${index}_${pair.firstOrNull().orEmpty()}_${pair.getOrNull(1).orEmpty()}" }
+                        ) { index, pair ->
                             val whiteMove = pair.getOrNull(0).orEmpty()
                             val blackMove = pair.getOrNull(1).orEmpty()
                             val isLatest = index == pairs.lastIndex && !isReviewingHistory
@@ -1170,7 +1174,7 @@ fun ChessGameScreen(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 12.sp,
                                     fontWeight = if (isLatest) FontWeight.ExtraBold else FontWeight.Medium
-                                ),
+                                ).withTabularDigits(),
                                 color = if (isLatest) colors.accentGold else colors.textPrimary
                             )
                         }
@@ -1515,13 +1519,48 @@ fun ChessGameScreen(
                             }
                             .testTag("chess_board_canvas")
                     ) {
-                        val cachedBoard = remember(boardSizePx, selectedTheme, isFlipped) {
+                        val isNothingBoard = colors.isNothing
+                        val nothingTokensBoard = nothingTokensFor(colors.isDark)
+                        val cachedBoard = remember(boardSizePx, selectedTheme, isFlipped, isNothingBoard) {
                             if (boardSizePx > 0) {
-                                ChessBoardCache.getOrCreate(boardSizePx, selectedTheme, isFlipped)
+                                ChessBoardCache.getOrCreate(boardSizePx, selectedTheme, isFlipped, isNothingBoard)
                             } else null
                         }
+                        val checkHighlightColor = if (isNothingBoard) nothingTokensBoard.nothingRed else Color(0xFFE83838)
+                        val cachedCheckGlow = remember(boardSizePx, game.checkedKingSquare, isFlipped, checkHighlightColor) {
+                            if (boardSizePx <= 0 || game.checkedKingSquare.isBlank()) {
+                                null
+                            } else {
+                                val cellPx = boardSizePx / 8f
+                                val rc = ChessBoardGeometry.squareToVisualCell(game.checkedKingSquare, isFlipped)
+                                rc?.let { (r, c) ->
+                                    val center = Offset((c + 0.5f) * cellPx, (r + 0.5f) * cellPx)
+                                    val radius = cellPx * 0.68f
+                                    Triple(
+                                        center,
+                                        radius,
+                                        Brush.radialGradient(
+                                            colors = listOf(
+                                                checkHighlightColor.copy(alpha = 0.88f),
+                                                checkHighlightColor.copy(alpha = 0.42f),
+                                                Color.Transparent
+                                            ),
+                                            center = center,
+                                            radius = radius
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        val lastMoveFill = if (isNothingBoard) nothingTokensBoard.nothingRed.copy(alpha = 0.22f) else selectedTheme.frameHairline.copy(alpha = 0.34f)
+                        val lastMoveRim = if (isNothingBoard) nothingTokensBoard.nothingRed.copy(alpha = 0.72f) else colors.accentGold.copy(alpha = 0.75f)
+                        val selectedFill = if (isNothingBoard) nothingTokensBoard.inkPrimary.copy(alpha = 0.20f) else colors.accentGold.copy(alpha = 0.44f)
+                        val selectedRim = if (isNothingBoard) nothingTokensBoard.inkPrimary else colors.accentGold
+                        val cueOuterColor = if (isNothingBoard) nothingTokensBoard.bgBase.copy(alpha = 0.82f) else colors.textPrimary.copy(alpha = 0.72f)
+                        val cueInnerColor = if (isNothingBoard) nothingTokensBoard.inkPrimary else selectedTheme.lightSquare
+                        val captureRingOuter = if (isNothingBoard) nothingTokensBoard.nothingRed else colors.accentGold.copy(alpha = 0.90f)
 
-                        // Layer 1: Static 8x8 Edge-to-Edge Board Bitmap (with tucked edge coordinates)
+                        // Layer 1: Static 8x8 Edge-to-Edge Board Bitmap (with baked textures & tucked coordinates)
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1541,17 +1580,17 @@ fun ChessGameScreen(
                             val cell = size.width / 8f
 
                             if (!isReviewingHistory) {
-                                // Warm gold wash keeps the board readable while making the latest move easy to trace.
+                                // Theme-adapted last-move wash
                                 listOfNotNull(game.lastMoveFrom, game.lastMoveTo).forEach { sq ->
                                     if (sq == selectedSquare) return@forEach
                                     val (r, c) = ChessBoardGeometry.squareToVisualCell(sq, isFlipped) ?: return@forEach
                                     drawRect(
-                                        color = Color(0x66D9A441),
+                                        color = lastMoveFill,
                                         topLeft = Offset(c * cell, r * cell),
                                         size = Size(cell, cell)
                                     )
                                     drawRect(
-                                        color = Color(0xBFE4B95F),
+                                        color = lastMoveRim,
                                         topLeft = Offset(c * cell + cell * 0.035f, r * cell + cell * 0.035f),
                                         size = Size(cell * 0.93f, cell * 0.93f),
                                         style = Stroke(width = cell * 0.025f)
@@ -1562,67 +1601,55 @@ fun ChessGameScreen(
                                 selectedSquare?.let { sq ->
                                     val (r, c) = ChessBoardGeometry.squareToVisualCell(sq, isFlipped) ?: return@let
                                     drawRect(
-                                        color = Color(0x70E5B84B),
+                                        color = selectedFill,
                                         topLeft = Offset(c * cell, r * cell),
                                         size = Size(cell, cell)
                                     )
-                                    // Double edge separates the selected square from both board tones.
                                     drawRect(
-                                        color = Color(0xFFF2C66D),
+                                        color = selectedRim,
                                         topLeft = Offset(c * cell + cell * 0.045f, r * cell + cell * 0.045f),
                                         size = Size(cell * 0.91f, cell * 0.91f),
                                         style = Stroke(width = cell * 0.045f)
                                     )
                                 }
 
-                                // Radial Crimson Check Glow behind checked King
-                                if (game.checkedKingSquare.isNotBlank()) {
-                                    val (r, c) = ChessBoardGeometry.squareToVisualCell(game.checkedKingSquare, isFlipped) ?: return@Canvas
-                                    val center = Offset((c + 0.5f) * cell, (r + 0.5f) * cell)
-                                    val pulseVal = checkPulseState.value
+                                // Cached Radial Check Glow modulated via drawCircle alpha (zero alloc per frame)
+                                cachedCheckGlow?.let { (center, radius, brush) ->
                                     drawCircle(
-                                        brush = Brush.radialGradient(
-                                            colors = listOf(
-                                                Color(0xE0E83838).copy(alpha = (0.9f * pulseVal).coerceIn(0f, 1f)),
-                                                Color(0x66E83838).copy(alpha = (0.48f * pulseVal).coerceIn(0f, 1f)),
-                                                Color(0x00E83838)
-                                            ),
-                                            center = center,
-                                            radius = cell * 0.68f
-                                        ),
+                                        brush = brush,
+                                        radius = radius,
                                         center = center,
-                                        radius = cell * 0.68f
+                                        alpha = checkPulseState.value.coerceIn(0f, 1f)
                                     )
                                 }
 
-                                // Legal Move Dots & Capture Rings
+                                // Theme-adapted Legal Move Dots & Capture Rings
                                 val dotPop = legalDotsPop.value.coerceAtLeast(0.05f)
-                                val cueColor = Color(0xCC17191D)
                                 legalTargets.forEachIndexed { idx, target ->
                                     val (r, c) = ChessBoardGeometry.squareToVisualCell(target.toSquare, isFlipped) ?: return@forEachIndexed
                                     val center = Offset((c + 0.5f) * cell, (r + 0.5f) * cell)
                                     val stagger = (dotPop - idx * 0.03f).coerceIn(0f, 1.2f)
                                     if (target.isCapture) {
                                         drawCircle(
-                                            color = Color(0xD9F4DDAF),
+                                            color = captureRingOuter,
                                             radius = cell * 0.43f * stagger.coerceAtMost(1.08f),
                                             center = center,
                                             style = Stroke(width = cell * 0.105f)
                                         )
                                         drawCircle(
-                                            color = cueColor,
+                                            color = cueOuterColor,
                                             radius = cell * 0.43f * stagger.coerceAtMost(1.08f),
                                             center = center,
                                             style = Stroke(width = cell * 0.035f)
                                         )
                                     } else {
                                         drawCircle(
-                                            color = cueColor,
+                                            color = cueOuterColor,
                                             radius = cell * 0.17f * stagger,
                                             center = center
                                         )
                                         drawCircle(
-                                            color = Color(0xFFEBD5A5),
+                                            color = cueInnerColor,
                                             radius = cell * 0.095f * stagger,
                                             center = center
                                         )
@@ -2227,7 +2254,9 @@ fun ChessGameScreen(
 
         // Modern Compact Floating Room Chat Sheet with live Typing & In Chat presence
         if (showChatSheet) {
-            val modernMessages = remember(room.chat, room.players, room.meta.hostUid) {
+            val hostAccentHex = if (colors.isNothing) "#D71921" else "#34D399"
+            val guestAccentHex = if (colors.isNothing) "#A1A1A6" else "#EAB308"
+            val modernMessages = remember(room.chat, room.players, room.meta.hostUid, hostAccentHex, guestAccentHex) {
                 room.chat.map { m ->
                     val sender = room.players[m.senderUid]
                     val isRemoteMedia = m.stickerId.startsWith("http://") || m.stickerId.startsWith("https://")
@@ -2240,7 +2269,7 @@ fun ChessGameScreen(
                         mediaUrl = if (isRemoteMedia) m.stickerId else "",
                         timestampMs = m.timestamp,
                         isSystem = m.isSystem,
-                        accentColorHex = if (m.senderUid == room.meta.hostUid) "#34D399" else "#EAB308",
+                        accentColorHex = if (m.senderUid == room.meta.hostUid) hostAccentHex else guestAccentHex,
                         photoUrl = sender?.avatarUrl.orEmpty(),
                         replyToSenderName = m.replyToSenderName,
                         replyToText = m.replyToText
@@ -2522,11 +2551,15 @@ private fun ChessCompactPlayerStrip(
                     maxLines = 1
                 )
                 if (isTypingInChat || isInChat) {
-                    val chatGreen = if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)
+                    val presenceTint = if (colors.isNothing) {
+                        nothingTokensFor(colors.isDark).nothingRedText
+                    } else {
+                        colors.success
+                    }
                     Surface(
                         shape = CircleShape,
-                        color = chatGreen.copy(alpha = 0.16f),
-                        border = BorderStroke(0.7.dp, chatGreen.copy(alpha = 0.55f))
+                        color = presenceTint.copy(alpha = 0.16f),
+                        border = BorderStroke(0.7.dp, presenceTint.copy(alpha = 0.55f))
                     ) {
                         Text(
                             text = if (isTypingInChat) "Typing..." else "In chat",
@@ -2534,7 +2567,7 @@ private fun ChessCompactPlayerStrip(
                                 fontSize = 9.sp,
                                 fontWeight = if (isTypingInChat) FontWeight.Bold else FontWeight.SemiBold
                             ),
-                            color = chatGreen,
+                            color = presenceTint,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )

@@ -4,8 +4,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.net.Uri
-import android.widget.MediaController
-import android.widget.VideoView
+import androidx.compose.runtime.DisposableEffect
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -59,7 +61,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -70,7 +71,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -115,18 +115,18 @@ import com.example.data.ChatSchemaConstants
 import com.example.data.GifItem
 import com.example.ui.theme.MorganTheme
 
-private val ShareSheetBackground = Color(0xFF0F212C)
-private val ShareSheetCardSurface = Color(0xFF162E3D)
-private val ShareSheetBorder = Color.White.copy(alpha = 0.08f)
-private val ShareSheetGalleryAccent = Color(0xFF38BDF8)
-private val ShareSheetGalleryIcon = Color(0xFF7DD3FC)
-private val ShareSheetCameraAccent = Color(0xFF34D399)
-private val ShareSheetCameraIcon = Color(0xFF6EE7B7)
-private val ShareSheetRecordAccent = Color(0xFFFB923C)
-private val ShareSheetVideoAccent = Color(0xFFA78BFA)
-private val ShareSheetFileAccent = Color(0xFFFBBF24)
-private val ShareSheetPollAccent = Color(0xFF34D399)
-private val ShareSheetDoodleAccent = Color(0xFFF472B6)
+private val ShareSheetBackground: Color @Composable get() = com.example.ui.theme.MorganTheme.colors.surface
+private val ShareSheetCardSurface: Color @Composable get() = com.example.ui.theme.MorganTheme.colors.surfaceElevated
+private val ShareSheetBorder: Color @Composable get() = com.example.ui.theme.MorganTheme.colors.hairline
+private val ShareSheetGalleryAccent = Color.hsl(199f, 0.92f, 0.60f)
+private val ShareSheetGalleryIcon = Color.hsl(199f, 0.95f, 0.74f)
+private val ShareSheetCameraAccent = Color.hsl(158f, 0.64f, 0.52f)
+private val ShareSheetCameraIcon = Color.hsl(156f, 0.72f, 0.67f)
+private val ShareSheetRecordAccent = Color.hsl(27f, 0.96f, 0.61f)
+private val ShareSheetVideoAccent = Color.hsl(255f, 0.92f, 0.76f)
+private val ShareSheetFileAccent = Color.hsl(43f, 0.96f, 0.56f)
+private val ShareSheetPollAccent = Color.hsl(158f, 0.64f, 0.52f)
+private val ShareSheetDoodleAccent = Color.hsl(329f, 0.86f, 0.70f)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -642,9 +642,10 @@ fun CreatePollModalSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Switch(
+                com.example.ui.components.NothingToggleSwitch(
                     checked = allowMultiple,
                     onCheckedChange = { allowMultiple = it },
+                    useRedAccent = com.example.ui.theme.MorganTheme.colors.isNothing,
                     modifier = Modifier.testTag("poll_allow_multiple_switch")
                 )
             }
@@ -723,7 +724,7 @@ fun GifPickerModalSheet(
                         .height(220.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    com.example.ui.components.NothingMatrixLoader(sizeDp = 28.dp)
                 }
             } else if (state.items.isEmpty()) {
                 Box(
@@ -805,14 +806,14 @@ fun DoodlePadModalSheet(
     onSendDoodle: (Bitmap) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val canvasBg = Color(0xFFFAF6EE)
+    val canvasBg = Color.hsl(38f, 0.44f, 0.96f)
     val palette = remember {
         listOf(
-            Color(0xFF0E5A47), // Deep Emerald
-            Color(0xFF1F2421), // Ink Charcoal
-            Color(0xFFC85A32), // Warm Terracotta
-            Color(0xFF2859A8), // Cobalt
-            Color(0xFFD99B26), // Ochre Gold
+            Color.hsl(165f, 0.73f, 0.20f), // Deep Emerald
+            Color.hsl(144f, 0.08f, 0.13f), // Ink Charcoal
+            Color.hsl(16f, 0.60f, 0.49f), // Warm Terracotta
+            Color.hsl(217f, 0.62f, 0.41f), // Cobalt
+            Color.hsl(39f, 0.71f, 0.50f), // Ochre Gold
             canvasBg           // Eraser
         )
     }
@@ -960,7 +961,7 @@ fun DoodlePadModalSheet(
                                 Text(
                                     text = "E",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color(0xFF424242)
+                                    color = Color.hsl(0f, 0f, 0.26f)
                                 )
                             }
                         }
@@ -1156,6 +1157,20 @@ fun VideoPlayerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        val context = LocalContext.current
+        val exoPlayer = remember(videoUrl) {
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
+                repeatMode = ExoPlayer.REPEAT_MODE_OFF
+                playWhenReady = true
+                prepare()
+            }
+        }
+        DisposableEffect(exoPlayer) {
+            onDispose {
+                runCatching { exoPlayer.release() }
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1164,19 +1179,18 @@ fun VideoPlayerDialog(
         ) {
             AndroidView(
                 factory = { ctx ->
-                    VideoView(ctx).apply {
-                        val controller = MediaController(ctx)
-                        controller.setAnchorView(this)
-                        setMediaController(controller)
-                        setVideoURI(Uri.parse(videoUrl))
-                        setOnPreparedListener { mp ->
-                            mp.isLooping = false
-                            start()
-                        }
+                    PlayerView(ctx).apply {
+                        useController = true
+                        player = exoPlayer
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
                     }
                 },
                 onRelease = { view ->
-                    runCatching { view.stopPlayback() }
+                    view.player = null
                 },
                 modifier = Modifier.fillMaxSize()
             )

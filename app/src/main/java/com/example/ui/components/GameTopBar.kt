@@ -61,8 +61,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -96,7 +94,9 @@ import com.example.data.RoomDjState
 import com.example.data.SoloMusicPlayer
 import com.example.data.VoiceCallManager
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
 import com.example.ui.theme.safeCutoutTopPadding
+import com.example.ui.theme.withTabularDigits
 import com.example.video.LocalScreenRecorder
 
 @Immutable
@@ -164,28 +164,37 @@ fun GameTopBar(
     val isMusicActive = isLocalVoiceDj || isRemoteVoiceDj || isSoloMusicActive
 
     val isNothing = colors.isNothing
-    val nothingTokens = com.example.ui.theme.nothingTokensFor(isOnDarkSurface)
-    val barFg = if (isNothing) nothingTokens.inkPrimary else if (isOnDarkSurface) Color(0xFFF6F7FA) else Color(0xFF1A1412)
-    val surfacePill = if (isNothing) {
-        nothingTokens.surfaceGlass
-    } else if (isOnDarkSurface) {
-        Color.White.copy(alpha = 0.14f)
-    } else {
-        Color.Black.copy(alpha = 0.08f)
+    val nothingTokens = nothingTokensFor(isOnDarkSurface)
+    val matchesThemePolarity = isOnDarkSurface == colors.isDark
+    val barFg = when {
+        isNothing -> nothingTokens.inkPrimary
+        matchesThemePolarity -> colors.textPrimary
+        isOnDarkSurface -> nothingTokensFor(true).inkPrimary
+        else -> nothingTokensFor(false).inkPrimary
     }
-    val borderPill = if (isNothing) {
-        nothingTokens.hairline
-    } else if (isOnDarkSurface) {
-        Color.White.copy(alpha = 0.18f)
-    } else {
-        Color.Black.copy(alpha = 0.10f)
+    val surfacePill = when {
+        isNothing -> nothingTokens.surfaceGlass
+        matchesThemePolarity -> colors.surfaceElevated.copy(alpha = if (isOnDarkSurface) 0.72f else 0.88f)
+        isOnDarkSurface -> nothingTokensFor(true).surfaceGlass
+        else -> nothingTokensFor(false).surfaceGlass
     }
-    val cutoutColor = if (isNothing) nothingTokens.bgBase else if (isOnDarkSurface) Color(0xFF141820) else Color(0xFFF5EFE4)
+    val borderPill = when {
+        isNothing -> nothingTokens.hairline
+        matchesThemePolarity -> colors.hairline.copy(alpha = if (isOnDarkSurface) 0.65f else 0.75f)
+        isOnDarkSurface -> nothingTokensFor(true).hairline
+        else -> nothingTokensFor(false).hairline
+    }
+    val cutoutColor = when {
+        isNothing -> nothingTokens.bgBase
+        matchesThemePolarity -> colors.canvas
+        isOnDarkSurface -> nothingTokensFor(true).bgBase
+        else -> nothingTokensFor(false).bgBase
+    }
     val menuBg = colors.surfaceElevated
-    val emeraldTint = if (isNothing) nothingTokens.monoSuccess else if (isOnDarkSurface) Color(0xFF34D399) else Color(0xFF047857)
-    val skyTint = if (isNothing) nothingTokens.inkPrimary else if (isOnDarkSurface) Color(0xFF38BDF8) else Color(0xFF0369A1)
-    val errorTint = if (isNothing) nothingTokens.nothingRed else if (isOnDarkSurface) Color(0xFFF87171) else Color(0xFFB91C1C)
-    val unreadBadgeTint = if (isNothing) nothingTokens.nothingRed else if (isOnDarkSurface) Color(0xFFF97316) else Color(0xFFC2410C)
+    val emeraldTint = if (isNothing) nothingTokens.monoSuccess else if (matchesThemePolarity) colors.success else if (isOnDarkSurface) Color(0xFF34D399) else Color(0xFF047857)
+    val skyTint = if (isNothing) nothingTokens.inkPrimary else if (matchesThemePolarity) colors.secondary else if (isOnDarkSurface) Color(0xFF38BDF8) else Color(0xFF0369A1)
+    val errorTint = if (isNothing) nothingTokens.nothingRed else if (matchesThemePolarity) colors.danger else if (isOnDarkSurface) Color(0xFFF87171) else Color(0xFFB91C1C)
+    val unreadBadgeTint = if (isNothing) nothingTokens.nothingRed else if (matchesThemePolarity) colors.accentGold else if (isOnDarkSurface) Color(0xFFF97316) else Color(0xFFC2410C)
 
     Row(
         modifier = modifier
@@ -333,7 +342,7 @@ fun GameTopBar(
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     lineHeight = 10.sp
-                                ),
+                                ).withTabularDigits(),
                                 color = Color.White,
                                 maxLines = 1,
                                 softWrap = false
@@ -624,19 +633,13 @@ fun GameTopBar(
                             )
                         }
 
-                        Switch(
+                        NothingToggleSwitch(
                             checked = isInVoice,
                             onCheckedChange = { toggleVoiceAction() },
                             enabled = !isVoiceConnecting,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = if (isNothing) nothingTokens.bgBase else Color.White,
-                                checkedTrackColor = emeraldTint,
-                                uncheckedThumbColor = colors.textSecondary,
-                                uncheckedTrackColor = colors.textPrimary.copy(alpha = 0.14f),
-                                uncheckedBorderColor = Color.Transparent
-                            ),
+                            useRedAccent = isNothing,
                             modifier = Modifier
-                                .scale(0.82f)
+                                .scale(0.86f)
                                 .testTag("game_overflow_voice_switch")
                         )
                     }
@@ -1068,9 +1071,20 @@ fun GameAudioTopPill(
 ) {
     val colors = MorganTheme.colors
     val isNothing = colors.isNothing
-    val nothingTokens = com.example.ui.theme.nothingTokensFor(isOnDarkSurface)
-    val barFg = if (isNothing) nothingTokens.inkPrimary else if (isOnDarkSurface) Color(0xFFF6F7FA) else Color(0xFF1A1412)
-    val borderPill = if (isNothing) nothingTokens.hairline else if (isOnDarkSurface) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.10f)
+    val nothingTokens = nothingTokensFor(isOnDarkSurface)
+    val matchesPolarity = isOnDarkSurface == colors.isDark
+    val barFg = when {
+        isNothing -> nothingTokens.inkPrimary
+        matchesPolarity -> colors.textPrimary
+        isOnDarkSurface -> nothingTokensFor(true).inkPrimary
+        else -> nothingTokensFor(false).inkPrimary
+    }
+    val borderPill = when {
+        isNothing -> nothingTokens.hairline
+        matchesPolarity -> colors.hairline.copy(alpha = if (isOnDarkSurface) 0.65f else 0.75f)
+        isOnDarkSurface -> nothingTokensFor(true).hairline
+        else -> nothingTokensFor(false).hairline
+    }
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
     val localDj by VoiceCallManager.djState.collectAsStateWithLifecycle()
     val soloState by SoloMusicPlayer.state.collectAsStateWithLifecycle()
@@ -1124,9 +1138,24 @@ fun GameAudioTopPill(
         else -> false
     }
 
-    val emerald = if (isNothing) nothingTokens.monoSuccess else if (isOnDarkSurface) Color(0xFF34D399) else Color(0xFF047857)
-    val warmAccent = if (isOnDarkSurface) Color(0xFFF97316) else Color(0xFFC2410C)
-    val crimson = if (isNothing) nothingTokens.nothingRed else if (isOnDarkSurface) Color(0xFFF87171) else Color(0xFFB91C1C)
+    val emerald = when {
+        isNothing -> nothingTokens.monoSuccess
+        matchesPolarity -> colors.success
+        isOnDarkSurface -> Color(0xFF34D399)
+        else -> Color(0xFF047857)
+    }
+    val warmAccent = when {
+        isNothing -> nothingTokens.inkPrimary
+        matchesPolarity -> colors.accentGold
+        isOnDarkSurface -> Color(0xFFF97316)
+        else -> Color(0xFFC2410C)
+    }
+    val crimson = when {
+        isNothing -> nothingTokens.nothingRed
+        matchesPolarity -> colors.danger
+        isOnDarkSurface -> Color(0xFFF87171)
+        else -> Color(0xFFB91C1C)
+    }
 
     val voiceTint by animateColorAsState(
         targetValue = when {
@@ -1259,7 +1288,7 @@ fun GameAudioTopPill(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 9.5.sp,
                                                 lineHeight = 11.sp
-                                            ),
+                                            ).withTabularDigits(),
                                             color = voiceTint.copy(alpha = 0.92f),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -1457,7 +1486,7 @@ fun GameAudioTopPill(
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp
-                                ),
+                                ).withTabularDigits(),
                                 color = voiceTint,
                                 maxLines = 1,
                                 modifier = Modifier
