@@ -176,7 +176,7 @@ class MotionAndLayoutTest {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     com.example.strikepitch.StrikePitchLobbySection(
                         onLaunch = {},
-                        lobbyState = com.example.strikepitch.StrikePitchLobbyUiState(joinCodeInput = "AB12CD"),
+                        lobbyState = com.example.strikepitch.StrikePitchLobbyUiState(joinCodeInput = "4829"),
                         onCreateOnlineRoom = { _, fmt, p1, _, _, _, _ ->
                             createdClub = p1
                             createdFormat = fmt
@@ -193,7 +193,7 @@ class MotionAndLayoutTest {
         compose.waitForIdle()
         assertEquals(com.example.strikepitch.StrikePitchClub.ARSENAL, createdClub)
         assertEquals(com.example.strikepitch.StrikePitchMatchFormat.FIRST_TO_7, createdFormat)
-        assertEquals("AB12CD", joinedPair?.first)
+        assertEquals("4829", joinedPair?.first)
         assertEquals(com.example.strikepitch.StrikePitchClub.ARSENAL, joinedPair?.second)
     }
 
@@ -204,7 +204,7 @@ class MotionAndLayoutTest {
                 com.example.ui.theme.MorganLaunchSignature()
             }
         }
-        compose.onNodeWithText("Morgan").assertIsDisplayed()
+        compose.onNodeWithText("MORGAN.").assertIsDisplayed()
     }
 
     @Test

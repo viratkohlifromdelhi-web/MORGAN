@@ -14,7 +14,7 @@ class TabHeaderArtworkTest {
     @Test
     fun builtInHeaderThemesContainExactSixOriginalThemesFromArcaneAndInfine() {
         val themes = BuiltInHeaderTheme.entries
-        assertEquals(6, themes.size)
+        assertEquals(7, themes.size)
         assertEquals(
             listOf(
                 BuiltInHeaderTheme.CRESCENT_SKY,
@@ -22,12 +22,14 @@ class TabHeaderArtworkTest {
                 BuiltInHeaderTheme.NARUTO,
                 BuiltInHeaderTheme.DUNE,
                 BuiltInHeaderTheme.LOTR,
-                BuiltInHeaderTheme.INCEPTION
+                BuiltInHeaderTheme.INCEPTION,
+                BuiltInHeaderTheme.NOTHING
             ),
             themes
         )
         assertNull(BuiltInHeaderTheme.CRESCENT_SKY.drawableRes)
-        themes.drop(1).forEach { cinematic ->
+        assertNull(BuiltInHeaderTheme.NOTHING.drawableRes)
+        themes.filter { it != BuiltInHeaderTheme.CRESCENT_SKY && it != BuiltInHeaderTheme.NOTHING }.forEach { cinematic ->
             assertNotNull("${cinematic.name} must reference an infine drawable", cinematic.drawableRes)
         }
     }

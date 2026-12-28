@@ -26,6 +26,18 @@ class ColdLaunchAppTest {
     @Test
     fun `real App and MainActivity cold start renders AuthScreen without crash`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val hasGoogleServices = context.resources.getIdentifier("google_app_id", "string", context.packageName) != 0
+        if (!hasGoogleServices && com.google.firebase.FirebaseApp.getApps(context).isEmpty()) {
+            com.google.firebase.FirebaseApp.initializeApp(
+                context,
+                com.google.firebase.FirebaseOptions.Builder()
+                    .setApplicationId("1:123456789012:android:0123456789abcdef012345")
+                    .setApiKey("AIzaSyTestOnlyKeyNotReal00000000000000")
+                    .setProjectId("demo-morgan-test")
+                    .setDatabaseUrl("https://demo-morgan-test-default-rtdb.firebaseio.com")
+                    .build()
+            )
+        }
         val pm = context.packageManager
         val component = android.content.ComponentName(context, MainActivity::class.java)
         val info = pm.getActivityInfo(component, 0)

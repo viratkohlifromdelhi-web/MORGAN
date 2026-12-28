@@ -111,7 +111,7 @@ class SnakesRulesEngineTest {
             )
         )
 
-        // Rolling 4 from tile 0 lands cleanly on tile 4 (0 + 4 = 4), no 1-to-unlock barrier
+        // Rolling 4 from tile 0 stays locked with LOCKED_NEED_ONE (SnakesRepository requires rolling 1 to unlock)
         val fourRes = SnakesRulesEngine.resolveRoll(
             room = baseRoom,
             rollerUid = "host",
@@ -120,25 +120,42 @@ class SnakesRulesEngineTest {
             nowMs = 1_000L
         )
         assertEquals(0, fourRes.lastRoll.fromPos)
-        assertEquals(4, fourRes.lastRoll.walkEndPos)
-        assertEquals(4, fourRes.lastRoll.finalPos)
-        assertEquals(4, fourRes.updatedPositions["host"])
+        assertEquals(0, fourRes.lastRoll.walkEndPos)
+        assertEquals(0, fourRes.lastRoll.finalPos)
+        assertEquals(0, fourRes.updatedPositions["host"])
+        assertEquals(SnakesEventType.LOCKED_NEED_ONE, fourRes.lastRoll.eventType)
         assertEquals("guest", fourRes.nextTurnUid)
 
-        // Rolling onto a ladder base from tile 0 walks onto that tile and climbs the ladder to top
-        val startLadderPreset = preset.copy(ladders = preset.ladders + (4 to 25))
-        val ladderFromZeroRes = SnakesRulesEngine.resolveRoll(
+        // Rolling 1 from tile 0 unlocks cleanly to tile 1 and grants an extra roll (or advances to ladder if tile 1 is a ladder)
+        val oneRes = SnakesRulesEngine.resolveRoll(
             room = baseRoom,
+            rollerUid = "host",
+            diceValue = 1,
+            preset = preset,
+            nowMs = 1_500L
+        )
+        assertEquals(0, oneRes.lastRoll.fromPos)
+        assertEquals(1, oneRes.lastRoll.walkEndPos)
+        assertEquals(preset.ladders[1] ?: 1, oneRes.lastRoll.finalPos)
+        assertEquals(preset.ladders[1] ?: 1, oneRes.updatedPositions["host"])
+
+        // Rolling onto a ladder base from unlocked tile 1 walks onto that tile and climbs the ladder to top
+        val unlockedRoom = baseRoom.copy(
+            positions = linkedMapOf(host.uid to 1, guest.uid to 0)
+        )
+        val startLadderPreset = preset.copy(ladders = preset.ladders + (5 to 25))
+        val ladderFromOneRes = SnakesRulesEngine.resolveRoll(
+            room = unlockedRoom,
             rollerUid = "host",
             diceValue = 4,
             preset = startLadderPreset,
             nowMs = 2_000L
         )
-        assertEquals(0, ladderFromZeroRes.lastRoll.fromPos)
-        assertEquals(4, ladderFromZeroRes.lastRoll.walkEndPos)
-        assertEquals(25, ladderFromZeroRes.lastRoll.finalPos)
-        assertEquals(SnakesEventType.LADDER, ladderFromZeroRes.lastRoll.eventType)
-        assertEquals(25, ladderFromZeroRes.updatedPositions["host"])
+        assertEquals(1, ladderFromOneRes.lastRoll.fromPos)
+        assertEquals(5, ladderFromOneRes.lastRoll.walkEndPos)
+        assertEquals(25, ladderFromOneRes.lastRoll.finalPos)
+        assertEquals(SnakesEventType.LADDER, ladderFromOneRes.lastRoll.eventType)
+        assertEquals(25, ladderFromOneRes.updatedPositions["host"])
 
         // Real classicMint ladder (8 -> 27) triggers after exact step arrival (2 + 6 -> 8 -> 27)
         val ladderRoom = baseRoom.copy(positions = linkedMapOf(host.uid to 2, guest.uid to 0))

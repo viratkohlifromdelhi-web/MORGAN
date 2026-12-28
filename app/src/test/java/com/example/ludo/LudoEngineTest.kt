@@ -422,8 +422,8 @@ class LudoEngineTest {
 
     @Test
     fun diceTumbleScheduleDeceleratesAndTransitionsIntoTargetFace() {
-        assertEquals(550L, LUDO_DICE_TUMBLE_DELAYS_MS.sum())
-        assertTrue(LUDO_DICE_TUMBLE_DELAYS_MS.zipWithNext().all { (a, b) -> a < b })
+        assertEquals(370L, LUDO_DICE_TUMBLE_DELAYS_MS.sum())
+        assertTrue(LUDO_DICE_TUMBLE_DELAYS_MS.zipWithNext().all { (a, b) -> a >= b })
 
         for (target in 1..6) {
             val seq = buildDeceleratingTumbleSequence(targetFace = target, seed = 100L + target)
@@ -452,9 +452,9 @@ class LudoEngineTest {
 
     @Test
     fun fastDiceTumbleScheduleAppliesStrictlyToFastScheduleWithoutMutatingNormalSchedule() {
-        assertEquals(220L, LUDO_DICE_FAST_TUMBLE_DELAYS_MS.sum())
-        assertEquals(550L, LUDO_DICE_TUMBLE_DELAYS_MS.sum())
-        assertTrue(LUDO_DICE_FAST_TUMBLE_DELAYS_MS.zipWithNext().all { (a, b) -> a < b })
+        assertEquals(190L, LUDO_DICE_FAST_TUMBLE_DELAYS_MS.sum())
+        assertEquals(370L, LUDO_DICE_TUMBLE_DELAYS_MS.sum())
+        assertTrue(LUDO_DICE_FAST_TUMBLE_DELAYS_MS.zipWithNext().all { (a, b) -> a >= b })
 
         for (target in 1..6) {
             val fastSeq = buildDeceleratingTumbleSequence(

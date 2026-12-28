@@ -133,8 +133,8 @@ class StrikePitchUpgradeTest {
 
     @Test
     fun repositoryRoomKeyUsesSpPrefixAndCustomKitClampsTag() {
-        assertEquals("SP_AB12CD", StrikePitchRepository.roomKey("ab12cd"))
-        assertEquals("AB12CD", StrikePitchRepository.normalizeCode(" sp_ab12cd "))
+        assertEquals("SP_4829", StrikePitchRepository.roomKey("4829"))
+        assertEquals("4829", StrikePitchRepository.normalizeCode(" sp_4829 "))
 
         val kit = StrikePitchKitStyle.fromClub(
             club = StrikePitchClub.CUSTOM,

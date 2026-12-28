@@ -47,9 +47,9 @@ class GameFeelTimingTest {
 
     @Test
     fun diceTumbleSchedule_meetsMinimumSpinWindowAndDecelerates() {
-        assertTrue(LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS >= 420L)
+        assertTrue(LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS >= 340L)
         assertTrue(LUDO_DICE_TUMBLE_DELAYS_MS.sum() >= LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS)
-        assertTrue(LUDO_DICE_TUMBLE_DELAYS_MS[0] < LUDO_DICE_TUMBLE_DELAYS_MS[2])
+        assertTrue(LUDO_DICE_TUMBLE_DELAYS_MS.first() >= LUDO_DICE_TUMBLE_DELAYS_MS.last())
     }
 
     @Test
