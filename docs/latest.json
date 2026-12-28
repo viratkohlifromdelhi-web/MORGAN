@@ -1,14 +1,23 @@
 {
-  "versionCode": 158,
+  "versionCode": 159,
   "versionName": "2.31",
-  "fileName": "Morgan-v2.31-b158.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-158/Morgan-v2.31-b158.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-158/Morgan-v2.31-b158.apk",
+  "fileName": "Morgan-v2.31-b159.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-159/Morgan-v2.31-b159.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-159/Morgan-v2.31-b159.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(theme): add Nothing OS theme option and font updates",
-  "publishedAt": "2026-12-27T20:54:12Z",
-  "publishedAtIst": "28 Dec 2026, 02:24 AM IST",
+  "releaseNotes": "feat(call): add screen recording and mute options for incoming calls",
+  "publishedAt": "2026-12-28T07:56:27Z",
+  "publishedAtIst": "28 Dec 2026, 01:26 PM IST",
   "history": [
+    {
+      "versionName": "2.31",
+      "versionCode": 159,
+      "fileName": "Morgan-v2.31-b159.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.31-159/Morgan-v2.31-b159.apk",
+      "timestampIso": "2026-12-28T07:56:27Z",
+      "timestampIst": "28 Dec 2026, 01:26 PM IST",
+      "summary": "feat(call): add screen recording and mute options for incoming calls"
+    },
     {
       "versionName": "2.31",
       "versionCode": 158,
