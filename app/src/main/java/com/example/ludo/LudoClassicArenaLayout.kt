@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -715,6 +716,7 @@ private fun ClassicArenaFloatingBubbleContent(
         (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://"))
     val bubbleText = bubble.text.trim()
     val isPureEmoji = !isRemoteMedia && resolvedSticker == null && isSingleEmojiReaction(bubbleText)
+    val isMultiEmoji = !isRemoteMedia && resolvedSticker == null && !isPureEmoji && isMultiEmojiOnlyReaction(bubbleText)
 
     when {
         resolvedSticker != null -> {
@@ -788,7 +790,34 @@ private fun ClassicArenaFloatingBubbleContent(
                 Box(contentAlignment = Alignment.Center) {
                     Text(
                         text = bubbleText,
-                        fontSize = 25.sp
+                        fontSize = 25.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        isMultiEmoji -> {
+            Surface(
+                onClick = onClick,
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xF5FFFFFF),
+                border = BorderStroke(1.4.dp, Color(0xFFE5C158)),
+                shadowElevation = 8.dp,
+                modifier = modifier
+                    .heightIn(min = 44.dp)
+                    .widthIn(min = 64.dp, max = 230.dp)
+                    .testTag("classic_arena_emoji_bubble_$seat")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = bubbleText,
+                        fontSize = 22.sp,
+                        lineHeight = 26.sp,
+                        maxLines = 2,
+                        softWrap = true
                     )
                 }
             }

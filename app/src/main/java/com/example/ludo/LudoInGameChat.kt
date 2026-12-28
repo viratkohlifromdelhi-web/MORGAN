@@ -523,9 +523,12 @@ fun LudoInGameChatModalSheet(
     LaunchedEffect(chatMessages.isNotEmpty()) {
         if (chatMessages.isEmpty() || hasPerformedInitialScroll) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
-        listState.scrollToItem(0, 0)
+        if (!listState.isScrollInProgress) {
+            listState.scrollToItem(0, 0)
+        }
         withFrameNanos { }
-        if (listState.layoutInfo.totalItemsCount > 0 &&
+        if (!listState.isScrollInProgress &&
+            listState.layoutInfo.totalItemsCount > 0 &&
             (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
         ) {
             listState.scrollToItem(0, 0)
@@ -537,12 +540,26 @@ fun LudoInGameChatModalSheet(
         hasPerformedInitialScroll = true
     }
 
-    // Keep pinned on IME / Quick Bar resize
+    // Keep pinned on real IME / Quick Bar resize
     LaunchedEffect(showQuickBar) {
+        val strictBottomPx = with(density) { 32.dp.roundToPx() }
+        val minViewportDeltaPx = with(density) { 28.dp.roundToPx() }
+        var previousViewportEnd: Int? = null
+        var previousImeBottom: Int? = null
         snapshotFlow { listState.layoutInfo.viewportEndOffset to ime.getBottom(density) }
             .distinctUntilChanged()
-            .collect {
-                if (hasPerformedInitialScroll && wasNearBottom && !listState.isScrollInProgress && chatMessages.isNotEmpty()) {
+            .collect { (viewportEnd, imeBottom) ->
+                val prevViewport = previousViewportEnd
+                val prevIme = previousImeBottom
+                previousViewportEnd = viewportEnd
+                previousImeBottom = imeBottom
+                if (prevViewport == null || prevIme == null) return@collect
+                val imeChanged = imeBottom != prevIme
+                val viewportResizedMeaningfully = kotlin.math.abs(viewportEnd - prevViewport) >= minViewportDeltaPx
+                if (!imeChanged && !viewportResizedMeaningfully) return@collect
+                if (hasPerformedInitialScroll && !listState.isScrollInProgress && chatMessages.isNotEmpty() &&
+                    listState.distanceFromBottomPxReversed() <= strictBottomPx
+                ) {
                     unseenWhileScrolledCount = 0
                     latestUnreadPreview = null
                     listState.scrollToTrueBottomReversed(animated = false)

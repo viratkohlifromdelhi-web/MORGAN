@@ -846,25 +846,27 @@ fun MorganAppRoot(
                 com.example.call.DmIncomingCallOverlay(
                     session = incomingCall,
                     onDecline = { session -> com.example.call.CallSignalingRepository.declineIncomingCall(session) },
-                    onAcceptAudio = { session ->
+                    onAcceptAudio = { session, startMuted ->
                         callUid?.let { uid ->
                             com.example.call.CallSignalingRepository.acceptIncomingCall(
                                 context = context.applicationContext,
                                 session = session,
                                 myUid = uid,
                                 myName = callDisplayName,
-                                withVideo = false
+                                withVideo = false,
+                                startMuted = startMuted
                             )
                         }
                     },
-                    onAcceptVideo = { session ->
+                    onAcceptVideo = { session, startMuted, withVideo ->
                         callUid?.let { uid ->
                             com.example.call.CallSignalingRepository.acceptIncomingCall(
                                 context = context.applicationContext,
                                 session = session,
                                 myUid = uid,
                                 myName = callDisplayName,
-                                withVideo = true
+                                withVideo = withVideo,
+                                startMuted = startMuted
                             )
                         }
                     }

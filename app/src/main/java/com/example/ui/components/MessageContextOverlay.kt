@@ -260,14 +260,12 @@ fun MessageContextOverlay(
             ) {
                 // PART 1: Sleek Floating Emoji Reaction Capsule (#132633 + top-lit border + 25ms staggered pop)
                 if (!isDeleted && !message.isSystemMessage) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color.Transparent,
-                        shadowElevation = 18.dp,
-                        border = BorderStroke(1.dp, capsuleBorder),
+                    Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(capsuleBrush)
+                            .background(bottomGlass.copy(alpha = 1f), RoundedCornerShape(999.dp))
+                            .background(capsuleBrush, RoundedCornerShape(999.dp))
+                            .border(1.dp, capsuleBorder, RoundedCornerShape(999.dp))
                             .testTag("reaction_pill_bar")
                     ) {
                         Row(
@@ -352,14 +350,12 @@ fun MessageContextOverlay(
                         enter = expandVertically(spring(dampingRatio = 0.8f)) + fadeIn(tween(120)),
                         exit = shrinkVertically(tween(110)) + fadeOut(tween(100))
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color.Transparent,
-                            shadowElevation = 16.dp,
-                            border = BorderStroke(1.dp, capsuleBorder),
+                        Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(capsuleBrush)
+                                .background(bottomGlass.copy(alpha = 1f), RoundedCornerShape(999.dp))
+                                .background(capsuleBrush, RoundedCornerShape(999.dp))
+                                .border(1.dp, capsuleBorder, RoundedCornerShape(999.dp))
                                 .testTag("reaction_more_row")
                         ) {
                             Row(
@@ -423,15 +419,13 @@ fun MessageContextOverlay(
                     // PART 3: Sculpted frosted quick-action dock with tinted icon badges (Reply highlighted)
                     if (!isDeleted && !message.isSystemMessage) {
                         val hasCopyable = message.text.isNotBlank() || !message.mediaUrl.isNullOrBlank()
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = Color.Transparent,
-                            shadowElevation = 20.dp,
-                            border = BorderStroke(1.dp, detailCardBorder),
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(22.dp))
-                                .background(cardBrush)
+                                .background(bottomGlass.copy(alpha = 1f), RoundedCornerShape(22.dp))
+                                .background(cardBrush, RoundedCornerShape(22.dp))
+                                .border(1.dp, detailCardBorder, RoundedCornerShape(22.dp))
                                 .drawBehind {
                                     drawCircle(
                                         brush = Brush.radialGradient(
@@ -531,15 +525,13 @@ fun MessageContextOverlay(
                     if (!message.isSystemMessage) {
                         val showEditRow = !isDeleted && canEdit
                         val showInfoRow = !isDeleted && (isOwn || isGroupChat)
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = Color.Transparent,
-                            shadowElevation = 20.dp,
-                            border = BorderStroke(1.dp, detailCardBorder),
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(22.dp))
-                                .background(cardBrush)
+                                .background(bottomGlass.copy(alpha = 1f), RoundedCornerShape(22.dp))
+                                .background(cardBrush, RoundedCornerShape(22.dp))
+                                .border(1.dp, detailCardBorder, RoundedCornerShape(22.dp))
                                 .testTag("message_context_destructive_card")
                         ) {
                             Column(
@@ -953,30 +945,25 @@ private fun FocusedSpotlightBubble(
     }
     val thumbUrl = resolvedMedia.firstOrNull()?.let { it.thumbnailUrl.ifBlank { it.url } }
 
-    Surface(
-        shape = bubbleShape,
-        color = Color.Transparent,
-        shadowElevation = 18.dp,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isOwn) accentColor.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.14f)
-        ),
+    Box(
         modifier = modifier
+            .widthIn(min = 64.dp, max = 304.dp)
+            .defaultMinSize(minHeight = 40.dp)
+            .clip(bubbleShape)
+            .then(
+                if (isOwn) {
+                    Modifier.background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
+                } else {
+                    Modifier.background(chatColors.incomingBubble.copy(alpha = 1f), shape = bubbleShape)
+                }
+            )
+            .border(
+                width = 1.dp,
+                color = if (isOwn) accentColor.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.14f),
+                shape = bubbleShape
+            )
+            .padding(horizontal = 15.dp, vertical = 10.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .widthIn(min = 64.dp, max = 304.dp)
-                .defaultMinSize(minHeight = 40.dp)
-                .clip(bubbleShape)
-                .then(
-                    if (isOwn) {
-                        Modifier.background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
-                    } else {
-                        Modifier.background(chatColors.incomingBubble, shape = bubbleShape)
-                    }
-                )
-                .padding(horizontal = 15.dp, vertical = 10.dp)
-        ) {
             Column(
                 horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1059,7 +1046,6 @@ private fun FocusedSpotlightBubble(
                 }
             }
         }
-    }
 }
 
 @Composable

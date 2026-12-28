@@ -93,6 +93,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.sp
@@ -245,9 +246,19 @@ fun FloatingPillComposer(
                 }
             )
     ) {
-        HorizontalDivider(
-            thickness = 0.5.dp,
-            color = chatColors.barHairline
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            chatColors.headerAccent.copy(alpha = 0.42f),
+                            Color.Transparent
+                        )
+                    )
+                )
         )
         Column(
             modifier = Modifier

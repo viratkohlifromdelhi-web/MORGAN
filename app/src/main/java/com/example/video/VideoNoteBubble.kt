@@ -1,6 +1,7 @@
 package com.example.video
 
 import android.view.TextureView
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -34,11 +35,13 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +50,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +71,7 @@ import coil.compose.AsyncImage
 import com.example.data.ChatMessage
 import com.example.data.SoloMusicPlayer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Circular inline Video Note bubble (`204.dp` resting → `258.dp` expanded with sound).
@@ -121,6 +126,8 @@ fun VideoNoteBubble(
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var isPausedByUser by remember { mutableStateOf(false) }
     var showCenterControl by remember { mutableStateOf(false) }
+    var isSavingVideo by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val canAttachPlayer = isDecoderAllowed && videoUrl.isNotBlank() && (!dataSaver || isExpanded)
 
@@ -354,6 +361,57 @@ fun VideoNoteBubble(
                         ),
                         color = Color.White
                     )
+                }
+            }
+
+            // Bottom-right Save to Gallery button when expanded
+            if (isExpanded && videoUrl.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 4.dp, bottom = 4.dp)
+                        .minimumInteractiveComponentSize()
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                        .clickable(enabled = !isSavingVideo) {
+                            isSavingVideo = true
+                            scope.launch {
+                                val res = LocalScreenRecorder.saveVideoNoteToGallery(
+                                    context = context,
+                                    sourceUrl = videoUrl,
+                                    titleHint = "video_note"
+                                )
+                                isSavingVideo = false
+                                res.onSuccess {
+                                    Toast.makeText(context, "Saved to Movies/Morgan", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(
+                                        context,
+                                        err.message?.takeIf { m -> m.isNotBlank() } ?: "Could not save video",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                        .testTag("video_note_save_${message.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSavingVideo) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "Save video note to gallery",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }

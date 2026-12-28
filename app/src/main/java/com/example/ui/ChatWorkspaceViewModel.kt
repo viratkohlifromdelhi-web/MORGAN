@@ -1139,6 +1139,18 @@ class ChatWorkspaceViewModel(
             initialValue = emptyList()
         )
 
+    val activeChatInChatMembers: StateFlow<List<TypingMemberInfo>> = _selectedChatId
+        .flatMapLatest { chatId ->
+            if (chatId == null) flowOf(emptyList())
+            else repository.observeInChatMembers(chatId, currentUserId).catch { emit(emptyList()) }
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
     val homeTypingByChatId: StateFlow<Map<String, List<TypingMemberInfo>>> = chatsState
         .map { state ->
             (state as? UiState.Success)?.data?.map { it.id }?.sorted().orEmpty()
@@ -2055,8 +2067,15 @@ class ChatWorkspaceViewModel(
 
     fun setChatScreenResumed(resumed: Boolean) {
         _isChatForegroundResumed.value = resumed
+        val activeId = _selectedChatId.value?.takeIf { it.isNotBlank() }
         if (resumed) {
             repository.touchUserPresence(currentUserId)
+            if (activeId != null) {
+                val myDisplayName = currentUserProfile.value?.displayName
+                    ?.ifBlank { currentUserProfile.value?.username.orEmpty() }
+                    .orEmpty()
+                repository.setInChatStatus(activeId, currentUserId, myDisplayName, inChat = true)
+            }
         } else {
             clearTypingStatus()
         }
@@ -2071,7 +2090,8 @@ class ChatWorkspaceViewModel(
         repository.setTypingStatus(
             chatId = targetChatId,
             uid = currentUserId,
-            isTyping = false
+            isTyping = false,
+            keepInChat = false
         )
     }
 
@@ -2101,6 +2121,10 @@ class ChatWorkspaceViewModel(
         if (!chatId.isNullOrBlank()) {
             FeedbackManager.warmUpChatAudio()
             repository.touchUserPresence(currentUserId)
+            val myDisplayName = currentUserProfile.value?.displayName
+                ?.ifBlank { currentUserProfile.value?.username.orEmpty() }
+                .orEmpty()
+            repository.setInChatStatus(chatId, currentUserId, myDisplayName, inChat = true)
         }
         _olderMessages.value = emptyList()
         _pendingMessages.value = emptyList()
@@ -2149,13 +2173,18 @@ class ChatWorkspaceViewModel(
                 }
             }
             typingClearJob?.cancel()
+            val myDisplayName = currentUserProfile.value?.displayName
+                ?.ifBlank { currentUserProfile.value?.username.orEmpty() }
+                .orEmpty()
             if (newText.isBlank()) {
                 lastTypingWriteAtMs = 0L
                 lastTypingWriteChatId = null
                 repository.setTypingStatus(
                     chatId = chatId,
                     uid = currentUserId,
-                    isTyping = false
+                    displayName = myDisplayName,
+                    isTyping = false,
+                    keepInChat = _isChatForegroundResumed.value && _selectedChatId.value == chatId
                 )
             } else {
                 val now = System.currentTimeMillis()
@@ -2163,9 +2192,6 @@ class ChatWorkspaceViewModel(
                 if (shouldPublish) {
                     lastTypingWriteAtMs = now
                     lastTypingWriteChatId = chatId
-                    val myDisplayName = currentUserProfile.value?.displayName
-                        ?.ifBlank { currentUserProfile.value?.username.orEmpty() }
-                        .orEmpty()
                     repository.setTypingStatus(
                         chatId = chatId,
                         uid = currentUserId,
@@ -2180,7 +2206,9 @@ class ChatWorkspaceViewModel(
                     repository.setTypingStatus(
                         chatId = chatId,
                         uid = currentUserId,
-                        isTyping = false
+                        displayName = myDisplayName,
+                        isTyping = false,
+                        keepInChat = _isChatForegroundResumed.value && _selectedChatId.value == chatId
                     )
                 }
             }

@@ -910,7 +910,8 @@ class ChatRepository(
         chatId: String,
         uid: String,
         displayName: String = "",
-        isTyping: Boolean
+        isTyping: Boolean,
+        keepInChat: Boolean = false
     ) {
         if (chatId.isBlank() || uid.isBlank()) return
         runCatching {
@@ -922,11 +923,25 @@ class ChatRepository(
                     mapOf(
                         "isTyping" to true,
                         "typing" to true,
+                        "inChat" to true,
                         "name" to displayName.trim().ifBlank { "Someone" }.take(40),
                         "updatedAt" to ServerValue.TIMESTAMP
                     )
                 ).addOnFailureListener { err ->
                     Log.w(TAG, "RTDB setTypingStatus failed for typing/$chatId/$uid: ${err.message}")
+                }
+            } else if (keepInChat) {
+                ref.onDisconnect().removeValue()
+                ref.setValue(
+                    mapOf(
+                        "isTyping" to false,
+                        "typing" to false,
+                        "inChat" to true,
+                        "name" to displayName.trim().ifBlank { "Someone" }.take(40),
+                        "updatedAt" to ServerValue.TIMESTAMP
+                    )
+                ).addOnFailureListener { err ->
+                    Log.w(TAG, "RTDB keepInChat update failed for typing/$chatId/$uid: ${err.message}")
                 }
             } else {
                 ref.removeValue().addOnFailureListener { err ->
@@ -936,6 +951,66 @@ class ChatRepository(
         }.onFailure { err ->
             Log.w(TAG, "RTDB unavailable in setTypingStatus: ${err.message}")
         }
+    }
+
+    /**
+     * Publishes lightweight active "In chat" presence on the existing RTDB `typing/{chatId}/{uid}`
+     * node so other members immediately see when someone has the conversation open.
+     * Automatic `onDisconnect().removeValue()` ensures instant cleanup on drop or app kill.
+     */
+    fun setInChatStatus(
+        chatId: String,
+        uid: String,
+        displayName: String = "",
+        inChat: Boolean
+    ) {
+        if (chatId.isBlank() || uid.isBlank()) return
+        runCatching {
+            val rtdb = FirebaseProvider.rtdb()
+            val ref = rtdb.getReference("typing").child(chatId).child(uid)
+            if (inChat) {
+                ref.onDisconnect().removeValue()
+                ref.updateChildren(
+                    mapOf(
+                        "inChat" to true,
+                        "name" to displayName.trim().ifBlank { "Someone" }.take(40),
+                        "updatedAt" to ServerValue.TIMESTAMP
+                    )
+                ).addOnFailureListener { err ->
+                    Log.w(TAG, "RTDB setInChatStatus failed for typing/$chatId/$uid: ${err.message}")
+                }
+            } else {
+                ref.onDisconnect().cancel()
+                ref.removeValue().addOnFailureListener { err ->
+                    Log.w(TAG, "RTDB clearInChatStatus failed for typing/$chatId/$uid: ${err.message}")
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "RTDB unavailable in setInChatStatus: ${err.message}")
+        }
+    }
+
+    private fun parseActiveInChatSnapshot(
+        snapshot: DataSnapshot,
+        currentUid: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<TypingMemberInfo> {
+        val active = mutableListOf<TypingMemberInfo>()
+        for (child in snapshot.children) {
+            val uid = child.key ?: continue
+            if (uid == currentUid) continue
+            val value = child.value as? Map<*, *> ?: continue
+            val isInChat = (value["inChat"] == true) ||
+                (value["isTyping"] == true) ||
+                (value["typing"] == true)
+            if (!isInChat) continue
+            val name = (value["name"] as? String)?.trim().orEmpty()
+            val updatedAt = (value["updatedAt"] as? Number)?.toLong() ?: 0L
+            // Generous 2-minute TTL for stale orphan entries; onDisconnect clears instantly otherwise
+            if (updatedAt > 0L && nowMs - updatedAt > IN_CHAT_STALE_WINDOW_MS) continue
+            active.add(TypingMemberInfo(uid = uid, name = name, updatedAtMs = updatedAt))
+        }
+        return active
     }
 
     private fun parseActiveTypingSnapshot(
@@ -1044,6 +1119,70 @@ class ChatRepository(
     }
 
     /**
+     * Observes members actively viewing [chatId] (excluding [currentUid]) via `typing/{chatId}`.
+     */
+    fun observeInChatMembers(chatId: String, currentUid: String): Flow<List<TypingMemberInfo>> = callbackFlow {
+        if (chatId.isBlank()) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+        val rtdb = runCatching { FirebaseProvider.rtdb() }.getOrNull()
+        if (rtdb == null) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+        val ref = rtdb.getReference("typing").child(chatId)
+        var expiryJob: Job? = null
+        var latestRawEntries: List<TypingMemberInfo> = emptyList()
+
+        fun emitFreshAndScheduleExpiry() {
+            val now = System.currentTimeMillis()
+            val fresh = latestRawEntries.filter { entry ->
+                entry.updatedAtMs <= 0L || now - entry.updatedAtMs <= IN_CHAT_STALE_WINDOW_MS
+            }
+            trySend(fresh)
+            expiryJob?.cancel()
+            val nextExpiryDelay = fresh
+                .mapNotNull { entry ->
+                    if (entry.updatedAtMs > 0L) {
+                        (entry.updatedAtMs + IN_CHAT_STALE_WINDOW_MS - now + 250L).coerceAtLeast(1_000L)
+                    } else {
+                        null
+                    }
+                }
+                .minOrNull()
+            if (nextExpiryDelay != null) {
+                expiryJob = launch {
+                    delay(nextExpiryDelay)
+                    emitFreshAndScheduleExpiry()
+                }
+            }
+        }
+
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                latestRawEntries = parseActiveInChatSnapshot(snapshot, currentUid)
+                emitFreshAndScheduleExpiry()
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "RTDB observeInChatMembers cancelled for $chatId: ${error.message}")
+                latestRawEntries = emptyList()
+                expiryJob?.cancel()
+                trySend(emptyList())
+            }
+        }
+        runCatching { ref.addValueEventListener(listener) }
+            .onFailure { trySend(emptyList()) }
+        awaitClose {
+            expiryJob?.cancel()
+            runCatching { ref.removeEventListener(listener) }
+        }
+    }
+
+    /**
      * Observes RTDB `typing/{chatId}` across visible chats for the Home chats list preview.
      */
     fun observeTypingForChats(
@@ -1134,6 +1273,9 @@ class ChatRepository(
 
     private val TYPING_STALE_WINDOW_MS: Long
         get() = 45_000L
+
+    private val IN_CHAT_STALE_WINDOW_MS: Long
+        get() = 120_000L
 
     fun newMessageId(chatId: String): String {
         return db.collection("chats")

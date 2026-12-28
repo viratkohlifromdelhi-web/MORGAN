@@ -41,13 +41,18 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -161,22 +166,45 @@ fun VideoNoteOverlay(
                         modifier = Modifier
                             .size(236.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF101318))
+                            .background(Color(0xFF101318)),
+                        contentAlignment = Alignment.Center
                     ) {
+                        var isStreaming by remember(state.clientTempId) { mutableStateOf(false) }
+                        var previewRef by remember(state.clientTempId) { mutableStateOf<PreviewView?>(null) }
+                        DisposableEffect(previewRef) {
+                            val pv = previewRef
+                            val observer = androidx.lifecycle.Observer<PreviewView.StreamState> { stream ->
+                                isStreaming = stream == PreviewView.StreamState.STREAMING
+                            }
+                            pv?.previewStreamState?.observeForever(observer)
+                            onDispose {
+                                pv?.previewStreamState?.removeObserver(observer)
+                            }
+                        }
                         AndroidView(
                             factory = { ctx ->
                                 PreviewView(ctx).apply {
                                     implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                                     scaleType = PreviewView.ScaleType.FILL_CENTER
+                                    previewRef = this
                                     onPreviewReady(this)
                                 }
                             },
                             update = { pv ->
-                                pv.scaleX = if (state.facing == VideoNoteFacing.FRONT) -1f else 1f
-                                onPreviewReady(pv)
+                                if (previewRef !== pv) {
+                                    previewRef = pv
+                                    onPreviewReady(pv)
+                                }
                             },
                             modifier = Modifier.fillMaxSize()
                         )
+                        if (!isStreaming) {
+                            CircularProgressIndicator(
+                                color = Color.White.copy(alpha = 0.85f),
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
                         if (state.isCancelArmed) {
                             Box(
                                 modifier = Modifier

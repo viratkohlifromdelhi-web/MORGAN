@@ -117,8 +117,8 @@ enum class BuiltInHeaderTheme(
     ),
     NARUTO(
         displayName = "Naruto",
-        subtitle = "Konoha flame & chakra sky",
-        accentColor = Color(0xFFFF7A18),
+        subtitle = "Konoha midnight & Rasengan sky",
+        accentColor = Color(0xFFFF7222),
         drawableRes = R.drawable.morgan_naruto,
         quote = "Where leaves dance in the fire, a bond never fades—believe it and press forward.",
         quoteTag = "KONOHA · WILL OF FIRE"

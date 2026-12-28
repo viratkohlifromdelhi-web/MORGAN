@@ -81,6 +81,7 @@ import com.example.data.AudioQualityMode
 import com.example.data.FeedbackManager
 import com.example.data.VoiceCallManager
 import com.example.ui.theme.MorganTheme
+import com.example.video.LocalScreenRecorder
 
 /**
  * Unified immutable player descriptor passed into [GameVoiceControlSheet] and
@@ -663,6 +664,166 @@ fun GameVoiceControlSheet(
                         maxLines = 2,
                         modifier = Modifier.padding(horizontal = 4.dp)
                     )
+                }
+
+                // Full-Screen Video Recording (Screen + Mixed Call Audio -> Movies/Morgan MP4)
+                val screenRecState by LocalScreenRecorder.state.collectAsStateWithLifecycle()
+                val screenRecLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+                ) { res ->
+                    val data = res.data
+                    if (data != null) {
+                        LocalScreenRecorder.startRecording(
+                            context = videoCtx,
+                            resultCode = res.resultCode,
+                            data = data,
+                            contextLabel = "game_call"
+                        )
+                    }
+                }
+                val isVidRec = screenRecState.isRecording
+                val vidSec = (screenRecState.elapsedMs / 1000L).coerceAtLeast(0L)
+                val vidTimerText = remember(vidSec) {
+                    "%02d:%02d".format(vidSec / 60L, vidSec % 60L)
+                }
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        if (isVidRec) {
+                            LocalScreenRecorder.stopRecording(videoCtx)
+                        } else {
+                            LocalScreenRecorder.createCaptureIntent(videoCtx)?.let { intent ->
+                                screenRecLauncher.launch(intent)
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isVidRec) crimson.copy(alpha = 0.16f) else cardBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isVidRec) crimson.copy(alpha = 0.55f) else colors.textPrimary.copy(alpha = 0.10f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("voice_sheet_record_video_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isVidRec) Icons.Rounded.StopCircle else Icons.Rounded.Videocam,
+                            contentDescription = if (isVidRec) "Stop full screen video recording" else "Record video full screen",
+                            tint = if (isVidRec) crimson else colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isVidRec) "Stop Video · $vidTimerText" else "Record Video (Full Screen)",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp
+                            ),
+                            color = if (isVidRec) crimson else colors.textPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                screenRecState.errorMessage?.let { errMsg ->
+                    Text(
+                        text = errMsg,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = crimson,
+                        maxLines = 2,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+
+                screenRecState.lastSavedVideo?.let { savedVid ->
+                    val durSec = (savedVid.durationMs / 1000L).coerceAtLeast(1L)
+                    val durLabel = "%02d:%02d".format(durSec / 60L, durSec % 60L)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = accent.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_sheet_saved_video_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Video saved ($durLabel)",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp
+                                    ),
+                                    color = accent,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = if (savedVid.exportedToGallery) {
+                                        "Saved to Movies/Morgan · ${savedVid.fileName}"
+                                    } else {
+                                        savedVid.fileName
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    runCatching {
+                                        val file = File(savedVid.filePath)
+                                        if (file.exists()) {
+                                            val uri = FileProvider.getUriForFile(
+                                                videoCtx,
+                                                "${videoCtx.packageName}.fileprovider",
+                                                file
+                                            )
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "video/mp4"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            videoCtx.startActivity(Intent.createChooser(intent, "Share video recording"))
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("voice_sheet_share_video")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Share,
+                                    contentDescription = "Share video recording",
+                                    tint = accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { LocalScreenRecorder.clearLastSavedVideo() },
+                                modifier = Modifier.testTag("voice_sheet_dismiss_video")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss saved video",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

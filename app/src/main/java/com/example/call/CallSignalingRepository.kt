@@ -316,7 +316,8 @@ object CallSignalingRepository {
         session: DmCallSession,
         myUid: String,
         myName: String,
-        withVideo: Boolean
+        withVideo: Boolean,
+        startMuted: Boolean = false
     ) {
         AppNotificationManager.cancelIncomingCallNotification(session.callId)
         _incomingCall.value = null
@@ -344,7 +345,8 @@ object CallSignalingRepository {
             peerName = session.peerName(myUid),
             firebaseUid = myUid,
             displayName = myName,
-            startWithVideo = withVideo
+            startWithVideo = withVideo,
+            startMuted = startMuted
         )
         com.example.data.CallForegroundService.startOrUpdate(
             context = context,

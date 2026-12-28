@@ -25,19 +25,25 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -45,6 +51,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -55,10 +62,12 @@ import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.KeyboardHide
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -153,6 +162,7 @@ private val WAITING_QUICK_CHIPS = listOf(
  * remain preserved seamlessly once gameplay begins, and joins the exact room Agora voice channel
  * so voice audio continues uninterrupted when the match transitions to gameplay.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GameWaitingRoomView(
     gameTitle: String,
@@ -293,7 +303,9 @@ fun GameWaitingRoomView(
         focusManager.clearFocus(force = true)
     }
 
-    LaunchedEffect(messages.size) {
+    val isImeVisible = WindowInsets.isImeVisible
+
+    LaunchedEffect(messages.size, isImeVisible) {
         if (messages.isNotEmpty()) {
             runCatching { chatListState.animateScrollToItem(messages.lastIndex) }
         }
@@ -315,12 +327,56 @@ fun GameWaitingRoomView(
             .fillMaxSize()
             .background(colors.canvas).morganEngraving(colors)
             .safeCutoutTopPadding(extraTop = 10.dp)
-            .navigationBarsPadding()
-            .imePadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
             .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isImeVisible) 6.dp else 10.dp)
     ) {
-        // 1. Compact Room Header Card
+        // Slim 1-line bar when keyboard is open so the Room Chat gets full viewport height
+        AnimatedVisibility(visible = isImeVisible) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Room $roomCode · ${seats.size}/$maxPlayers players",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontFamily = morganDisplayFont(),
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = {
+                            keyboardController?.hide()
+                            focusManager.clearFocus(force = true)
+                        },
+                        modifier = Modifier.testTag("waiting_room_hide_keyboard")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardHide,
+                            contentDescription = "Hide keyboard",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1. Compact Room Header Card (collapses smoothly when keyboard opens)
+        AnimatedVisibility(visible = !isImeVisible) {
         MorganTonalCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -510,6 +566,7 @@ fun GameWaitingRoomView(
                 }
             }
         }
+        }
 
         // Live inline toast banner for seat/color changes (all devices)
         AnimatedVisibility(
@@ -549,6 +606,8 @@ fun GameWaitingRoomView(
         }
 
         // 2. Seated Players Section — Chess side-by-side, Interactive Host Roster, or Compact Strip
+        AnimatedVisibility(visible = !isImeVisible) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         val speakingAgoraUids by VoiceCallManager.speakingAgoraUidsFlow.collectAsStateWithLifecycle()
         if (isSideBySideChessMode) {
             ChessWaitingSideRoster(
@@ -740,6 +799,8 @@ fun GameWaitingRoomView(
                 }
             }
         }
+        }
+        }
 
         // 3. Built-In Live Waiting Room Chat Feed (weight 1f)
         Surface(
@@ -847,7 +908,8 @@ fun GameWaitingRoomView(
                     }
                 }
 
-                // Quick-Ping Chips Row
+                // Quick-Ping Chips Row (auto-hides when keyboard opens for extra message space)
+                AnimatedVisibility(visible = !isImeVisible) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -877,13 +939,14 @@ fun GameWaitingRoomView(
                         }
                     }
                 }
+                }
 
-                // Waiting Room Chat Composer (52dp)
+                // Waiting Room Chat Composer (auto-growing pill so typed text is never clipped)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp, top = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 4.dp),
+                    verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     IconButton(
@@ -891,7 +954,7 @@ fun GameWaitingRoomView(
                             FeedbackManager.playUiTap()
                             showStickerTray = !showStickerTray
                         },
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.EmojiEmotions,
@@ -900,38 +963,52 @@ fun GameWaitingRoomView(
                             modifier = Modifier.size(22.dp)
                         )
                     }
-                    OutlinedTextField(
-                        value = draftText,
-                        onValueChange = { draftText = it.take(240) },
-                        placeholder = {
-                            Text(
-                                text = "Message the room...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(24.dp),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.textPrimary),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.primary,
-                            unfocusedBorderColor = colors.hairline.copy(alpha = 0.75f),
-                            focusedContainerColor = colors.surfaceElevated,
-                            unfocusedContainerColor = colors.surfaceElevated
-                        ),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { dispatchDraft() }),
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.75f)),
                         modifier = Modifier
                             .weight(1f)
-                            .height(50.dp)
-                            .testTag("waiting_room_chat_input")
-                    )
+                            .heightIn(min = 44.dp, max = 96.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (draftText.isEmpty()) {
+                                Text(
+                                    text = "Message the room...",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                    color = colors.textSecondary.copy(alpha = 0.75f),
+                                    maxLines = 1
+                                )
+                            }
+                            BasicTextField(
+                                value = draftText,
+                                onValueChange = { draftText = it.take(240) },
+                                maxLines = 3,
+                                cursorBrush = SolidColor(colors.primary),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = colors.textPrimary,
+                                    fontSize = 14.sp,
+                                    lineHeight = 19.sp
+                                ),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { dispatchDraft() }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("waiting_room_chat_input")
+                            )
+                        }
+                    }
                     Surface(
                         onClick = { dispatchDraft() },
                         shape = CircleShape,
                         color = if (draftText.isNotBlank()) colors.primary else colors.surfaceElevated,
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(44.dp)
                             .testTag("waiting_room_chat_send")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -947,7 +1024,8 @@ fun GameWaitingRoomView(
             }
         }
 
-        // 4. Sticky Bottom Host / Guest Action Bar
+        // 4. Sticky Bottom Host / Guest Action Bar (collapses smoothly while typing)
+        AnimatedVisibility(visible = !isImeVisible) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1072,6 +1150,7 @@ fun GameWaitingRoomView(
                     }
                 }
             }
+        }
         }
     }
 }

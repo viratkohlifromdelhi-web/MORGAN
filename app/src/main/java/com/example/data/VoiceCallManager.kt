@@ -1689,7 +1689,8 @@ object VoiceCallManager {
         contextLabel: String,
         firebaseUid: String,
         displayName: String,
-        defaultSpeaker: Boolean = true
+        defaultSpeaker: Boolean = true,
+        startMuted: Boolean = false
     ) {
         val context = appContext
         if (context == null) {
@@ -1772,7 +1773,7 @@ object VoiceCallManager {
                 // Phase 1-3: Configure full-band 48 kHz media pipeline, aggressive AINS,
                 // natural AEC/AGC, unity gain, and headset-friendly speakerphone routing.
                 configureStudioMediaAudioLocked(engine, defaultSpeaker = defaultSpeaker)
-                engine.muteLocalAudioStream(false)
+                engine.muteLocalAudioStream(startMuted)
                 engine.muteAllRemoteAudioStreams(false)
 
                 val options = ChannelMediaOptions().apply {
@@ -1785,6 +1786,7 @@ object VoiceCallManager {
 
                 // Reset granular voice controls cleanly for the new channel session
                 resetGranularVoiceState()
+                userDesiredMuted = startMuted
                 knownParticipantUids.add(safeUid)
 
                 _state.value = VoiceCallUiState(
@@ -1793,7 +1795,7 @@ object VoiceCallManager {
                     localFirebaseUid = safeUid,
                     localAgoraUid = localAgoraUid,
                     connectionState = VoiceConnectionState.JOINING,
-                    isMuted = false,
+                    isMuted = startMuted,
                     isHostMutedMe = false,
                     isSpeakerOn = defaultSpeaker,
                     isDeafened = false,
@@ -2070,6 +2072,44 @@ object VoiceCallManager {
             ?: emptyList()
     }
 
+    @Volatile
+    private var internalMuxAudioActive = false
+
+    /**
+     * Starts Agora mixed audio capture strictly for muxing into [com.example.video.LocalScreenRecorder].
+     * Does not conflict with standalone audio-only call recording.
+     */
+    fun startInternalMixedAudioFile(outFile: File): Boolean {
+        if (!_state.value.isInVoice) return false
+        if (_state.value.isRecordingCall) return false
+        val rc = synchronized(engineLock) {
+            val engine = rtcEngine ?: return@synchronized -1
+            val config = AudioRecordingConfiguration().apply {
+                filePath = outFile.absolutePath
+                codec = true
+                sampleRate = 32000
+                fileRecordOption = Constants.AUDIO_FILE_RECORDING_MIXED
+                quality = Constants.AUDIO_RECORDING_QUALITY_HIGH
+                recordingChannel = 1
+            }
+            runCatching { engine.startAudioRecording(config) }
+                .onFailure { Log.w(TAG, "startInternalMixedAudioFile failed", it) }
+                .getOrDefault(-2)
+        }
+        val ok = rc == 0
+        if (ok) internalMuxAudioActive = true
+        return ok
+    }
+
+    fun stopInternalMixedAudioFile() {
+        if (!internalMuxAudioActive) return
+        internalMuxAudioActive = false
+        synchronized(engineLock) {
+            runCatching { rtcEngine?.stopAudioRecording() }
+                .onFailure { Log.w(TAG, "stopInternalMixedAudioFile warning", it) }
+        }
+    }
+
     fun leaveChannel() {
         djPlaybackGeneration.incrementAndGet()
         mixStartedGeneration = 0L
@@ -2105,7 +2145,8 @@ object VoiceCallManager {
         peerName: String,
         firebaseUid: String,
         displayName: String,
-        startWithVideo: Boolean
+        startWithVideo: Boolean,
+        startMuted: Boolean = false
     ) {
         val channel = sanitizeChannelId("dmcall_${callId.trim()}")
         joinChannel(
@@ -2113,11 +2154,12 @@ object VoiceCallManager {
             contextLabel = peerName.ifBlank { "Call" },
             firebaseUid = firebaseUid,
             displayName = displayName,
-            defaultSpeaker = startWithVideo
+            defaultSpeaker = startWithVideo,
+            startMuted = startMuted
         )
         if (startWithVideo) {
             djBgScope.launch {
-                delay(220L)
+                delay(280L)
                 setLocalCameraEnabled(enabled = true, profile = VideoEncoderProfile.DM_CALL)
             }
         }

@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -198,7 +199,68 @@ private fun ThemeGalleryCard(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Realistic miniature conversation preview anchored low to leave generous room for top artwork
+                // Mini themed chat header bar showcasing header gradient + accent hairline
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        palette.headerGradientStart,
+                                        palette.headerGradientEnd
+                                    )
+                                )
+                            )
+                            .background(
+                                Brush.horizontalGradient(
+                                    0f to palette.headerAccent.copy(alpha = if (option.isLight) 0.14f else 0.20f),
+                                    0.55f to Color.Transparent
+                                )
+                            )
+                            .padding(horizontal = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(palette.headerAccent.copy(alpha = 0.85f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(42.dp)
+                                .height(4.5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (option.isLight) Color.Black.copy(alpha = 0.55f)
+                                    else Color.White.copy(alpha = 0.72f)
+                                )
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        palette.headerAccent.copy(alpha = 0.65f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+                }
+
+                // Realistic miniature conversation preview anchored low to leave generous room for top header & wallpaper
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -229,7 +291,7 @@ private fun ThemeGalleryCard(
                         )
                     }
 
-                    // Outgoing mini gradient bubble with read tick
+                    // Outgoing mini gradient bubble with vivid blue read tick
                     Box(
                         modifier = Modifier
                             .align(Alignment.End)
@@ -237,6 +299,11 @@ private fun ThemeGalleryCard(
                             .background(palette.outgoingBubbleBrush)
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
+                        val isTickBright = (
+                            0.299f * palette.outgoingReadTick.red +
+                                0.587f * palette.outgoingReadTick.green +
+                                0.114f * palette.outgoingReadTick.blue
+                            ) > 0.45f
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -249,23 +316,34 @@ private fun ThemeGalleryCard(
                                 color = palette.onOutgoingBubble,
                                 maxLines = 1
                             )
-                            Icon(
-                                imageVector = Icons.Rounded.DoneAll,
-                                contentDescription = null,
-                                tint = palette.outgoingReadTick,
-                                modifier = Modifier.size(10.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (isTickBright) Color.Black.copy(alpha = 0.22f)
+                                        else Color.White.copy(alpha = 0.72f)
+                                    )
+                                    .padding(horizontal = 2.5.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DoneAll,
+                                    contentDescription = null,
+                                    tint = palette.outgoingReadTick,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
                         }
                     }
                 }
 
-                // Active checkmark badge or subtle swatch dot
+                // Active checkmark badge or subtle swatch dot inside header corner
                 if (isSelected) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .size(22.dp)
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .size(18.dp)
                             .clip(CircleShape)
                             .background(palette.displayAccent),
                         contentAlignment = Alignment.Center
@@ -274,17 +352,17 @@ private fun ThemeGalleryCard(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = "Selected theme",
                             tint = if (option.isLight || palette.isNothing) Color.White else Color(0xFF101318),
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(12.dp)
                         )
                     }
                 } else {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(9.dp)
-                            .size(10.dp)
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
-                            .background(palette.displayAccent.copy(alpha = 0.85f))
+                            .background(palette.displayAccent.copy(alpha = 0.90f))
                     )
                 }
             }

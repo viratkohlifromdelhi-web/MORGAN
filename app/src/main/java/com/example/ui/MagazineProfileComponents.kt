@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -167,52 +170,69 @@ internal fun AppearancePillCard(
     swatchAccent: Color,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    swatchSurface: Color = swatchBg,
+    swatchSecondary: Color = swatchAccent
 ) {
     val colors = MorganTheme.colors
     val cardShape = RoundedCornerShape(if (colors.isNothing) 14.dp else 20.dp)
     val cardBorder = when {
-        selected -> BorderStroke(1.5.dp, colors.primary)
+        selected -> BorderStroke(1.5.dp, swatchAccent.copy(alpha = 0.85f))
         colors.isNothing -> BorderStroke(1.dp, colors.hairline)
-        else -> null
+        else -> BorderStroke(0.75.dp, colors.hairline.copy(alpha = 0.55f))
     }
     Surface(
         onClick = onClick,
         shape = cardShape,
-        color = if (selected) colors.primaryContainer else colors.surface,
+        color = colors.surface,
         border = cardBorder,
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier
+                .background(
+                    if (selected) {
+                        Brush.linearGradient(
+                            colors = listOf(
+                                swatchAccent.copy(alpha = if (colors.isDark) 0.18f else 0.14f),
+                                swatchSecondary.copy(alpha = if (colors.isDark) 0.08f else 0.06f),
+                                colors.surface
+                            )
+                        )
+                    } else {
+                        Brush.linearGradient(
+                            colors = listOf(
+                                swatchAccent.copy(alpha = if (colors.isDark) 0.06f else 0.04f),
+                                colors.surface
+                            )
+                        )
+                    }
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(swatchBg)
-                            .border(1.5.dp, colors.hairline, CircleShape)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(swatchAccent)
-                            .border(1.5.dp, colors.surface, CircleShape)
-                    )
+                Row(
+                    modifier = Modifier
+                        .width(76.dp)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .border(1.dp, colors.hairline.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
+                ) {
+                    Box(modifier = Modifier.weight(1f).height(14.dp).background(swatchBg))
+                    Box(modifier = Modifier.weight(1f).height(14.dp).background(swatchSurface))
+                    Box(modifier = Modifier.weight(1f).height(14.dp).background(swatchAccent))
+                    Box(modifier = Modifier.weight(1f).height(14.dp).background(swatchSecondary))
                 }
                 if (selected) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = "Active theme",
-                        tint = colors.primary,
+                        tint = swatchAccent,
                         modifier = Modifier.size(18.dp)
                     )
                 }

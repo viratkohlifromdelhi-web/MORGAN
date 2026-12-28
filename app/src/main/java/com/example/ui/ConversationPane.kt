@@ -316,6 +316,7 @@ fun ConversationPane(
     },
     dmPresence: UserPresenceInfo = UserPresenceInfo(),
     typingMembers: List<TypingMemberInfo> = emptyList(),
+    inChatMembers: List<TypingMemberInfo> = emptyList(),
     onLifecycleResumedChanged: (Boolean) -> Unit = {},
     onVisibleLatest: (String, String?) -> Unit = { _, _ -> },
     onClearTypingOnLeave: () -> Unit = {},
@@ -429,6 +430,22 @@ fun ConversationPane(
 
     val typingLabel = remember(typingMembers, chat.isGroup, chat.participantInfo) {
         formatConversationTypingLabel(typingMembers, chat)
+    }
+    val inChatLabel = remember(inChatMembers, chat.isGroup, chat.participantInfo) {
+        when {
+            inChatMembers.isEmpty() -> null
+            !chat.isGroup -> "In chat"
+            inChatMembers.size == 1 -> {
+                val m = inChatMembers.first()
+                val raw = m.name.ifBlank {
+                    chat.participantInfo[m.uid]?.displayName
+                        ?.ifBlank { chat.participantInfo[m.uid]?.username.orEmpty() }
+                        .orEmpty()
+                }.substringBefore(" ").trim()
+                if (raw.isNotBlank()) "$raw in chat" else "1 in chat"
+            }
+            else -> "${inChatMembers.size} in chat"
+        }
     }
 
     var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -1019,9 +1036,12 @@ fun ConversationPane(
         if (hasPerformedInitialScroll) return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow { listState.layoutInfo.totalItemsCount }
             .first { it > 0 }
-        listState.scrollToItem(index = 0, scrollOffset = 0)
+        if (!listState.isScrollInProgress) {
+            listState.scrollToItem(index = 0, scrollOffset = 0)
+        }
         withFrameNanos { }
-        if (listState.layoutInfo.totalItemsCount > 0 &&
+        if (!listState.isScrollInProgress &&
+            listState.layoutInfo.totalItemsCount > 0 &&
             (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
         ) {
             listState.scrollToItem(index = 0, scrollOffset = 0)
@@ -1033,13 +1053,24 @@ fun ConversationPane(
         hasPerformedInitialScroll = true
     }
 
-    // Keep pinned to latest message on IME/keyboard resize or viewport height changes
+    // Keep pinned to latest message strictly on real IME changes or meaningful viewport resizes
     LaunchedEffect(chat.id, isOverlayActive, isSearchOpen) {
         if (!isOverlayActive || isSearchOpen) return@LaunchedEffect
+        val minViewportDeltaPx = with(density) { 28.dp.roundToPx() }
+        var previousViewportEnd: Int? = null
+        var previousImeBottom: Int? = null
         androidx.compose.runtime.snapshotFlow {
             listState.layoutInfo.viewportEndOffset to ime.getBottom(density)
-        }.distinctUntilChanged().collect {
-            if (hasPerformedInitialScroll && wasNearBottom && !listState.isScrollInProgress && messages.isNotEmpty()) {
+        }.distinctUntilChanged().collect { (viewportEnd, imeBottom) ->
+            val prevViewport = previousViewportEnd
+            val prevIme = previousImeBottom
+            previousViewportEnd = viewportEnd
+            previousImeBottom = imeBottom
+            if (prevViewport == null || prevIme == null) return@collect
+            val imeChanged = imeBottom != prevIme
+            val viewportResizedMeaningfully = kotlin.math.abs(viewportEnd - prevViewport) >= minViewportDeltaPx
+            if (!imeChanged && !viewportResizedMeaningfully) return@collect
+            if (hasPerformedInitialScroll && isStrictlyAtBottom && !listState.isScrollInProgress && messages.isNotEmpty()) {
                 unseenWhileScrolledUpCount = 0
                 latestUnreadPreview = null
                 scrollToTrueBottom(animated = false)
@@ -1100,7 +1131,7 @@ fun ConversationPane(
 
     LaunchedEffect(showTypingBubble) {
         if (showTypingBubble && hasPerformedInitialScroll && !isSearchOpen &&
-            !listState.isScrollInProgress && (isStrictlyAtBottom || wasNearBottom)
+            !listState.isScrollInProgress && isStrictlyAtBottom
         ) {
             scrollToTrueBottom(animated = true)
         }
@@ -1299,7 +1330,7 @@ fun ConversationPane(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(chatColors.opaqueBarBg)
+            .background(chatColors.headerGradientStart)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -1326,55 +1357,84 @@ fun ConversationPane(
                     }
                 )
         ) {
-            // 1. Elevated Single-Row Opaque Top Header (#0D1E29 Midnight Carnival + 0.8.dp hairline)
-            val topBarSurfaceColor = chatColors.opaqueBarBg
+            // 1. Elevated Single-Row Opaque Top Header harmonized with the active chat & app theme
+            val isCinematicGlobal = MorganTheme.colors.isCinematicTheme
+            val headerAccentColor = if (isCinematicGlobal) {
+                MorganTheme.colors.primary
+            } else {
+                chatColors.headerAccent
+            }
+            val topBarSurfaceColor = chatColors.headerGradientEnd
+            val headerGradientBrush = Brush.verticalGradient(
+                colors = listOf(chatColors.headerGradientStart, chatColors.headerGradientEnd)
+            )
+            val headerSheenBrush = Brush.horizontalGradient(
+                0.0f to headerAccentColor.copy(alpha = if (chatTheme.isLight) 0.14f else 0.20f),
+                0.42f to headerAccentColor.copy(alpha = if (chatTheme.isLight) 0.05f else 0.08f),
+                1.0f to Color.Transparent
+            )
+            val headerDividerBrush = Brush.horizontalGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    headerAccentColor.copy(alpha = if (chatTheme.isLight) 0.45f else 0.58f),
+                    headerAccentColor.copy(alpha = if (chatTheme.isLight) 0.22f else 0.28f),
+                    Color.Transparent
+                )
+            )
             val topBarHairlineColor = when {
                 chatColors.isNothing -> Color(0xFF2A2A2E)
-                chatTheme.isLight -> Color.Black.copy(alpha = 0.08f)
-                else -> Color.White.copy(alpha = 0.07f)
+                chatTheme.isLight -> headerAccentColor.copy(alpha = 0.22f)
+                else -> headerAccentColor.copy(alpha = 0.26f)
             }
             val actionPillBg = when {
                 chatColors.isNothing -> Color(0xFF141416)
-                chatTheme.isLight -> Color.Black.copy(alpha = 0.06f)
-                else -> Color.White.copy(alpha = 0.07f)
+                chatTheme.isLight -> headerAccentColor.copy(alpha = 0.09f)
+                else -> headerAccentColor.copy(alpha = 0.12f)
             }
-            val chatThemeAccentTint = when (chatTheme) {
-                MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF34D399)
-                MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE85D2A)
-                MorganChatTheme.OAT_LIGHT -> Color(0xFF4F7955)
-                MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
-                MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
-                MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
-                MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
-                MorganChatTheme.NOTHING -> Color(0xFFD71921)
+            val chatThemeAccentTint = if (isCinematicGlobal) {
+                headerAccentColor
+            } else {
+                when (chatTheme) {
+                    MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF34D399)
+                    MorganChatTheme.ESPRESSO_DARK -> Color(0xFFF2734E)
+                    MorganChatTheme.OAT_LIGHT -> Color(0xFF9E2A22)
+                    MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
+                    MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
+                    MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
+                    MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
+                    MorganChatTheme.NOTHING -> Color(0xFFD71921)
+                }
             }
-            val headerOnlineMint = when (chatTheme) {
-                MorganChatTheme.OAT_LIGHT -> Color(0xFF1F8A5B)
-                MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
-                MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
-                MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
-                MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
-                MorganChatTheme.NOTHING -> Color(0xFFD71921)
+            val headerOnlineMint = when {
+                isCinematicGlobal -> headerAccentColor
+                chatTheme == MorganChatTheme.OAT_LIGHT -> Color(0xFF1F8A5B)
+                chatTheme == MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
+                chatTheme == MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
+                chatTheme == MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
+                chatTheme == MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
+                chatTheme == MorganChatTheme.NOTHING -> Color(0xFFD71921)
                 else -> Color(0xFF34D399)
             }
-            val onlineDotColor = when (chatTheme) {
-                MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
-                MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
-                MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
-                MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
-                MorganChatTheme.NOTHING -> Color(0xFFD71921)
+            val onlineDotColor = when {
+                isCinematicGlobal -> headerAccentColor
+                chatTheme == MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
+                chatTheme == MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
+                chatTheme == MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
+                chatTheme == MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
+                chatTheme == MorganChatTheme.NOTHING -> Color(0xFFD71921)
                 else -> Color(0xFF34D399)
             }
             val headerSecondaryTextColor = if (chatTheme.isLight) {
                 MaterialTheme.colorScheme.onSurfaceVariant
             } else {
-                Color.White.copy(alpha = 0.65f)
+                Color.White.copy(alpha = 0.68f)
             }
             val voicePulseColor = chatThemeAccentTint
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(topBarSurfaceColor)
+                    .background(headerGradientBrush)
+                    .background(headerSheenBrush)
                     .safeCutoutTopPadding(extraTop = 4.dp)
             ) {
                 Row(
@@ -1431,8 +1491,8 @@ fun ConversationPane(
                         val isHeaderVoiceActive = !isDmBlocked && (isInThisChatVoice || otherVoiceParticipants.isNotEmpty())
                         val avatarRingColor = when {
                             isPeerOnline -> onlineDotColor
-                            chatTheme.isLight -> Color.Black.copy(alpha = 0.14f)
-                            else -> Color.White.copy(alpha = 0.14f)
+                            chatTheme.isLight -> headerAccentColor.copy(alpha = 0.34f)
+                            else -> headerAccentColor.copy(alpha = 0.40f)
                         }
                         Box(
                             modifier = Modifier.size(40.dp),
@@ -1515,6 +1575,7 @@ fun ConversationPane(
                                 isOtherUserBlockedByMe -> "blocked_by_me"
                                 isCurrentUserBlockedByOther -> "blocked_by_other"
                                 typingLabel != null -> "typing:$typingLabel"
+                                inChatLabel != null -> "in_chat:$inChatLabel"
                                 !chat.isGroup && (dmPresence.isOnline || chat.isDemoChat) -> "online"
                                 !chat.isGroup && effectiveDmLastSeenMs > 0L -> "last_seen"
                                 else -> "default"
@@ -1570,6 +1631,33 @@ fun ConversationPane(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.testTag("chat_topbar_typing_status")
                                         )
+                                    }
+                                    mode.startsWith("in_chat:") -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier.testTag("chat_topbar_in_chat_status")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(headerOnlineMint)
+                                            )
+                                            Text(
+                                                text = mode.removePrefix("in_chat:"),
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontFamily = FontFamily.SansSerif,
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 15.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    letterSpacing = 0.sp
+                                                ),
+                                                color = headerOnlineMint,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                     mode == "online" -> {
                                         Text(
@@ -1842,9 +1930,11 @@ fun ConversationPane(
                     } // end cohesive right action cluster
                 }
 
-                HorizontalDivider(
-                    thickness = 0.8.dp,
-                    color = topBarHairlineColor
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(headerDividerBrush)
                 )
 
                 // Live Voice Banner (Joinable) or Slim Floating Active Voice Bar
@@ -2125,9 +2215,11 @@ fun ConversationPane(
                     onShowSnackbar = onShowSnackbar
                 )
 
-                HorizontalDivider(
-                    color = topBarHairlineColor,
-                    thickness = 1.dp
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.2.dp)
+                        .background(headerDividerBrush)
                 )
             }
 
@@ -4152,7 +4244,9 @@ private fun SwipeableMessageBubbleRow(
                         isCaptionlessMedia && chatColors.isMidnightCarnival -> Modifier
                             .background(Color(0xFF0E1A26), shape = bubbleShape)
                             .border(1.dp, Color(0x28FFFFFF), bubbleShape)
-                        isOwnMessage -> Modifier.background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
+                        isOwnMessage -> Modifier
+                            .background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
+                            .border(0.6.dp, Color.White.copy(alpha = 0.16f), bubbleShape)
                         chatColors.isMidnightCarnival -> Modifier
                             .background(Color(0xFF132538).copy(alpha = 0.92f), shape = bubbleShape)
                             .border(1.dp, Color.White.copy(alpha = 0.13f), bubbleShape)
@@ -4758,56 +4852,69 @@ private fun MessageMetaStamp(
                 !message.isDeletedEffective -> {
                     val isPendingStatus = message.isSendingLocal || receiptStatus == MessageDeliveryStatus.SENDING
                     Box(
-                        modifier = Modifier.width(16.dp),
+                        modifier = Modifier.widthIn(min = 18.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         if (isPendingStatus) {
                             Icon(
                                 imageVector = Icons.Outlined.Schedule,
                                 contentDescription = "Sending",
-                                tint = timeColor.copy(alpha = 0.72f),
+                                tint = timeColor.copy(alpha = 0.64f),
                                 modifier = Modifier.size(11.dp)
                             )
                         } else {
                             val colors = MorganTheme.colors
                             val sentTickColor = when {
-                                isStandalone -> colors.textSecondary.copy(alpha = 0.72f)
-                                chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.78f)
-                                else -> chatColors.onOutgoingBubble.copy(alpha = 0.74f)
+                                isStandalone -> colors.textSecondary.copy(alpha = 0.58f)
+                                chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.58f)
+                                else -> chatColors.onOutgoingBubble.copy(alpha = 0.58f)
                             }
                             val deliveredTickColor = when {
-                                isStandalone -> colors.textSecondary.copy(alpha = 0.84f)
-                                chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.90f)
-                                else -> chatColors.onOutgoingBubble.copy(alpha = 0.82f)
+                                isStandalone -> colors.textSecondary.copy(alpha = 0.72f)
+                                chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.72f)
+                                else -> chatColors.onOutgoingBubble.copy(alpha = 0.72f)
                             }
                             val seenTickColor = if (isStandalone) {
-                                colors.accentGold
+                                if (colors.isDark) Color(0xFF38BDF8) else Color(0xFF0057D9)
                             } else {
                                 chatColors.outgoingReadTick
                             }
-                            val (tickIcon, tickTint, tickDesc) = when (receiptStatus) {
-                                MessageDeliveryStatus.SEEN -> Triple(
-                                    Icons.Rounded.DoneAll,
-                                    seenTickColor,
-                                    "Seen"
-                                )
-                                MessageDeliveryStatus.DELIVERED -> Triple(
-                                    Icons.Rounded.DoneAll,
-                                    deliveredTickColor,
-                                    "Delivered"
-                                )
-                                else -> Triple(
-                                    Icons.Rounded.Done,
-                                    sentTickColor,
-                                    "Sent"
+                            if (receiptStatus == MessageDeliveryStatus.SEEN) {
+                                val isTickBright = (
+                                    0.299f * seenTickColor.red +
+                                        0.587f * seenTickColor.green +
+                                        0.114f * seenTickColor.blue
+                                    ) > 0.45f
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (isTickBright) Color.Black.copy(alpha = 0.22f)
+                                            else Color.White.copy(alpha = 0.72f)
+                                        )
+                                        .padding(horizontal = 2.5.dp, vertical = 1.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DoneAll,
+                                        contentDescription = "Seen",
+                                        tint = seenTickColor,
+                                        modifier = Modifier.size(15.5.dp)
+                                    )
+                                }
+                            } else {
+                                val (tickIcon, tickTint, tickDesc) = if (receiptStatus == MessageDeliveryStatus.DELIVERED) {
+                                    Triple(Icons.Rounded.DoneAll, deliveredTickColor, "Delivered")
+                                } else {
+                                    Triple(Icons.Rounded.Done, sentTickColor, "Sent")
+                                }
+                                Icon(
+                                    imageVector = tickIcon,
+                                    contentDescription = tickDesc,
+                                    tint = tickTint,
+                                    modifier = Modifier.size(14.5.dp)
                                 )
                             }
-                            Icon(
-                                imageVector = tickIcon,
-                                contentDescription = tickDesc,
-                                tint = tickTint,
-                                modifier = Modifier.size(14.dp)
-                            )
                         }
                     }
                 }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.StatFs
+import android.os.SystemClock
 import android.util.Log
 import android.util.Rational
 import androidx.camera.core.Camera
@@ -39,6 +40,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -85,7 +87,12 @@ class VideoNoteRecorderController(
     private var currentClientTempId: String = ""
     private var lastElapsedMs: Long = 0L
     private var accumulatedRecordedMs: Long = 0L
+    private var segmentStartRealtimeMs: Long = 0L
+    private var lastAttachedPreviewView: PreviewView? = null
+    private var previewSurfaceAttached = false
     private var isFinalized = false
+    private var isStartInFlight = false
+    private var pendingReleaseWhileStarting = false
     private var recordingDeferred: CompletableDeferred<VideoNoteCaptureResult?>? = null
     private var timerJob: Job? = null
     private var onAutoSentCallback: ((VideoNoteCaptureResult) -> Unit)? = null
@@ -101,10 +108,17 @@ class VideoNoteRecorderController(
     }.getOrDefault(true)
 
     fun attachPreview(previewView: PreviewView) {
+        if (lastAttachedPreviewView === previewView && previewSurfaceAttached && previewUseCase != null) {
+            return
+        }
         activePreviewView = previewView
+        lastAttachedPreviewView = previewView
         previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
-        previewUseCase?.setSurfaceProvider(previewView.surfaceProvider)
+        previewUseCase?.let { useCase ->
+            useCase.setSurfaceProvider(previewView.surfaceProvider)
+            previewSurfaceAttached = true
+        }
     }
 
     suspend fun startSession(
@@ -138,20 +152,35 @@ class VideoNoteRecorderController(
         currentVideoFile = File(ensureOutputDir(), "$tempId.mp4")
         lastElapsedMs = 0L
         accumulatedRecordedMs = 0L
+        segmentStartRealtimeMs = 0L
+        previewSurfaceAttached = false
         isFinalized = false
+        isStartInFlight = true
+        pendingReleaseWhileStarting = false
         recordingDeferred = CompletableDeferred()
         _state.value = VideoNoteStateMachine.startRecording(tempId, initialFacing)
 
         return try {
             val provider = obtainCameraProvider()
             cameraProvider = provider
+            if (pendingReleaseWhileStarting) {
+                releaseAll(deleteFile = true)
+                return false
+            }
             bindUseCases(provider, lifecycleOwner, initialFacing)
+            if (pendingReleaseWhileStarting) {
+                releaseAll(deleteFile = true)
+                return false
+            }
             startRecordingInternal()
+            isStartInFlight = false
             true
         } catch (ce: CancellationException) {
+            isStartInFlight = false
             releaseAll(deleteFile = true)
             throw ce
         } catch (e: Exception) {
+            isStartInFlight = false
             Log.e(TAG, "Failed to start video note recorder", e)
             _errorMessage.value = e.message?.takeIf { it.isNotBlank() } ?: "Could not open camera."
             releaseAll(deleteFile = true)
@@ -164,6 +193,11 @@ class VideoNoteRecorderController(
     }
 
     suspend fun onRelease(): VideoNoteCaptureResult? {
+        if (isStartInFlight && activeRecording == null) {
+            pendingReleaseWhileStarting = true
+            _state.value = VideoNoteStateMachine.onCancel(_state.value)
+            return null
+        }
         val next = VideoNoteStateMachine.onRelease(_state.value)
         _state.value = next
         return when (next.phase) {
@@ -181,7 +215,11 @@ class VideoNoteRecorderController(
         val current = _state.value
         val next = VideoNoteStateMachine.onPause(current)
         if (next.phase == VideoNotePhase.PAUSED) {
-            _state.value = next
+            if (segmentStartRealtimeMs > 0L) {
+                accumulatedRecordedMs += (SystemClock.elapsedRealtime() - segmentStartRealtimeMs).coerceAtLeast(0L)
+                segmentStartRealtimeMs = 0L
+            }
+            _state.value = next.copy(elapsedMs = maxOf(lastElapsedMs, accumulatedRecordedMs))
             runCatching { activeRecording?.pause() }
         }
     }
@@ -190,6 +228,7 @@ class VideoNoteRecorderController(
         val current = _state.value
         val next = VideoNoteStateMachine.onResume(current)
         if (next.phase == VideoNotePhase.LOCKED) {
+            segmentStartRealtimeMs = SystemClock.elapsedRealtime()
             _state.value = next
             runCatching { activeRecording?.resume() }
         }
@@ -278,7 +317,13 @@ class VideoNoteRecorderController(
         }
 
         val preview = Preview.Builder().build().also { useCase ->
-            activePreviewView?.let { useCase.setSurfaceProvider(it.surfaceProvider) }
+            activePreviewView?.let { pv ->
+                useCase.setSurfaceProvider(pv.surfaceProvider)
+                lastAttachedPreviewView = pv
+                previewSurfaceAttached = true
+            } ?: run {
+                previewSurfaceAttached = false
+            }
         }
         val capture = videoCapture ?: run {
             val qualitySelector = QualitySelector.from(
@@ -320,6 +365,7 @@ class VideoNoteRecorderController(
     }
 
     @SuppressLint("MissingPermission")
+    @androidx.annotation.OptIn(androidx.camera.video.ExperimentalPersistentRecording::class)
     private fun startRecordingInternal() {
         val capture = videoCapture ?: error("VideoCapture not initialized")
         val targetFile = currentVideoFile ?: error("Video file not initialized")
@@ -327,17 +373,21 @@ class VideoNoteRecorderController(
         val executor = ContextCompat.getMainExecutor(appContext)
         val pending = capture.output
             .prepareRecording(appContext, outputOptions)
+            .let { prepared ->
+                runCatching { prepared.asPersistentRecording() }.getOrDefault(prepared)
+            }
             .withAudioEnabled()
 
         activeRecording = pending.start(executor) { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
+                    segmentStartRealtimeMs = SystemClock.elapsedRealtime()
                     startTimerLoop()
                 }
                 is VideoRecordEvent.Status -> {
                     val durMs = (event.recordingStats.recordedDurationNanos / 1_000_000L).coerceAtLeast(0L)
-                    lastElapsedMs = durMs
-                    val next = VideoNoteStateMachine.onTick(_state.value, durMs)
+                    if (durMs > lastElapsedMs) lastElapsedMs = durMs
+                    val next = VideoNoteStateMachine.onTick(_state.value, maxOf(lastElapsedMs, durMs))
                     _state.value = next
                     if (next.phase == VideoNotePhase.SENT) {
                         scope.launch {
@@ -393,9 +443,15 @@ class VideoNoteRecorderController(
         timerJob?.cancel()
         timerJob = scope.launch {
             while (isActive && _state.value.isActive) {
-                delay(100L)
+                delay(60L)
                 if (_state.value.phase == VideoNotePhase.RECORDING || _state.value.phase == VideoNotePhase.LOCKED) {
-                    val next = VideoNoteStateMachine.onTick(_state.value, lastElapsedMs)
+                    val wallElapsed = if (segmentStartRealtimeMs > 0L) {
+                        accumulatedRecordedMs + (SystemClock.elapsedRealtime() - segmentStartRealtimeMs).coerceAtLeast(0L)
+                    } else {
+                        accumulatedRecordedMs
+                    }
+                    val displayElapsed = maxOf(lastElapsedMs, wallElapsed)
+                    val next = VideoNoteStateMachine.onTick(_state.value, displayElapsed)
                     _state.value = next
                 }
             }
@@ -403,7 +459,7 @@ class VideoNoteRecorderController(
     }
 
     private suspend fun stopAndFinalize(): VideoNoteCaptureResult? {
-        if (isFinalized) return recordingDeferred?.await()
+        if (isFinalized) return withTimeoutOrNull(4_000L) { recordingDeferred?.await() }
         isFinalized = true
         val deferred = recordingDeferred
         val recording = activeRecording
@@ -412,7 +468,11 @@ class VideoNoteRecorderController(
             return null
         }
         runCatching { recording.stop() }
-        return deferred?.await()
+        val result = withTimeoutOrNull(4_000L) { deferred?.await() }
+        if (result == null && activeRecording != null) {
+            releaseAll(deleteFile = true)
+        }
+        return result
     }
 
     private suspend fun stopAndDiscard() {
@@ -421,7 +481,7 @@ class VideoNoteRecorderController(
         val recording = activeRecording
         if (recording != null) {
             runCatching { recording.stop() }
-            recordingDeferred?.await()
+            withTimeoutOrNull(3_000L) { recordingDeferred?.await() }
         }
         releaseAll(deleteFile = true)
     }
@@ -430,6 +490,12 @@ class VideoNoteRecorderController(
         timerJob?.cancel()
         timerJob = null
         activeRecording = null
+        segmentStartRealtimeMs = 0L
+        accumulatedRecordedMs = 0L
+        isStartInFlight = false
+        pendingReleaseWhileStarting = false
+        previewSurfaceAttached = false
+        lastAttachedPreviewView = null
         camera?.cameraControl?.let { ctrl -> runCatching { ctrl.enableTorch(false) } }
         camera = null
         previewUseCase = null

@@ -191,7 +191,7 @@ fun StrikePitchGameScreen(
         else flowOf(null)
     }
     val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
-    val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
+    val djPalette = remember { RoomDjPalette.espressoGame() }
 
     val presenceScope = rememberCoroutineScope()
     val chatPresenceManager = remember(roomCode, currentUserId, isSoloMode) {
@@ -584,6 +584,7 @@ fun StrikePitchGameScreen(
                 isSoloMode = isSoloMode,
                 roomDjState = roomDjState,
                 djPalette = djPalette,
+                isOnDarkSurface = true,
                 soundEnabled = soundEnabled,
                 hapticsEnabled = hapticsEnabled,
                 unreadChatCount = unreadChatCount,
@@ -1042,21 +1043,31 @@ fun StrikePitchGameScreen(
         ) {
             activeReactionBubble?.let { (sender, emoji) ->
                 Surface(
-                    shape = CircleShape,
+                    shape = RoundedCornerShape(24.dp),
                     color = colors.surfaceElevated,
                     border = BorderStroke(1.2.dp, colors.accentGold.copy(alpha = 0.7f)),
-                    shadowElevation = 8.dp
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.widthIn(max = 280.dp)
                 ) {
+                    val isSingle = com.example.ludo.isSingleEmojiReaction(emoji)
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(text = emoji, fontSize = 22.sp)
+                        Text(
+                            text = emoji,
+                            fontSize = if (isSingle) 22.sp else 19.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
                         Text(
                             text = sender,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = colors.textPrimary
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

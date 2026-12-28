@@ -1,6 +1,7 @@
 package com.example.call
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
@@ -38,6 +39,10 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,18 +70,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.CallForegroundService
 import com.example.data.VoiceCallManager
 import com.example.data.VoiceConnectionState
+import com.example.video.LocalScreenRecorder
 import com.example.video.VideoNoteConstants
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.roundToInt
 
 /**
@@ -101,12 +110,34 @@ fun DmVideoCallScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val screenRecState by LocalScreenRecorder.state.collectAsStateWithLifecycle()
 
     val peerUid = session.peerUid(myUid)
     val peerAgoraUid = remember(peerUid) { VoiceCallManager.toAgoraUid(peerUid) }
     val peerName = if (session.isLockedChat) "Locked chat" else session.peerName(myUid)
     val peerPhoto = if (session.isLockedChat) "" else session.peerPhotoUrl(myUid)
     val hasRemoteVideo = peerAgoraUid in voiceState.remoteVideoEnabledUids && !voiceState.isCallPaused
+
+    val screenRecLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val data = res.data
+        if (data != null) {
+            LocalScreenRecorder.startRecording(
+                context = context,
+                resultCode = res.resultCode,
+                data = data,
+                contextLabel = peerName.ifBlank { "dm_call" }
+            )
+        }
+    }
+
+    val handleEndCall: () -> Unit = {
+        if (screenRecState.isRecording) {
+            LocalScreenRecorder.stopRecording(context)
+        }
+        onEndCall()
+    }
 
     // Keep FGS type strictly synchronized with whether local camera is actually publishing
     LaunchedEffect(voiceState.isLocalVideoEnabled, voiceState.isCallPaused, peerName) {
@@ -149,7 +180,7 @@ fun DmVideoCallScreen(
             hasRemoteVideo = hasRemoteVideo,
             elapsedMs = elapsedMs,
             onExpand = { onSetMinimized(false) },
-            onEnd = onEndCall,
+            onEnd = handleEndCall,
             modifier = modifier
         )
         return
@@ -263,15 +294,125 @@ fun DmVideoCallScreen(
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = Color.White
                 )
-                Text(
-                    text = if (session.status == DmCallStatus.ACCEPTED) {
-                        if (voiceState.isCallPaused) "PAUSED" else VideoNoteConstants.formatTimer(elapsedMs)
-                    } else "Ringing…",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = if (voiceState.isCallPaused) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.8f)
-                )
+                if (screenRecState.isRecording) {
+                    val recSec = (screenRecState.elapsedMs / 1000L).coerceAtLeast(0L)
+                    val recStr = "%02d:%02d".format(recSec / 60L, recSec % 60L)
+                    Surface(
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .clickable { LocalScreenRecorder.stopRecording(context) }
+                            .testTag("dm_call_rec_pill"),
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xFFDC2626)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.StopCircle,
+                                contentDescription = "Stop video recording",
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "REC $recStr",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = Color.White
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = if (session.status == DmCallStatus.ACCEPTED) {
+                            if (voiceState.isCallPaused) "PAUSED" else VideoNoteConstants.formatTimer(elapsedMs)
+                        } else "Ringing…",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (voiceState.isCallPaused) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.8f)
+                    )
+                }
             }
             NetworkQualityBars(quality = voiceState.networkQualityLevel)
+        }
+
+        // Saved video recording banner with Share & Dismiss
+        screenRecState.lastSavedVideo?.let { saved ->
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 96.dp)
+                    .fillMaxWidth()
+                    .testTag("dm_call_saved_video_banner"),
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xFF14222D).copy(alpha = 0.94f),
+                shadowElevation = 8.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Video saved to Movies/Morgan",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color(0xFF34D399),
+                            maxLines = 1
+                        )
+                        Text(
+                            text = saved.fileName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            runCatching {
+                                val file = File(saved.filePath)
+                                if (file.exists()) {
+                                    val uri = FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        file
+                                    )
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "video/mp4"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share call video"))
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("dm_call_share_saved_video")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Share saved video",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { LocalScreenRecorder.clearLastSavedVideo() },
+                        modifier = Modifier.testTag("dm_call_dismiss_saved_video")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Dismiss saved video notice",
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
         }
 
         // Draggable 104×144.dp self-preview card
@@ -381,6 +522,22 @@ fun DmVideoCallScreen(
                     onClick = { VoiceCallManager.toggleSpeaker() }
                 )
                 DockToggle(
+                    icon = if (screenRecState.isRecording) Icons.Rounded.StopCircle else Icons.Rounded.FiberManualRecord,
+                    active = screenRecState.isRecording,
+                    activeColor = Color(0xFFDC2626),
+                    description = if (screenRecState.isRecording) "Stop video recording" else "Record call video locally",
+                    testTag = "dm_call_record_video",
+                    onClick = {
+                        if (screenRecState.isRecording) {
+                            LocalScreenRecorder.stopRecording(context)
+                        } else {
+                            LocalScreenRecorder.createCaptureIntent(context)?.let { intent ->
+                                screenRecLauncher.launch(intent)
+                            }
+                        }
+                    }
+                )
+                DockToggle(
                     icon = if (voiceState.isCallPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
                     active = voiceState.isCallPaused,
                     activeColor = Color(0xFFF59E0B),
@@ -392,10 +549,10 @@ fun DmVideoCallScreen(
                 )
                 Box(
                     modifier = Modifier
-                        .size(50.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(Color(0xFFEF4444))
-                        .clickable(onClick = onEndCall)
+                        .clickable(onClick = handleEndCall)
                         .testTag("dm_call_end"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -403,7 +560,7 @@ fun DmVideoCallScreen(
                         imageVector = Icons.Filled.CallEnd,
                         contentDescription = "End call",
                         tint = Color.White,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }

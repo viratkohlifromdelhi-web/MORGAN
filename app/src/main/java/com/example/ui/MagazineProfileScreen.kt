@@ -1092,11 +1092,14 @@ fun MagazineProfileScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val ranPalette = morganColorsForMode(ThemeMode.ESPRESSO_DARK)
                         AppearancePillCard(
                             title = "Ran",
-                            subtitle = "Default · Ink, vermilion and gold",
-                            swatchBg = EspressoCanvas,
-                            swatchAccent = EspressoPrimary,
+                            subtitle = "Default · Ink, vermilion and brass",
+                            swatchBg = ranPalette.canvas,
+                            swatchSurface = ranPalette.surfaceElevated,
+                            swatchAccent = ranPalette.primary,
+                            swatchSecondary = ranPalette.accentGold,
                             selected = themeSettings.themeMode == ThemeMode.ESPRESSO_DARK,
                             onClick = {
                                 if (themeSettings.themeMode != ThemeMode.ESPRESSO_DARK) {
@@ -1109,11 +1112,14 @@ fun MagazineProfileScreen(
                                 .weight(1f)
                                 .testTag("profile_theme_noir_card")
                         )
+                        val oatPalette = morganColorsForMode(ThemeMode.OAT_LIGHT)
                         AppearancePillCard(
                             title = "Rice Paper",
-                            subtitle = "Ivory, cinnabar and cobalt",
-                            swatchBg = OatCanvas,
-                            swatchAccent = OatPrimary,
+                            subtitle = "Washi ivory, cinnabar and indigo",
+                            swatchBg = oatPalette.canvas,
+                            swatchSurface = oatPalette.surface,
+                            swatchAccent = oatPalette.primary,
+                            swatchSecondary = oatPalette.secondary,
                             selected = themeSettings.themeMode == ThemeMode.OAT_LIGHT,
                             onClick = {
                                 if (themeSettings.themeMode != ThemeMode.OAT_LIGHT) {
@@ -1136,11 +1142,14 @@ fun MagazineProfileScreen(
                         }
                         SessionHeaderManager.syncWithThemeMode(context, picked)
                     }
+                    val doomsdayPalette = morganColorsForMode(ThemeMode.DOOMSDAY)
                     AppearancePillCard(
                         title = "Avengers: Doomsday",
                         subtitle = ThemeMode.DOOMSDAY.subtitle,
-                        swatchBg = morganColorsForMode(ThemeMode.DOOMSDAY).canvas,
-                        swatchAccent = morganColorsForMode(ThemeMode.DOOMSDAY).primary,
+                        swatchBg = doomsdayPalette.canvas,
+                        swatchSurface = doomsdayPalette.surfaceElevated,
+                        swatchAccent = doomsdayPalette.primary,
+                        swatchSecondary = doomsdayPalette.accentGold,
                         selected = themeSettings.themeMode == ThemeMode.DOOMSDAY,
                         onClick = { selectTheme(ThemeMode.DOOMSDAY) },
                         modifier = Modifier.fillMaxWidth().testTag("profile_theme_doomsday_card")
@@ -1154,7 +1163,9 @@ fun MagazineProfileScreen(
                             title = ThemeMode.NARUTO.fullTitle,
                             subtitle = ThemeMode.NARUTO.subtitle,
                             swatchBg = narutoPalette.canvas,
+                            swatchSurface = narutoPalette.surfaceElevated,
                             swatchAccent = narutoPalette.primary,
+                            swatchSecondary = narutoPalette.secondary,
                             selected = themeSettings.themeMode == ThemeMode.NARUTO,
                             onClick = { selectTheme(ThemeMode.NARUTO) },
                             modifier = Modifier
@@ -1166,7 +1177,9 @@ fun MagazineProfileScreen(
                             title = ThemeMode.DUNE.fullTitle,
                             subtitle = ThemeMode.DUNE.subtitle,
                             swatchBg = dunePalette.canvas,
+                            swatchSurface = dunePalette.surfaceElevated,
                             swatchAccent = dunePalette.primary,
+                            swatchSecondary = dunePalette.secondary,
                             selected = themeSettings.themeMode == ThemeMode.DUNE,
                             onClick = { selectTheme(ThemeMode.DUNE) },
                             modifier = Modifier
@@ -1183,7 +1196,9 @@ fun MagazineProfileScreen(
                             title = ThemeMode.LOTR.fullTitle,
                             subtitle = ThemeMode.LOTR.subtitle,
                             swatchBg = lotrPalette.canvas,
+                            swatchSurface = lotrPalette.surfaceElevated,
                             swatchAccent = lotrPalette.primary,
+                            swatchSecondary = lotrPalette.secondary,
                             selected = themeSettings.themeMode == ThemeMode.LOTR,
                             onClick = { selectTheme(ThemeMode.LOTR) },
                             modifier = Modifier
@@ -1195,7 +1210,9 @@ fun MagazineProfileScreen(
                             title = ThemeMode.INCEPTION.fullTitle,
                             subtitle = ThemeMode.INCEPTION.subtitle,
                             swatchBg = inceptionPalette.canvas,
+                            swatchSurface = inceptionPalette.surfaceElevated,
                             swatchAccent = inceptionPalette.primary,
+                            swatchSecondary = inceptionPalette.accentGold,
                             selected = themeSettings.themeMode == ThemeMode.INCEPTION,
                             onClick = { selectTheme(ThemeMode.INCEPTION) },
                             modifier = Modifier
@@ -1210,7 +1227,9 @@ fun MagazineProfileScreen(
                         title = ThemeMode.NOTHING.fullTitle,
                         subtitle = "${ThemeMode.NOTHING.subtitle} · Auto-applies to chats",
                         swatchBg = nothingPalette.canvas,
+                        swatchSurface = nothingPalette.surfaceElevated,
                         swatchAccent = nothingPalette.primary,
+                        swatchSecondary = nothingPalette.secondary,
                         selected = themeSettings.themeMode == ThemeMode.NOTHING,
                         onClick = { selectTheme(ThemeMode.NOTHING) },
                         modifier = Modifier

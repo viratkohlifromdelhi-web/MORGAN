@@ -2,6 +2,8 @@ package com.example.video
 
 import android.content.Context
 import android.view.TextureView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -36,6 +38,8 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -58,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -102,16 +107,30 @@ fun GameVideoBubblesOverlay(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
-
-    if (!voiceState.isInVoice) return
+    val screenRecState by LocalScreenRecorder.state.collectAsStateWithLifecycle()
+    val screenRecLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val data = res.data
+        if (data != null) {
+            LocalScreenRecorder.startRecording(
+                context = context,
+                resultCode = res.resultCode,
+                data = data,
+                contextLabel = gameKey
+            )
+        }
+    }
 
     val activeVideoList = remember(
+        voiceState.isInVoice,
         voiceState.isLocalVideoEnabled,
         voiceState.localFirebaseUid,
         voiceState.localAgoraUid,
         voiceState.remoteVideoEnabledUids,
         participants
     ) {
+        if (!voiceState.isInVoice) return@remember emptyList()
         val byAgora = participants.associateBy { it.agoraUid }
         buildList {
             if (voiceState.isLocalVideoEnabled) {
@@ -136,7 +155,7 @@ fun GameVideoBubblesOverlay(
         }
     }
 
-    if (activeVideoList.isEmpty()) return
+    if (activeVideoList.isEmpty() && !screenRecState.isRecording) return
 
     val remoteCamCount = activeVideoList.count { !it.second }
     var expandedAgoraUid by remember { mutableStateOf<Int?>(null) }
@@ -168,6 +187,45 @@ fun GameVideoBubblesOverlay(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val maxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val maxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+        // Compact live REC pill while recording full-screen gameplay/call video
+        if (screenRecState.isRecording) {
+            val sec = (screenRecState.elapsedMs / 1000L).coerceAtLeast(0L)
+            val recText = "%02d:%02d".format(sec / 60L, sec % 60L)
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = with(density) { topInsetPx.toDp() }, start = 12.dp)
+                    .clickable { LocalScreenRecorder.stopRecording(context) }
+                    .testTag("game_screen_rec_pill"),
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xFFDC2626).copy(alpha = 0.94f),
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.StopCircle,
+                        contentDescription = "Stop recording and save",
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "REC $recText",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
+        if (activeVideoList.isEmpty()) return@BoxWithConstraints
 
         // When Data Saver / Hide All Video is active, show compact recovery chip
         if (voiceState.hideAllRemoteVideo && remoteCamCount > 0) {
@@ -217,13 +275,22 @@ fun GameVideoBubblesOverlay(
         }
         val extraCount = (activeVideoList.size - MAX_VISIBLE_STREAMS).coerceAtLeast(0)
 
-        val edgeMarginPx = with(density) { 10.dp.toPx() }
-        val baseX = if (snappedRight) maxW - with(density) { 96.dp.toPx() } - edgeMarginPx else edgeMarginPx
-        val usableH = (maxH - topInsetPx - bottomInsetPx - with(density) { 92.dp.toPx() }).coerceAtLeast(1f)
-        val baseY = topInsetPx + usableH * verticalFraction.coerceIn(0f, 1f)
+        val defaultBubblePx = with(density) { 96.dp.toPx() }
+        var bubbleColWidthPx by remember { mutableIntStateOf(defaultBubblePx.roundToInt()) }
+        var bubbleColHeightPx by remember { mutableIntStateOf(defaultBubblePx.roundToInt()) }
+        val measuredW = bubbleColWidthPx.toFloat().coerceAtLeast(defaultBubblePx)
+        val measuredH = bubbleColHeightPx.toFloat().coerceAtLeast(defaultBubblePx)
 
-        val targetX = if (isDragging) (baseX + dragOffsetX).coerceIn(edgeMarginPx, (maxW - with(density) { 92.dp.toPx() }).coerceAtLeast(edgeMarginPx)) else baseX
-        val targetY = if (isDragging) (baseY + dragOffsetY).coerceIn(topInsetPx, (maxH - bottomInsetPx).coerceAtLeast(topInsetPx)) else baseY
+        val edgeMarginPx = with(density) { 10.dp.toPx() }
+        val maxAllowedX = (maxW - measuredW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+        val maxAllowedY = (maxH - bottomInsetPx - measuredH).coerceAtLeast(topInsetPx)
+        val usableH = (maxAllowedY - topInsetPx).coerceAtLeast(1f)
+
+        val baseX = if (snappedRight) maxAllowedX else edgeMarginPx
+        val baseY = (topInsetPx + usableH * verticalFraction.coerceIn(0f, 1f)).coerceIn(topInsetPx, maxAllowedY)
+
+        val targetX = if (isDragging) (baseX + dragOffsetX).coerceIn(edgeMarginPx, maxAllowedX) else baseX
+        val targetY = if (isDragging) (baseY + dragOffsetY).coerceIn(topInsetPx, maxAllowedY) else baseY
 
         val animatedX by animateFloatAsState(
             targetValue = targetX,
@@ -239,7 +306,11 @@ fun GameVideoBubblesOverlay(
         Column(
             modifier = Modifier
                 .offset { IntOffset(animatedX.roundToInt(), animatedY.roundToInt()) }
-                .pointerInput(gameKey, maxW, maxH) {
+                .onSizeChanged { size ->
+                    bubbleColWidthPx = size.width
+                    bubbleColHeightPx = size.height
+                }
+                .pointerInput(gameKey, maxW, maxH, maxAllowedY) {
                     detectDragGestures(
                         onDragStart = {
                             isDragging = true
@@ -293,6 +364,16 @@ fun GameVideoBubblesOverlay(
                     onMutePeer = { onToggleRemoteMute?.invoke(meta.uid) },
                     onPin = {
                         pinnedAgoraUid = if (pinnedAgoraUid == meta.agoraUid) null else meta.agoraUid
+                    },
+                    isScreenRecording = screenRecState.isRecording,
+                    onToggleRecordVideo = {
+                        if (screenRecState.isRecording) {
+                            LocalScreenRecorder.stopRecording(context)
+                        } else {
+                            LocalScreenRecorder.createCaptureIntent(context)?.let { intent ->
+                                screenRecLauncher.launch(intent)
+                            }
+                        }
                     }
                 )
             }
@@ -328,7 +409,9 @@ private fun SingleGameVideoBubble(
     onFlip: () -> Unit,
     onCamOff: () -> Unit,
     onMutePeer: () -> Unit,
-    onPin: () -> Unit
+    onPin: () -> Unit,
+    isScreenRecording: Boolean,
+    onToggleRecordVideo: () -> Unit
 ) {
     val sizeDp by animateDpAsState(
         targetValue = if (isExpanded) 148.dp else 80.dp,
@@ -355,7 +438,7 @@ private fun SingleGameVideoBubble(
             AndroidView(
                 factory = { ctx ->
                     TextureView(ctx).apply {
-                        isOpaque = false
+                        isOpaque = true
                         if (isLocal) VoiceCallManager.bindLocalVideoView(this)
                         else VoiceCallManager.bindRemoteVideoView(meta.agoraUid, this)
                     }
@@ -415,6 +498,12 @@ private fun SingleGameVideoBubble(
                         MiniBubbleAction(Icons.Filled.MicOff, "Mute player", onMutePeer)
                         MiniBubbleAction(Icons.Filled.PushPin, "Pin video", onPin)
                     }
+                    MiniBubbleAction(
+                        icon = if (isScreenRecording) Icons.Rounded.StopCircle else Icons.Rounded.FiberManualRecord,
+                        description = if (isScreenRecording) "Stop recording" else "Record full screen video",
+                        onClick = onToggleRecordVideo,
+                        tint = if (isScreenRecording) Color(0xFFEF4444) else Color(0xFFF87171)
+                    )
                     MiniBubbleAction(Icons.Filled.CloseFullscreen, "Shrink bubble", onTap)
                 }
             }

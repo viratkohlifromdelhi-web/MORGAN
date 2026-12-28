@@ -476,6 +476,76 @@ fun CinematicTabHeaderBackdrop(
                     )
                 }
             }
+        } else if (artworkResOverride == R.drawable.morgan_naruto) {
+            // Rasengan-anchored framing for morgan_naruto (16:9, Rasengan core at x=0.80, y=0.28).
+            // Shifts the glowing Rasengan cleanly into the middle of the header so the top-right
+            // GAMES toggle never overlaps it while preserving the cliff village underneath.
+            val narutoAmbientBg = Color(0xFF070C16)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(narutoAmbientBg)
+            ) {
+                val artHeight = (if (isProfileHeader) maxHeight * 1.15f else maxHeight * 1.08f)
+                    .coerceAtLeast(156.dp)
+                val artWidth = artHeight * (16f / 9f)
+                val targetRasenganX = if (isProfileHeader) maxWidth * 0.56f else maxWidth * 0.52f
+                val targetRasenganY = if (isProfileHeader) topInsetDp + 50.dp else topInsetDp + 38.dp
+                val offsetX = targetRasenganX - artWidth * 0.80f
+                val offsetY = (targetRasenganY - artHeight * 0.30f)
+                    .coerceIn(-(artHeight * 0.14f), (maxHeight - artHeight + 16.dp).coerceAtLeast(0.dp))
+
+                Box(
+                    modifier = Modifier
+                        .size(width = artWidth, height = artHeight)
+                        .offset(x = offsetX, y = offsetY)
+                ) {
+                    coil.compose.AsyncImage(
+                        model = artworkResOverride,
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Dissolve left/right bounds seamlessly into deep Konoha midnight-indigo
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    0.00f to narutoAmbientBg,
+                                    0.22f to Color.Transparent,
+                                    0.84f to Color.Transparent,
+                                    1.00f to narutoAmbientBg
+                                )
+                            )
+                    )
+                    // Soft top/bottom vertical feather so zero hard edge ever appears during tilt
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.00f to narutoAmbientBg.copy(alpha = 0.62f),
+                                    0.18f to Color.Transparent,
+                                    0.82f to Color.Transparent,
+                                    1.00f to narutoAmbientBg.copy(alpha = 0.65f)
+                                )
+                            )
+                    )
+                }
+                // Subtle ambient glow fading the far-right pocket behind the GAMES toggle
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.62f to Color.Transparent,
+                                1.00f to narutoAmbientBg.copy(alpha = 0.88f)
+                            )
+                        )
+                )
+            }
         } else {
             HorizonPainting(
                 modifier = Modifier.matchParentSize(),
@@ -547,16 +617,24 @@ fun HorizonPainting(
 
 private fun Modifier.graphiteLight(colors: MorganColors = DoomsdayColors): Modifier = drawWithCache {
     val primaryGlow = Brush.radialGradient(
-        listOf(colors.primary.copy(.12f), Color.Transparent),
-        center = Offset(size.width * .86f, 0f),
-        radius = maxOf(1f, size.width * .58f)
+        listOf(colors.primary.copy(alpha = 0.16f), colors.primary.copy(alpha = 0.04f), Color.Transparent),
+        center = Offset(size.width * 0.82f, size.height * 0.08f),
+        radius = maxOf(1f, size.width * 0.72f)
     )
     val secondaryGlow = Brush.radialGradient(
-        listOf(colors.secondary.copy(.065f), Color.Transparent),
-        center = Offset(size.width * .12f, size.height * .82f),
-        radius = maxOf(1f, size.width * .52f)
+        listOf(colors.secondary.copy(alpha = 0.11f), Color.Transparent),
+        center = Offset(size.width * 0.14f, size.height * 0.78f),
+        radius = maxOf(1f, size.width * 0.68f)
+    )
+    val horizonWash = Brush.verticalGradient(
+        colors = listOf(
+            colors.surfaceSubtle.copy(alpha = 0.88f),
+            colors.canvas,
+            colors.surfaceSubtle.copy(alpha = 0.94f)
+        )
     )
     onDrawBehind {
+        drawRect(horizonWash)
         drawRect(primaryGlow)
         drawRect(secondaryGlow)
     }

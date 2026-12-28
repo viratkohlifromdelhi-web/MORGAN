@@ -223,6 +223,7 @@ fun MorganWorkspaceScreen(
     val activeErrorBanner by viewModel.activeErrorBanner.collectAsStateWithLifecycle()
     val inAppNotificationBanner by com.example.data.AppNotificationManager.inAppBannerFlow.collectAsStateWithLifecycle()
     val activeChatTypingMembers by viewModel.activeChatTypingMembers.collectAsStateWithLifecycle()
+    val activeChatInChatMembers by viewModel.activeChatInChatMembers.collectAsStateWithLifecycle()
     val activeDmPresence by viewModel.activeDmPresence.collectAsStateWithLifecycle()
     val activeDmOtherProfile by viewModel.activeDmOtherProfile.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
@@ -1175,6 +1176,7 @@ fun MorganWorkspaceScreen(
                                         onJoinGameInvite = handleJoinGameInvite,
                                         dmPresence = activeDmPresence,
                                         typingMembers = activeChatTypingMembers,
+                                        inChatMembers = activeChatInChatMembers,
                                         onLifecycleResumedChanged = viewModel::setChatScreenResumed,
                                         onVisibleLatest = viewModel::setVisibleLatest,
                                         onClearTypingOnLeave = { viewModel.clearTypingStatus(selectedRoom.id) },
@@ -1629,6 +1631,7 @@ fun MorganWorkspaceScreen(
                                     onJoinGameInvite = handleJoinGameInvite,
                                     dmPresence = activeDmPresence,
                                     typingMembers = activeChatTypingMembers,
+                                    inChatMembers = activeChatInChatMembers,
                                     onLifecycleResumedChanged = viewModel::setChatScreenResumed,
                                     onVisibleLatest = viewModel::setVisibleLatest,
                                     onClearTypingOnLeave = { viewModel.clearTypingStatus(pinnedChatId) },

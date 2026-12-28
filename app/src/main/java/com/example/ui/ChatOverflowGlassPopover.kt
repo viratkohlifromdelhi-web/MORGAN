@@ -168,6 +168,7 @@ internal fun ChatOverflowGlassPopover(
     }
 
     val popoverShape = RoundedCornerShape(if (isNothing) 16.dp else 24.dp)
+    val popoverBaseColor = bottomSurface.copy(alpha = 1f)
 
     Popup(
         alignment = Alignment.TopEnd,
@@ -175,11 +176,7 @@ internal fun ChatOverflowGlassPopover(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true)
     ) {
-        Surface(
-            shape = popoverShape,
-            color = Color.Transparent,
-            shadowElevation = if (isNothing) 6.dp else 22.dp,
-            border = BorderStroke(1.dp, rimBrush),
+        Box(
             modifier = Modifier
                 .width(274.dp)
                 .graphicsLayer {
@@ -191,7 +188,9 @@ internal fun ChatOverflowGlassPopover(
                     transformOrigin = TransformOrigin(0.92f, 0.0f)
                 }
                 .clip(popoverShape)
-                .background(containerBrush)
+                .background(popoverBaseColor, popoverShape)
+                .background(containerBrush, popoverShape)
+                .border(1.dp, rimBrush, popoverShape)
                 .drawBehind {
                     // Ambient luminous glow tucked softly into the upper-right glass corner
                     drawCircle(
@@ -541,15 +540,15 @@ private fun OverflowQuickTile(
     val contentTint = if (isActive) accentColor else textColor.copy(alpha = 0.92f)
     val iconBadgeBg = if (isActive) accentColor.copy(alpha = 0.24f) else accentColor.copy(alpha = 0.11f)
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = Color.Transparent,
-        border = BorderStroke(0.85.dp, borderColor),
+    val tileShape = RoundedCornerShape(16.dp)
+    Box(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(bgBrush)
+            .clip(tileShape)
+            .background(bgBrush, tileShape)
+            .border(0.85.dp, borderColor, tileShape)
             .height(62.dp)
-            .morganBounceClick(pressedScale = 0.94f, haptic = true, playSound = false, onClick = onClick)
+            .morganBounceClick(pressedScale = 0.94f, haptic = true, playSound = false, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,

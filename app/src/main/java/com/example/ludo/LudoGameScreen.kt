@@ -731,7 +731,7 @@ fun LudoGameScreen(
     var showRoomDjSheet by remember(ludoVoiceChannelId) { mutableStateOf(false) }
     var showVoiceControlSheet by remember(ludoVoiceChannelId) { mutableStateOf(false) }
     var selectedPlayerForAction by remember(ludoVoiceChannelId) { mutableStateOf<GameVoicePlayer?>(null) }
-    val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
+    val djPalette = remember { RoomDjPalette.espressoGame() }
 
     val voicePlayers = remember(boardState.orderedPlayers, effectiveUid, meta?.hostUid, boardTheme) {
         boardState.orderedPlayers.map { p ->
@@ -946,6 +946,7 @@ fun LudoGameScreen(
                         isSoloMode = isLocalTestMode,
                         roomDjState = roomDjState,
                         djPalette = djPalette,
+                        isOnDarkSurface = true,
                         soundEnabled = !isMuted,
                         hapticsEnabled = hapticsEnabled,
                         unreadChatCount = unreadChatCount,
@@ -1205,6 +1206,7 @@ fun LudoGameScreen(
                     isSoloMode = isLocalTestMode,
                     roomDjState = roomDjState,
                     djPalette = djPalette,
+                    isOnDarkSurface = true,
                     soundEnabled = !isMuted,
                     hapticsEnabled = hapticsEnabled,
                     unreadChatCount = unreadChatCount,
@@ -1478,6 +1480,7 @@ fun LudoGameScreen(
                         isSoloMode = isLocalTestMode,
                         roomDjState = roomDjState,
                         djPalette = djPalette,
+                        isOnDarkSurface = true,
                         soundEnabled = !isMuted,
                         hapticsEnabled = hapticsEnabled,
                         unreadChatCount = unreadChatCount,
@@ -2804,16 +2807,42 @@ private fun LudoOutOfBoardStatusTicker(
 
 // Decelerating tumble face sequence lives in LudoDice.kt (buildDeceleratingTumbleSequence).
 
-internal fun isSingleEmojiReaction(raw: String): Boolean {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty() || trimmed.length > 8) return false
-    if (trimmed.any { it.isLetterOrDigit() || it.isWhitespace() }) return false
-    return trimmed.any { ch ->
+internal fun countGraphemeClusters(raw: String): Int {
+    if (raw.isEmpty()) return 0
+    val iterator = java.text.BreakIterator.getCharacterInstance()
+    iterator.setText(raw)
+    var count = 0
+    var start = iterator.first()
+    while (iterator.next() != java.text.BreakIterator.DONE) {
+        if (start >= 0) count++
+        start = iterator.current()
+    }
+    return count
+}
+
+private fun hasEmojiOrSymbol(raw: String): Boolean {
+    return raw.any { ch ->
         val type = Character.getType(ch)
         type == Character.OTHER_SYMBOL.toInt() ||
             type == Character.SURROGATE.toInt() ||
             ch.code >= 0x2600
     }
+}
+
+internal fun isSingleEmojiReaction(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed.any { it.isLetterOrDigit() || it.isWhitespace() }) return false
+    return countGraphemeClusters(trimmed) == 1 && hasEmojiOrSymbol(trimmed)
+}
+
+internal fun isMultiEmojiOnlyReaction(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed.any { it.isLetterOrDigit() }) return false
+    val compact = trimmed.filterNot { it.isWhitespace() }
+    if (compact.isEmpty()) return false
+    return countGraphemeClusters(compact) in 2..8 && hasEmojiOrSymbol(compact)
 }
 
 @Composable
@@ -3070,6 +3099,7 @@ private fun PlayerCornerHudCard(
                 val isRemoteGif = resolvedSticker == null &&
                     (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://"))
                 val isPureEmoji = !isRemoteGif && resolvedSticker == null && isSingleEmojiReaction(bubbleText)
+                val isMultiEmoji = !isRemoteGif && resolvedSticker == null && !isPureEmoji && isMultiEmojiOnlyReaction(bubbleText)
                 val handleTap = { onBubbleTapped(bubble) }
                 if (resolvedSticker != null) {
                     KineticStickerMiniPill(
@@ -3140,7 +3170,33 @@ private fun PlayerCornerHudCard(
                         Box(contentAlignment = Alignment.Center) {
                             Text(
                                 text = bubbleText,
-                                fontSize = 26.sp
+                                fontSize = 26.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else if (isMultiEmoji) {
+                    Surface(
+                        onClick = handleTap,
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (morganColors.isDark) Color(0xF026221E) else Color(0xFAFFFFFF),
+                        border = BorderStroke(1.2.dp, seatPal.primary.copy(alpha = 0.72f)),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .widthIn(min = 64.dp, max = 230.dp)
+                            .testTag("ludo_hud_chat_toast_${seat.index}")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = bubbleText,
+                                fontSize = 22.sp,
+                                lineHeight = 26.sp,
+                                maxLines = 2,
+                                softWrap = true
                             )
                         }
                     }

@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Headphones
@@ -94,6 +97,7 @@ import com.example.data.SoloMusicPlayer
 import com.example.data.VoiceCallManager
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.safeCutoutTopPadding
+import com.example.video.LocalScreenRecorder
 
 @Immutable
 data class GameOverflowAction(
@@ -141,6 +145,7 @@ fun GameTopBar(
     onLeaveMatch: () -> Unit = onBack,
     onLeaveVoice: () -> Unit = { VoiceCallManager.leaveChannel() },
     applyCutoutPadding: Boolean = true,
+    isOnDarkSurface: Boolean = MorganTheme.colors.isDark,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -158,16 +163,23 @@ fun GameTopBar(
     val isSoloMusicActive = !isLocalVoiceDj && !isRemoteVoiceDj && soloState.isActive && soloState.activeTrack != null
     val isMusicActive = isLocalVoiceDj || isRemoteVoiceDj || isSoloMusicActive
 
-    val surfacePill = if (colors.isDark) {
-        colors.textPrimary.copy(alpha = 0.09f)
+    val barFg = if (isOnDarkSurface) Color(0xFFF6F7FA) else Color(0xFF1A1412)
+    val surfacePill = if (isOnDarkSurface) {
+        Color.White.copy(alpha = 0.14f)
     } else {
-        colors.textPrimary.copy(alpha = 0.075f)
+        Color.Black.copy(alpha = 0.08f)
     }
+    val borderPill = if (isOnDarkSurface) {
+        Color.White.copy(alpha = 0.18f)
+    } else {
+        Color.Black.copy(alpha = 0.10f)
+    }
+    val cutoutColor = if (isOnDarkSurface) Color(0xFF141820) else Color(0xFFF5EFE4)
     val menuBg = colors.surfaceElevated
-    val emeraldTint = if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)
-    val skyTint = if (colors.isDark) Color(0xFF38BDF8) else Color(0xFF0369A1)
-    val errorTint = if (colors.isDark) Color(0xFFF87171) else Color(0xFFB91C1C)
-    val unreadBadgeTint = if (colors.isDark) Color(0xFFF97316) else Color(0xFFC2410C)
+    val emeraldTint = if (isOnDarkSurface) Color(0xFF34D399) else Color(0xFF047857)
+    val skyTint = if (isOnDarkSurface) Color(0xFF38BDF8) else Color(0xFF0369A1)
+    val errorTint = if (isOnDarkSurface) Color(0xFFF87171) else Color(0xFFB91C1C)
+    val unreadBadgeTint = if (isOnDarkSurface) Color(0xFFF97316) else Color(0xFFC2410C)
 
     Row(
         modifier = modifier
@@ -191,13 +203,14 @@ fun GameTopBar(
                 modifier = Modifier
                     .requiredSize(40.dp)
                     .clip(CircleShape)
-                    .background(surfacePill),
+                    .background(surfacePill)
+                    .border(0.8.dp, borderPill, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
-                    tint = colors.textPrimary,
+                    tint = barFg,
                     modifier = Modifier.size(19.dp)
                 )
             }
@@ -214,28 +227,35 @@ fun GameTopBar(
             onJoinVoice = onJoinVoice,
             onOpenVoiceSheet = onOpenVoiceSheet,
             onOpenRoomDj = onOpenRoomDj,
+            isOnDarkSurface = isOnDarkSurface,
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 4.dp)
         )
 
-        // 3. Right: 40.dp circular Chat button + live presence ring / typing dot / unread badge inside 48.dp touch target
+        // 3. Right: 40.dp circular Chat button + crisp unread count pill, presence dot, and non-overflowing typing dots
         if (onOpenChat != null) {
             val chatRingColor = emeraldTint
-            val typingPulseAlpha = if (isAnyoneTypingInChat) {
+            val hasActiveChatState = unreadChatCount > 0 || isAnyoneTypingInChat || inChatCount > 0
+            val typingPulsePhase = if (isAnyoneTypingInChat) {
                 val pulse = rememberInfiniteTransition(label = "top_bar_chat_typing_pulse")
-                val a by pulse.animateFloat(
-                    initialValue = 0.45f,
+                val p by pulse.animateFloat(
+                    initialValue = 0f,
                     targetValue = 1f,
                     animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 620, easing = FastOutSlowInEasing),
-                        repeatMode = RepeatMode.Reverse
+                        animation = tween(durationMillis = 720, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Restart
                     ),
-                    label = "top_bar_chat_typing_alpha"
+                    label = "top_bar_chat_typing_phase"
                 )
-                a
+                p
             } else {
                 0f
+            }
+            val typingBorderAlpha = if (isAnyoneTypingInChat) {
+                0.55f + 0.45f * kotlin.math.sin(typingPulsePhase * kotlin.math.PI).toFloat().coerceIn(0f, 1f)
+            } else {
+                0.52f
             }
             IconButton(
                 onClick = {
@@ -251,77 +271,111 @@ fun GameTopBar(
                     Surface(
                         shape = CircleShape,
                         color = surfacePill,
-                        border = if (inChatCount > 0 || isAnyoneTypingInChat) {
-                            BorderStroke(
-                                width = if (isAnyoneTypingInChat) 1.5.dp else 1.2.dp,
-                                color = if (isAnyoneTypingInChat) {
-                                    chatRingColor.copy(alpha = (0.45f + 0.55f * typingPulseAlpha).coerceIn(0f, 1f))
-                                } else {
-                                    chatRingColor.copy(alpha = 0.52f)
-                                }
-                            )
-                        } else {
-                            null
-                        },
+                        border = BorderStroke(
+                            width = if (isAnyoneTypingInChat) 1.5.dp else if (inChatCount > 0) 1.2.dp else 0.8.dp,
+                            color = when {
+                                isAnyoneTypingInChat -> chatRingColor.copy(alpha = typingBorderAlpha.coerceIn(0f, 1f))
+                                inChatCount > 0 -> chatRingColor.copy(alpha = 0.60f)
+                                else -> borderPill
+                            }
+                        ),
                         modifier = Modifier.requiredSize(40.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Rounded.ChatBubble,
+                                imageVector = if (hasActiveChatState) {
+                                    Icons.Rounded.ChatBubble
+                                } else {
+                                    Icons.Rounded.ChatBubbleOutline
+                                },
                                 contentDescription = when {
+                                    unreadChatCount > 0 && isAnyoneTypingInChat ->
+                                        "Open Room Chat, $unreadChatCount unread, someone is typing"
+                                    unreadChatCount > 0 -> "Open Room Chat, $unreadChatCount unread"
                                     isAnyoneTypingInChat -> "Open Room Chat, someone is typing"
                                     inChatCount > 0 -> "Open Room Chat, $inChatCount in chat"
                                     else -> "Open Room Chat"
                                 },
-                                tint = if (isAnyoneTypingInChat) chatRingColor else colors.textPrimary,
-                                modifier = Modifier.size(18.dp)
+                                tint = when {
+                                    isAnyoneTypingInChat -> chatRingColor
+                                    else -> barFg
+                                },
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .then(if (isAnyoneTypingInChat) Modifier.offset(y = (-2).dp) else Modifier)
                             )
                         }
                     }
+
                     if (unreadChatCount > 0) {
+                        val unreadLabel = if (unreadChatCount > 9) "9+" else unreadChatCount.toString()
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 2.dp, end = 2.dp)
-                                .size(9.dp)
+                                .offset(x = 2.dp, y = (-2).dp)
+                                .heightIn(min = 16.dp)
+                                .widthIn(min = 16.dp)
                                 .clip(CircleShape)
                                 .background(unreadBadgeTint)
-                        )
-                    }
-                    if (isAnyoneTypingInChat) {
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.surfaceElevated,
-                            border = BorderStroke(0.9.dp, chatRingColor.copy(alpha = (0.55f + 0.45f * typingPulseAlpha).coerceIn(0f, 1f))),
-                            shadowElevation = 2.dp,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .offset(y = 6.dp)
-                                .testTag("game_top_bar_chat_typing_dot")
+                                .border(1.5.dp, cutoutColor, CircleShape)
+                                .padding(horizontal = if (unreadChatCount > 9) 4.dp else 3.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Typing...",
+                                text = unreadLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.sp
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    lineHeight = 10.sp
                                 ),
-                                color = chatRingColor.copy(alpha = (0.72f + 0.28f * typingPulseAlpha).coerceIn(0f, 1f)),
+                                color = Color.White,
                                 maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 0.5.dp)
+                                softWrap = false
                             )
                         }
-                    } else if (inChatCount > 0 && unreadChatCount <= 0) {
+                    } else if (inChatCount > 0 && !isAnyoneTypingInChat) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 2.dp, end = 2.dp)
-                                .size(8.dp)
+                                .offset(x = (-1).dp, y = 1.dp)
+                                .size(10.dp)
                                 .clip(CircleShape)
                                 .background(chatRingColor)
+                                .border(1.5.dp, cutoutColor, CircleShape)
                                 .testTag("game_top_bar_chat_in_chat_dot")
                         )
+                    }
+
+                    if (isAnyoneTypingInChat) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 1.dp)
+                                .clip(CircleShape)
+                                .background(cutoutColor.copy(alpha = 0.94f))
+                                .border(1.dp, chatRingColor.copy(alpha = typingBorderAlpha.coerceIn(0f, 1f)), CircleShape)
+                                .padding(horizontal = 4.5.dp, vertical = 2.5.dp)
+                                .testTag("game_top_bar_chat_typing_dot"),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            repeat(3) { idx ->
+                                val shifted = ((typingPulsePhase + idx * 0.22f) % 1f)
+                                val dotScale = 0.72f + 0.36f * kotlin.math.sin(shifted * kotlin.math.PI).toFloat().coerceIn(0f, 1f)
+                                val dotAlpha = 0.45f + 0.55f * kotlin.math.sin(shifted * kotlin.math.PI).toFloat().coerceIn(0f, 1f)
+                                Box(
+                                    modifier = Modifier
+                                        .size(3.5.dp)
+                                        .graphicsLayer {
+                                            scaleX = dotScale
+                                            scaleY = dotScale
+                                            alpha = dotAlpha
+                                        }
+                                        .clip(CircleShape)
+                                        .background(chatRingColor)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -329,6 +383,24 @@ fun GameTopBar(
 
         // 4. Right: 40.dp circular Overflow menu (`⋮`) inside 48.dp touch target
         val topBarContext = LocalContext.current
+        val screenRecState by LocalScreenRecorder.state.collectAsStateWithLifecycle()
+        val screenRecLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+        ) { res ->
+            val data = res.data
+            if (data != null) {
+                LocalScreenRecorder.startRecording(
+                    context = topBarContext,
+                    resultCode = res.resultCode,
+                    data = data,
+                    contextLabel = titleLabel.ifBlank { "game" }
+                )
+            }
+        }
+        val videoRecLabel = remember(screenRecState.elapsedMs) {
+            val totalSec = (screenRecState.elapsedMs / 1000L).coerceAtLeast(0L)
+            "%02d:%02d".format(totalSec / 60L, totalSec % 60L)
+        }
         var recElapsedSec by remember { mutableLongStateOf(0L) }
         LaunchedEffect(voiceState.isRecordingCall, voiceState.recordingStartedAtMs) {
             if (!voiceState.isRecordingCall || voiceState.recordingStartedAtMs <= 0L) {
@@ -345,6 +417,7 @@ fun GameTopBar(
             val secs = recElapsedSec % 60L
             "%02d:%02d".format(mins, secs)
         }
+        val isAnyRecording = voiceState.isRecordingCall || screenRecState.isRecording
         Box {
             IconButton(
                 onClick = {
@@ -357,16 +430,21 @@ fun GameTopBar(
                     modifier = Modifier
                         .requiredSize(40.dp)
                         .clip(CircleShape)
-                        .background(surfacePill),
+                        .background(surfacePill)
+                        .border(0.8.dp, borderPill, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = if (voiceState.isRecordingCall) "Game menu (Recording $recLabel)" else "Game menu",
-                        tint = colors.textPrimary,
+                        contentDescription = when {
+                            screenRecState.isRecording -> "Game menu (Video recording $videoRecLabel)"
+                            voiceState.isRecordingCall -> "Game menu (Recording $recLabel)"
+                            else -> "Game menu"
+                        },
+                        tint = barFg,
                         modifier = Modifier.size(19.dp)
                     )
-                    if (voiceState.isRecordingCall) {
+                    if (isAnyRecording) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
@@ -683,6 +761,41 @@ fun GameTopBar(
                 DropdownMenuItem(
                     text = {
                         Text(
+                            text = if (screenRecState.isRecording) {
+                                "Stop Video Rec ($videoRecLabel)"
+                            } else {
+                                "Record Call Video (Full Screen)"
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.5.sp,
+                            color = if (screenRecState.isRecording) errorTint else colors.textPrimary
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (screenRecState.isRecording) Icons.Rounded.StopCircle else Icons.Rounded.Videocam,
+                            contentDescription = null,
+                            tint = if (screenRecState.isRecording) errorTint else skyTint,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    },
+                    onClick = {
+                        overflowExpanded = false
+                        FeedbackManager.playUiTap()
+                        if (screenRecState.isRecording) {
+                            LocalScreenRecorder.stopRecording(topBarContext)
+                        } else {
+                            LocalScreenRecorder.createCaptureIntent(topBarContext)?.let { intent ->
+                                screenRecLauncher.launch(intent)
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("game_overflow_record_video")
+                )
+
+                DropdownMenuItem(
+                    text = {
+                        Text(
                             text = "Room DJ / Music Vault",
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.5.sp,
@@ -872,9 +985,11 @@ fun GameAudioTopPill(
     onJoinVoice: () -> Unit,
     onOpenVoiceSheet: () -> Unit,
     onOpenRoomDj: () -> Unit,
+    isOnDarkSurface: Boolean = MorganTheme.colors.isDark,
     modifier: Modifier = Modifier
 ) {
-    val colors = MorganTheme.colors
+    val barFg = if (isOnDarkSurface) Color(0xFFF6F7FA) else Color(0xFF1A1412)
+    val borderPill = if (isOnDarkSurface) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.10f)
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
     val localDj by VoiceCallManager.djState.collectAsStateWithLifecycle()
     val soloState by SoloMusicPlayer.state.collectAsStateWithLifecycle()
@@ -928,9 +1043,9 @@ fun GameAudioTopPill(
         else -> false
     }
 
-    val emerald = if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)
-    val warmAccent = if (colors.isDark) Color(0xFFF97316) else Color(0xFFC2410C)
-    val crimson = if (colors.isDark) Color(0xFFF87171) else Color(0xFFB91C1C)
+    val emerald = if (isOnDarkSurface) Color(0xFF34D399) else Color(0xFF047857)
+    val warmAccent = if (isOnDarkSurface) Color(0xFFF97316) else Color(0xFFC2410C)
+    val crimson = if (isOnDarkSurface) Color(0xFFF87171) else Color(0xFFB91C1C)
 
     val voiceTint by animateColorAsState(
         targetValue = when {
@@ -1282,13 +1397,13 @@ fun GameAudioTopPill(
                                     modifier = Modifier
                                         .requiredSize(26.dp)
                                         .clip(CircleShape)
-                                        .background(warmAccent.copy(alpha = if (colors.isDark) 0.28f else 0.16f)),
+                                        .background(warmAccent.copy(alpha = if (isOnDarkSurface) 0.28f else 0.16f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
                                         contentDescription = "Reset speak to Everyone",
-                                        tint = if (colors.isDark) Color.White else warmAccent,
+                                        tint = if (isOnDarkSurface) Color.White else warmAccent,
                                         modifier = Modifier.size(14.dp)
                                     )
                                 }
@@ -1377,6 +1492,7 @@ fun GameAudioTopPill(
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = surfacePill,
+                            border = BorderStroke(0.8.dp, borderPill),
                             modifier = Modifier
                                 .weight(1f)
                                 .widthIn(min = 76.dp)
@@ -1414,7 +1530,7 @@ fun GameAudioTopPill(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.5.sp
                                     ),
-                                    color = colors.textPrimary,
+                                    color = barFg,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1425,6 +1541,7 @@ fun GameAudioTopPill(
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = surfacePill,
+                        border = BorderStroke(0.8.dp, borderPill),
                         modifier = Modifier
                             .weight(1f)
                             .widthIn(min = 76.dp)
@@ -1454,7 +1571,7 @@ fun GameAudioTopPill(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp
                                 ),
-                                color = colors.textPrimary,
+                                color = barFg,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

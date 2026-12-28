@@ -1255,10 +1255,11 @@ private fun MorganChatThreadRow(
                                     )
                                 }
                                 if (isLastMessageOutgoing) {
+                                    val seenBlue = if (colors.isDark) Color(0xFF38BDF8) else Color(0xFF0057D9)
                                     val (tickIcon, tickTint, tickDesc) = when (lastReceiptStatus) {
                                         MessageDeliveryStatus.SEEN -> Triple(
                                             Icons.Rounded.DoneAll,
-                                            colors.accentGold,
+                                            seenBlue,
                                             "Seen"
                                         )
                                         MessageDeliveryStatus.DELIVERED -> Triple(
@@ -1268,7 +1269,7 @@ private fun MorganChatThreadRow(
                                         )
                                         else -> Triple(
                                             Icons.Rounded.Done,
-                                            colors.textSecondary.copy(alpha = 0.68f),
+                                            colors.textSecondary.copy(alpha = 0.56f),
                                             "Sent"
                                         )
                                     }
@@ -1276,7 +1277,7 @@ private fun MorganChatThreadRow(
                                         imageVector = tickIcon,
                                         contentDescription = tickDesc,
                                         tint = tickTint,
-                                        modifier = Modifier.size(14.5.dp)
+                                        modifier = Modifier.size(15.5.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                 }
