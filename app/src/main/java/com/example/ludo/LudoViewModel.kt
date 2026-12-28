@@ -1941,62 +1941,81 @@ class LudoViewModel(
             }
             // Strictly 180ms AI thinking cadence ONLY after dice/piece movement settles
             delay(180L)
-            val latest = _boardState.value
-            val latestPlayer = latest.playerBySeat(targetSeat) ?: return@launch
-            if (latest.meta?.status != LudoRoomStatus.PLAYING) return@launch
-            if (canonicalActionSeq(latest.game) != expectedSeq) return@launch
-            if (latest.game.turnSeat != targetSeat || latest.game.phase != phase) return@launch
-            if (latestPlayer.isLeft || latestPlayer.isEffectivelyOnline) return@launch
-            if (pickCoordinatorUid(latest) != effectiveUserId()) return@launch
 
-            val snap = currentSnapshotForCommit() ?: return@launch
-            val overrides = _adminOverrides.value
-            val nowMs = serverNowMs()
-            if (phase == LudoGamePhase.ROLL) {
-                repository.rollDice(
-                    roomCode = roomCode,
-                    seat = targetSeat,
-                    dice = null,
-                    actorUid = targetUid,
-                    resetMissedTurns = false,
-                    ignoreTripleSixPenalty = false,
-                    currentSnapshot = snap,
-                    serverNowMs = nowMs,
-                    cachedAdminOverrides = overrides
-                ).onFailure { err ->
-                    reportDebugError("OfflineAiRoll", err)
+            val retryDelaysMs = longArrayOf(0L, 450L, 1_100L, 2_000L)
+            for (attempt in retryDelaysMs.indices) {
+                if (attempt > 0) {
+                    delay(retryDelaysMs[attempt])
                 }
-            } else if (phase == LudoGamePhase.MOVE) {
-                val bestToken = LudoEngine.chooseSmartAutoMove(
-                    game = latest.game,
-                    seat = targetSeat,
-                    dice = latest.game.diceValue,
-                    shieldedSeats = overrides.shieldedSeats,
-                    isSixPlayer = latest.isSixPlayerBoard,
-                    excludedSeats = latest.leftSeats
-                )
-                if (bestToken != null) {
-                    repository.moveToken(
+                val latest = _boardState.value
+                val latestPlayer = latest.playerBySeat(targetSeat) ?: return@launch
+                if (latest.meta?.status != LudoRoomStatus.PLAYING) return@launch
+                if (canonicalActionSeq(latest.game) != expectedSeq) return@launch
+                if (latest.game.turnSeat != targetSeat || latest.game.phase != phase) return@launch
+                if (latestPlayer.isLeft || latestPlayer.isEffectivelyOnline) return@launch
+                if (pickCoordinatorUid(latest) != effectiveUserId()) return@launch
+
+                val snap = currentSnapshotForCommit()
+                if (snap == null) {
+                    if (attempt == retryDelaysMs.lastIndex) {
+                        reportDebugError("OfflineAiSnapshotMissing", IllegalStateException("Snapshot null for seq=$expectedSeq"))
+                    }
+                    continue
+                }
+                val overrides = _adminOverrides.value
+                val nowMs = serverNowMs()
+                val actionResult: Result<*> = when (phase) {
+                    LudoGamePhase.ROLL -> repository.rollDice(
                         roomCode = roomCode,
                         seat = targetSeat,
-                        tokenIdx = bestToken,
+                        dice = null,
                         actorUid = targetUid,
                         resetMissedTurns = false,
+                        ignoreTripleSixPenalty = false,
                         currentSnapshot = snap,
                         serverNowMs = nowMs,
                         cachedAdminOverrides = overrides
-                    ).onFailure { err ->
-                        reportDebugError("OfflineAiMove", err)
+                    )
+                    LudoGamePhase.MOVE -> {
+                        val bestToken = LudoEngine.chooseSmartAutoMove(
+                            game = latest.game,
+                            seat = targetSeat,
+                            dice = latest.game.diceValue,
+                            shieldedSeats = overrides.shieldedSeats,
+                            isSixPlayer = latest.isSixPlayerBoard,
+                            excludedSeats = latest.leftSeats
+                        )
+                        if (bestToken != null) {
+                            repository.moveToken(
+                                roomCode = roomCode,
+                                seat = targetSeat,
+                                tokenIdx = bestToken,
+                                actorUid = targetUid,
+                                resetMissedTurns = false,
+                                currentSnapshot = snap,
+                                serverNowMs = nowMs,
+                                cachedAdminOverrides = overrides
+                            )
+                        } else {
+                            repository.passTurn(
+                                roomCode = roomCode,
+                                expectedSeq = expectedSeq,
+                                currentSnapshot = snap,
+                                serverNowMs = nowMs
+                            )
+                        }
                     }
-                } else {
-                    repository.passTurn(
-                        roomCode = roomCode,
-                        expectedSeq = expectedSeq,
-                        currentSnapshot = snap,
-                        serverNowMs = nowMs
-                    ).onFailure { err ->
-                        reportDebugError("OfflineAiPass", err)
+                    else -> return@launch
+                }
+                if (actionResult.isSuccess) return@launch
+                val err = actionResult.exceptionOrNull()
+                if (err != null) {
+                    val tag = when (phase) {
+                        LudoGamePhase.ROLL -> "OfflineAiRoll"
+                        LudoGamePhase.MOVE -> "OfflineAiMove"
+                        else -> "OfflineAiPass"
                     }
+                    reportDebugError(tag, err)
                 }
             }
         }
@@ -2316,9 +2335,28 @@ class LudoViewModel(
         }
 
         // Removed ("LEFT") players are NEVER driven by timeout AI; offline non-left players are handled rapidly (<0.8s)
+        // with a stall failsafe below if all immediate rapid-AI retries exhausted.
         val activePlayer = state.playerBySeat(game.turnSeat)
         if (activePlayer == null || activePlayer.isLeft) return
-        if (!activePlayer.isEffectivelyOnline) return
+        if (!activePlayer.isEffectivelyOnline) {
+            if (rapidAiJob?.isActive != true &&
+                SystemClock.elapsedRealtime() >= estimatedAnimEndAtMs &&
+                nowServerMs - startedAt >= 4_500L &&
+                (game.phase == LudoGamePhase.ROLL || game.phase == LudoGamePhase.MOVE)
+            ) {
+                val coordinatorUid = pickCoordinatorUid(state)
+                if (coordinatorUid == effectiveUserId()) {
+                    scheduleRapidOfflineAiStep(
+                        roomCode = roomCode,
+                        expectedSeq = actionSeq,
+                        targetSeat = game.turnSeat,
+                        targetUid = activePlayer.uid,
+                        phase = game.phase
+                    )
+                }
+            }
+            return
+        }
 
         // Require a 5-second grace buffer past turnExpiresAt (or 25s local stall fallback if turnExpiresAt <= 0)
         val timedOut = if (game.turnExpiresAt > 0L) {

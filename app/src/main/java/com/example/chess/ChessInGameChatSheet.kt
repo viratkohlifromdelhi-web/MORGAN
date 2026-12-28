@@ -206,11 +206,7 @@ fun ChessInGameChatSheet(
                 (distanceFromBottomPx > showFabThresholdPx || unseenWhileScrolledCount > 0)
         }
     }
-    val feedAlpha by animateFloatAsState(
-        targetValue = if (hasPerformedInitialScroll || messages.isEmpty()) 1f else 0f,
-        animationSpec = tween(durationMillis = 90),
-        label = "chess_chat_anchor_alpha"
-    )
+    val feedAlpha = 1f
 
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress to isNearBottom }
@@ -221,18 +217,12 @@ fun ChessInGameChatSheet(
             }
     }
 
-    // Guaranteed open-to-latest anchoring with double-frame settle
+    // Guaranteed open-to-latest anchoring without interrupting early scrolls
     LaunchedEffect(messages.isNotEmpty()) {
         if (messages.isEmpty() || hasPerformedInitialScroll) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
-        if (!listState.isScrollInProgress) {
-            listState.scrollToItem(0, 0)
-        }
-        withFrameNanos { }
-        if (!listState.isScrollInProgress &&
-            listState.layoutInfo.totalItemsCount > 0 &&
-            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
-        ) {
+        val alreadyAtBottom = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        if (!alreadyAtBottom && !listState.isScrollInProgress) {
             listState.scrollToItem(0, 0)
         }
         unseenWhileScrolledCount = 0
@@ -274,8 +264,8 @@ fun ChessInGameChatSheet(
         if (!hasPerformedInitialScroll || messages.isEmpty()) return@LaunchedEffect
         val latest = messages.lastOrNull() ?: return@LaunchedEffect
         val prevKey = previousLatestKey
-        if (latest.id == prevKey) return@LaunchedEffect
         previousLatestKey = latest.id
+        if (prevKey == null || latest.id == prevKey) return@LaunchedEffect
 
         if (latest.senderUid == currentUserId && currentUserId.isNotBlank()) {
             unseenWhileScrolledCount = 0

@@ -594,7 +594,8 @@ object ChessEvaluator {
     }
 
     private class SearchContext(
-        val deadlineNanos: Long
+        val deadlineNanos: Long,
+        val priorPositionHashes: LongArray = LongArray(0)
     ) {
         // Fixed-size direct-mapped Transposition Table (zero HashMap boxing & zero mid-search wipes)
         val ttKeys = LongArray(TT_SIZE)
@@ -625,12 +626,18 @@ object ChessEvaluator {
         }
 
         fun isRepetition(hash: Long, ply: Int): Boolean {
-            if (ply < 2) return false
-            val limit = max(0, ply - 20)
-            var i = ply - 2
-            while (i >= limit) {
-                if (pathHashes[i] == hash) return true
-                i -= 2
+            if (ply >= 2) {
+                val limit = max(0, ply - 20)
+                var i = ply - 2
+                while (i >= limit) {
+                    if (pathHashes[i] == hash) return true
+                    i -= 2
+                }
+            }
+            if (priorPositionHashes.isNotEmpty()) {
+                for (i in priorPositionHashes.indices) {
+                    if (priorPositionHashes[i] == hash) return true
+                }
             }
             return false
         }
@@ -667,7 +674,8 @@ object ChessEvaluator {
     fun evaluatePosition(
         fen: String,
         maxDepth: Int = 3,
-        maxTimeMs: Long = 180L
+        maxTimeMs: Long = 180L,
+        priorPositionHashes: LongArray = LongArray(0)
     ): PositionEval {
         val board = Board()
         val safeFen = fen.trim().ifBlank { ChessEngineHelper.INITIAL_FEN }
@@ -697,7 +705,8 @@ object ChessEvaluator {
         }
 
         val ctx = SearchContext(
-            deadlineNanos = System.nanoTime() + (maxTimeMs.coerceAtLeast(25L) * 1_000_000L)
+            deadlineNanos = System.nanoTime() + (maxTimeMs.coerceAtLeast(25L) * 1_000_000L),
+            priorPositionHashes = priorPositionHashes
         )
         ctx.pathHashes[0] = board.zobristKey
 
@@ -986,40 +995,56 @@ object ChessEvaluator {
         if (ctx.stopped) return 0
 
         if (board.isInsufficientMaterial) return 0
-        val standPat = evaluateStatic(board)
-        if (qDepth >= MAX_QUIESCENCE_DEPTH || ply >= MAX_SEARCH_PLY) return standPat
-
+        val inCheck = runCatching { board.isKingAttacked }.getOrDefault(false)
         var alpha = alphaInit
-        if (standPat >= beta) return beta
-        if (standPat > alpha) alpha = standPat
 
-        val legal = runCatching { board.legalMoves() }.getOrElse { return standPat }
-        val tactical = ArrayList<Move>(legal.size)
-        for (m in legal) {
-            val victim = board.getPiece(m.to)
-            val isEp = victim == Piece.NONE &&
-                board.getPiece(m.from).pieceType == PieceType.PAWN &&
-                m.from.name[0] != m.to.name[0]
-            if (victim != Piece.NONE || isEp || m.promotion != Piece.NONE) {
-                // Delta pruning: skip clearly hopeless captures that can't possibly raise alpha
-                if (m.promotion == Piece.NONE) {
-                    val gain = if (isEp) 100 else mvvValue(victim.pieceType)
-                    if (standPat + gain + 200 < alpha) continue
-                }
-                tactical.add(m)
-            }
+        val standPat = if (inCheck) -INF else evaluateStatic(board)
+        if (!inCheck) {
+            if (qDepth >= MAX_QUIESCENCE_DEPTH || ply >= MAX_SEARCH_PLY) return standPat
+            if (standPat >= beta) return beta
+            if (standPat > alpha) alpha = standPat
+        } else if (ply >= MAX_SEARCH_PLY || qDepth >= MAX_QUIESCENCE_DEPTH + 4) {
+            return evaluateStatic(board)
         }
-        val count = tactical.size
-        if (count == 0) return standPat
 
+        val legal = runCatching { board.legalMoves() }.getOrElse {
+            return if (inCheck) 0 else standPat
+        }
+        if (inCheck && legal.isEmpty()) {
+            return -MATE_SCORE + ply
+        }
+
+        val candidates: ArrayList<Move>
+        if (inCheck) {
+            candidates = ArrayList(legal)
+        } else {
+            candidates = ArrayList(legal.size)
+            for (m in legal) {
+                val victim = board.getPiece(m.to)
+                val isEp = victim == Piece.NONE &&
+                    board.getPiece(m.from).pieceType == PieceType.PAWN &&
+                    m.from.name[0] != m.to.name[0]
+                if (victim != Piece.NONE || isEp || m.promotion != Piece.NONE) {
+                    // Delta pruning: skip clearly hopeless captures that can't possibly raise alpha
+                    if (m.promotion == Piece.NONE) {
+                        val gain = if (isEp) 100 else mvvValue(victim.pieceType)
+                        if (standPat + gain + 200 < alpha) continue
+                    }
+                    candidates.add(m)
+                }
+            }
+            if (candidates.isEmpty()) return standPat
+        }
+
+        val count = candidates.size
         val scores = IntArray(count)
         for (i in 0 until count) {
-            scores[i] = scoreMove(board, tactical[i], ttMovePacked = 0, ply = ply, ctx = ctx)
+            scores[i] = scoreMove(board, candidates[i], ttMovePacked = 0, ply = ply, ctx = ctx)
         }
         val order = IntArray(count) { it }
 
         for (idx in 0 until count) {
-            val move = tactical[pickNextIndex(order, scores, idx, count)]
+            val move = candidates[pickNextIndex(order, scores, idx, count)]
             if (!runCatching { board.doMove(move) }.getOrDefault(false)) continue
             val score = -quiescence(board, -beta, -alpha, ply + 1, qDepth + 1, ctx)
             board.undoMove()

@@ -14,7 +14,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -555,11 +556,35 @@ fun AudioMessageBlock(
                         }
                     }
                     .pointerInput(message.id, isActive) {
-                        detectHorizontalDragGestures { change, _ ->
-                            if (isActive) {
-                                change.consume()
-                                val fraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                onSeek(message.id, fraction)
+                        if (!isActive) return@pointerInput
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val pointerId = down.id
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var scrubbing = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                if (!change.pressed) break
+                                if (!scrubbing) {
+                                    totalDx += change.position.x - change.previousPosition.x
+                                    totalDy += change.position.y - change.previousPosition.y
+                                    val absDx = kotlin.math.abs(totalDx)
+                                    val absDy = kotlin.math.abs(totalDy)
+                                    if (absDy >= touchSlop && absDy >= absDx) return@awaitEachGesture
+                                    if (absDx > touchSlop && absDx > absDy * 1.3f) {
+                                        scrubbing = true
+                                        change.consume()
+                                        val fraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        onSeek(message.id, fraction)
+                                    }
+                                } else {
+                                    change.consume()
+                                    val fraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    onSeek(message.id, fraction)
+                                }
                             }
                         }
                     }

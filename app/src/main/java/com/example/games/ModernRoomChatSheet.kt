@@ -245,7 +245,7 @@ fun ModernRoomChatSheet(
     LaunchedEffect(isImeVisible) {
         if (isImeVisible) {
             showQuickTray = false
-            if (hasPerformedInitialScroll && messages.isNotEmpty() && !listState.isScrollInProgress) {
+            if (hasPerformedInitialScroll && messages.isNotEmpty() && !listState.isScrollInProgress && (isNearBottom || wasNearBottom)) {
                 unseenWhileScrolledCount = 0
                 latestUnreadPreview = null
                 wasNearBottom = true
@@ -275,14 +275,8 @@ fun ModernRoomChatSheet(
     LaunchedEffect(messages.isNotEmpty()) {
         if (messages.isEmpty() || hasPerformedInitialScroll) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
-        if (!listState.isScrollInProgress) {
-            listState.scrollToItem(0, 0)
-        }
-        withFrameNanos { }
-        if (!listState.isScrollInProgress &&
-            listState.layoutInfo.totalItemsCount > 0 &&
-            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
-        ) {
+        val alreadyAtBottom = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        if (!alreadyAtBottom && !listState.isScrollInProgress) {
             listState.scrollToItem(0, 0)
         }
         unseenWhileScrolledCount = 0
@@ -322,8 +316,8 @@ fun ModernRoomChatSheet(
         if (!hasPerformedInitialScroll || messages.isEmpty()) return@LaunchedEffect
         val latest = messages.lastOrNull() ?: return@LaunchedEffect
         val prevKey = previousLatestKey
-        if (latest.id == prevKey) return@LaunchedEffect
         previousLatestKey = latest.id
+        if (prevKey == null || latest.id == prevKey) return@LaunchedEffect
 
         if (latest.senderUid == currentUserId && currentUserId.isNotBlank()) {
             unseenWhileScrolledCount = 0

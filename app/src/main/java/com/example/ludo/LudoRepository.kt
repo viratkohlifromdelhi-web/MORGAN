@@ -1371,9 +1371,22 @@ class LudoRepository(
                             victimOldStep = victimOldStep,
                             movedOffSafeStar = fromGlobal != null && fromGlobal in safeIndices && !landedSafe
                         )
+                        val seatToUid = activeSeats.associateWith { s -> resolveSeatUid(s, players).ifBlank { "seat_$s" } }
+                        val updatedStatsAfterMove = LudoUniversalFairnessGuard.updateAfterMove(
+                            prevStats = workingState.matchStats,
+                            postMoveState = moveOutcome.nextState,
+                            moverUid = pityKey,
+                            victimUid = victimUid,
+                            captured = moveOutcome.captured,
+                            landedSafeStar = landedSafe,
+                            totalMatchRolls = updatedRngAfterMove.totalMatchRolls,
+                            seatToUid = seatToUid,
+                            isSixPlayer = isSixPlayer
+                        )
                         workingState = moveOutcome.nextState.copy(
                             lastRoll = workingState.lastRoll,
-                            rngState = updatedRngAfterMove
+                            rngState = updatedRngAfterMove,
+                            matchStats = updatedStatsAfterMove
                         )
                         matchFinished = moveOutcome.matchFinished
                         movedTokenIdx = bestToken

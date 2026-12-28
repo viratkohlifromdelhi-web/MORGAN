@@ -36,7 +36,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -213,6 +214,7 @@ import com.example.data.VoicePlaybackManager
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.tasks.await
 import com.example.truthdare.TruthDareStatus
 import com.example.ludo.LudoInviteCodec
@@ -835,12 +837,26 @@ fun ConversationPane(
 
     LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow {
-            if (!com.example.video.VideoNotePlayerPool.hasActiveSlots()) emptySet()
-            else listState.layoutInfo.visibleItemsInfo.mapTo(HashSet(listState.layoutInfo.visibleItemsInfo.size)) { it.key.toString() }
-        }.distinctUntilChanged().collect { visibleKeys ->
-            if (visibleKeys.isNotEmpty() || com.example.video.VideoNotePlayerPool.hasActiveSlots()) {
-                com.example.video.VideoNotePlayerPool.trimOutside(visibleKeys)
+            if (!com.example.video.VideoNotePlayerPool.hasActiveSlots()) 0L
+            else if (listState.isScrollInProgress) -1L
+            else {
+                val info = listState.layoutInfo
+                (info.visibleItemsInfo.size.toLong() shl 32) xor
+                    (listState.firstVisibleItemIndex.toLong() shl 16) xor
+                    (info.visibleItemsInfo.lastOrNull()?.index ?: 0).toLong()
             }
+        }.distinctUntilChanged().collectLatest { signature ->
+            if (signature == -1L) return@collectLatest
+            if (signature != 0L) {
+                kotlinx.coroutines.delay(140L)
+            }
+            if (!com.example.video.VideoNotePlayerPool.hasActiveSlots()) return@collectLatest
+            val visibleItems = listState.layoutInfo.visibleItemsInfo
+            val visibleKeys = HashSet<String>(visibleItems.size)
+            for (i in visibleItems.indices) {
+                visibleKeys.add(visibleItems[i].key.toString())
+            }
+            com.example.video.VideoNotePlayerPool.trimOutside(visibleKeys)
         }
     }
 
@@ -962,17 +978,21 @@ fun ConversationPane(
     var wasNearBottom by remember(chat.id, isOverlayActive) { mutableStateOf(true) }
     var hasPerformedInitialScroll by remember(chat.id, isOverlayActive) { mutableStateOf(false) }
     var previousLatestMessageId by remember(chat.id, isOverlayActive) { mutableStateOf<String?>(null) }
+    val isFeedFingerDownRef = remember(chat.id) { booleanArrayOf(false) }
+    val lastFeedTouchMsRef = remember(chat.id) { longArrayOf(0L) }
+    val isUserInteractingWithFeed: () -> Boolean = remember(chat.id, listState) {
+        {
+            isFeedFingerDownRef[0] ||
+                listState.isScrollInProgress ||
+                (android.os.SystemClock.elapsedRealtime() - lastFeedTouchMsRef[0]) < 900L
+        }
+    }
     val showScrollToBottomButton by remember(listState, showFabThresholdPx) {
         derivedStateOf {
             listState.layoutInfo.totalItemsCount > 0 &&
                 (distanceFromBottomPx > showFabThresholdPx || unseenWhileScrolledUpCount > 0)
         }
     }
-    val feedAlpha by animateFloatAsState(
-        targetValue = if (hasPerformedInitialScroll || messages.isEmpty() || isSearchOpen || !isOverlayActive) 1f else 0f,
-        animationSpec = tween(durationMillis = if (quietMotion) 0 else 90),
-        label = "chat_feed_initial_anchor_alpha"
-    )
 
     // Keep wasNearBottom updated strictly when user scrolling settles so dynamic layout
     // resizes (tall messages, image decode, IME opening) never falsely clear it.
@@ -985,8 +1005,12 @@ fun ConversationPane(
             }
     }
 
-    suspend fun scrollToTrueBottom(animated: Boolean) {
-        listState.scrollToTrueBottomReversed(animated = animated, quietMotion = quietMotion)
+    suspend fun scrollToTrueBottom(animated: Boolean, respectUserTouch: Boolean = true) {
+        listState.scrollToTrueBottomReversed(
+            animated = animated,
+            quietMotion = quietMotion,
+            shouldAbort = if (respectUserTouch) isUserInteractingWithFeed else ({ false })
+        )
     }
 
     // Clear unread badge & preview strictly when reaching true bottom (<= 24.dp)
@@ -1026,7 +1050,7 @@ fun ConversationPane(
         else isTruthDareCollapsed = !isTruthDareCollapsed
     }
 
-    // Guaranteed open-to-latest anchoring (handles cold open, warm overlay reuse, and PIN unlock)
+    // Guaranteed open-to-latest anchoring without hijacking early vertical scrolls
     LaunchedEffect(chat.id, isOverlayActive, isSearchOpen, messages.isNotEmpty()) {
         if (!isOverlayActive || isSearchOpen) return@LaunchedEffect
         if (messages.isEmpty()) {
@@ -1036,19 +1060,13 @@ fun ConversationPane(
         if (hasPerformedInitialScroll) return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow { listState.layoutInfo.totalItemsCount }
             .first { it > 0 }
-        if (!listState.isScrollInProgress) {
-            listState.scrollToItem(index = 0, scrollOffset = 0)
-        }
-        withFrameNanos { }
-        if (!listState.isScrollInProgress &&
-            listState.layoutInfo.totalItemsCount > 0 &&
-            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
-        ) {
+        val alreadyAtBottom = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        if (!alreadyAtBottom && !isUserInteractingWithFeed()) {
             listState.scrollToItem(index = 0, scrollOffset = 0)
         }
         unseenWhileScrolledUpCount = 0
         latestUnreadPreview = null
-        wasNearBottom = true
+        wasNearBottom = !isUserInteractingWithFeed() || isNearBottom
         previousLatestMessageId = messages.lastOrNull()?.id
         hasPerformedInitialScroll = true
     }
@@ -1070,7 +1088,7 @@ fun ConversationPane(
             val imeChanged = imeBottom != prevIme
             val viewportResizedMeaningfully = kotlin.math.abs(viewportEnd - prevViewport) >= minViewportDeltaPx
             if (!imeChanged && !viewportResizedMeaningfully) return@collect
-            if (hasPerformedInitialScroll && isStrictlyAtBottom && !listState.isScrollInProgress && messages.isNotEmpty()) {
+            if (hasPerformedInitialScroll && isStrictlyAtBottom && !isUserInteractingWithFeed() && messages.isNotEmpty()) {
                 unseenWhileScrolledUpCount = 0
                 latestUnreadPreview = null
                 scrollToTrueBottom(animated = false)
@@ -1079,7 +1097,7 @@ fun ConversationPane(
     }
 
     LaunchedEffect(chat.id, uploadState.isUploading) {
-        if (uploadState.isUploading && isOverlayActive && !isSearchOpen) {
+        if (uploadState.isUploading && isOverlayActive && !isSearchOpen && !isUserInteractingWithFeed()) {
             unseenWhileScrolledUpCount = 0
             latestUnreadPreview = null
             wasNearBottom = true
@@ -1088,28 +1106,28 @@ fun ConversationPane(
     }
 
     // Strict Smart Auto-Scroll Policy keyed strictly on (chat.id, latestMessageStableId).
-    // Never scrolls on read receipts, reactions, or delta-sync re-emissions.
+    // Never scrolls on read receipts, reactions, delta-sync re-emissions, or while user is touching/scrolling.
     LaunchedEffect(chat.id, latestMessageStableId, isOverlayActive, hasPerformedInitialScroll) {
         if (!isOverlayActive || isSearchOpen || !hasPerformedInitialScroll || messages.isEmpty()) return@LaunchedEffect
         val latest = messages.lastOrNull() ?: return@LaunchedEffect
         val previousId = previousLatestMessageId
-        val isGenuineNewMessage = latest.id != previousId
+        val isGenuineNewMessage = previousId != null && latest.id != previousId
         previousLatestMessageId = latest.id
 
         if (!isGenuineNewMessage) return@LaunchedEffect
 
-        if (latest.senderId == currentUserId) {
+        if (latest.senderId == currentUserId && !isUserInteractingWithFeed()) {
             unseenWhileScrolledUpCount = 0
             latestUnreadPreview = null
             wasNearBottom = true
             scrollToTrueBottom(animated = true)
-        } else if (!listState.isScrollInProgress && (isNearBottom || wasNearBottom)) {
+        } else if (!isUserInteractingWithFeed() && (isNearBottom || wasNearBottom)) {
             unseenWhileScrolledUpCount = 0
             latestUnreadPreview = null
             wasNearBottom = true
             scrollToTrueBottom(animated = true)
         } else {
-            val previousIndex = if (previousId != null) messages.indexOfLast { it.id == previousId } else -1
+            val previousIndex = messages.indexOfLast { it.id == previousId }
             unseenWhileScrolledUpCount += if (previousIndex < 0) 1 else (messages.size - previousIndex - 1).coerceAtLeast(1)
             val senderInfo = chat.participantInfo[latest.senderId]
             val senderLabel = senderInfo?.username?.takeIf { it.isNotBlank() }
@@ -1131,7 +1149,7 @@ fun ConversationPane(
 
     LaunchedEffect(showTypingBubble) {
         if (showTypingBubble && hasPerformedInitialScroll && !isSearchOpen &&
-            !listState.isScrollInProgress && isStrictlyAtBottom
+            !isUserInteractingWithFeed() && isStrictlyAtBottom
         ) {
             scrollToTrueBottom(animated = true)
         }
@@ -2427,7 +2445,18 @@ fun ConversationPane(
                             videoNoteUploadFailed = videoNoteUploadFailed,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { alpha = feedAlpha }
+                                .pointerInput(chat.id) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                            val anyPressed = event.changes.any { it.pressed }
+                                            isFeedFingerDownRef[0] = anyPressed
+                                            if (anyPressed) {
+                                                lastFeedTouchMsRef[0] = android.os.SystemClock.elapsedRealtime()
+                                            }
+                                        }
+                                    }
+                                }
                                 .then(
                                     when {
                                         (actionTargetMessage != null || infoTargetMessage != null) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> Modifier.blur(10.dp)
@@ -2453,7 +2482,7 @@ fun ConversationPane(
                         latestUnreadPreview = null
                         wasNearBottom = true
                         scope.launch {
-                            scrollToTrueBottom(animated = true)
+                            scrollToTrueBottom(animated = true, respectUserTouch = false)
                         }
                     },
                     modifier = Modifier
@@ -2474,7 +2503,7 @@ fun ConversationPane(
                     latestUnreadPreview = null
                     wasNearBottom = true
                     scope.launch {
-                        scrollToTrueBottom(animated = true)
+                        scrollToTrueBottom(animated = true, respectUserTouch = false)
                     }
                 },
                 modifier = Modifier
@@ -3446,6 +3475,21 @@ private fun ChatMessageList(
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
+    val listScope = rememberCoroutineScope()
+    val expandedVideoNoteId by com.example.video.VideoNotePlayerPool.expandedMessageId.collectAsStateWithLifecycle()
+    var allowVideoDecoders by remember(listState) { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collectLatest { scrolling ->
+                if (scrolling) {
+                    allowVideoDecoders = false
+                } else {
+                    kotlinx.coroutines.delay(160L)
+                    allowVideoDecoders = true
+                }
+            }
+    }
     LazyColumn(
         state = listState,
         reverseLayout = true,
@@ -3510,6 +3554,9 @@ private fun ChatMessageList(
                         isHighlighted = highlightedMessageId == item.message.id,
                         audioState = rowAudioState,
                         callbacks = callbacks,
+                        rowScope = listScope,
+                        expandedVideoNoteId = if (item.message.messageType == MessageType.VIDEO_NOTE) expandedVideoNoteId else null,
+                        allowVideoNoteDecoder = allowVideoDecoders,
                         videoNoteProgress = if (item.message.messageType == MessageType.VIDEO_NOTE) videoNoteUploadProgress[item.message.id] else null,
                         videoNoteFailed = item.message.messageType == MessageType.VIDEO_NOTE && (item.message.isFailedLocal || item.message.id in videoNoteUploadFailed),
                         modifier = Modifier.padding(top = topGap)
@@ -3750,6 +3797,16 @@ private fun ChatComposerBar(
     )
 }
 
+private val BUBBLE_SHAPE_OWN_SINGLE = RoundedCornerShape(22.dp)
+private val BUBBLE_SHAPE_OWN_FIRST = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 5.dp)
+private val BUBBLE_SHAPE_OWN_MIDDLE = RoundedCornerShape(topStart = 22.dp, topEnd = 5.dp, bottomStart = 22.dp, bottomEnd = 5.dp)
+private val BUBBLE_SHAPE_OWN_LAST = RoundedCornerShape(topStart = 22.dp, topEnd = 5.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
+private val BUBBLE_SHAPE_OTHER_SINGLE = RoundedCornerShape(22.dp)
+private val BUBBLE_SHAPE_OTHER_FIRST = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 5.dp, bottomEnd = 22.dp)
+private val BUBBLE_SHAPE_OTHER_MIDDLE = RoundedCornerShape(topStart = 5.dp, topEnd = 22.dp, bottomStart = 5.dp, bottomEnd = 22.dp)
+private val BUBBLE_SHAPE_OTHER_LAST = RoundedCornerShape(topStart = 5.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
+private val BUBBLE_SHAPE_FRAMELESS_GIF = RoundedCornerShape(18.dp)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SwipeableMessageBubbleRow(
@@ -3758,6 +3815,9 @@ private fun SwipeableMessageBubbleRow(
     isHighlighted: Boolean,
     audioState: AudioPlaybackUiState,
     callbacks: MessageRowCallbacks,
+    rowScope: kotlinx.coroutines.CoroutineScope,
+    expandedVideoNoteId: String? = null,
+    allowVideoNoteDecoder: Boolean = true,
     videoNoteProgress: Float? = null,
     videoNoteFailed: Boolean = false,
     modifier: Modifier = Modifier
@@ -3804,7 +3864,7 @@ private fun SwipeableMessageBubbleRow(
 
     val chatColors = MorganThemeDefaults.chatColors
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
+    val scope = rowScope
     var dragOffsetPx by remember(item.stableId) { androidx.compose.runtime.mutableFloatStateOf(0f) }
     var dragReleaseJob by remember(item.stableId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var hapticTriggered by remember(item.stableId) { mutableStateOf(false) }
@@ -3851,21 +3911,21 @@ private fun SwipeableMessageBubbleRow(
         (triggerThresholdPx - with(density) { 12.dp.toPx() }).coerceAtLeast(0f)
     }
 
-    // Instagram-inspired clustered pill corners: 22.dp outer, tight 5.dp touching inner corners
+    // Pre-allocated Instagram-inspired clustered pill corners (zero allocations during scroll)
     val bubbleShape = if (isOwnMessage) {
-        RoundedCornerShape(
-            topStart = 22.dp,
-            topEnd = if (isFirstInGroup) 22.dp else 5.dp,
-            bottomStart = 22.dp,
-            bottomEnd = if (isLastInGroup) 22.dp else 5.dp
-        )
+        when {
+            isFirstInGroup && isLastInGroup -> BUBBLE_SHAPE_OWN_SINGLE
+            isFirstInGroup -> BUBBLE_SHAPE_OWN_FIRST
+            isLastInGroup -> BUBBLE_SHAPE_OWN_LAST
+            else -> BUBBLE_SHAPE_OWN_MIDDLE
+        }
     } else {
-        RoundedCornerShape(
-            topStart = if (isFirstInGroup) 22.dp else 5.dp,
-            topEnd = 22.dp,
-            bottomStart = if (isLastInGroup) 22.dp else 5.dp,
-            bottomEnd = 22.dp
-        )
+        when {
+            isFirstInGroup && isLastInGroup -> BUBBLE_SHAPE_OTHER_SINGLE
+            isFirstInGroup -> BUBBLE_SHAPE_OTHER_FIRST
+            isLastInGroup -> BUBBLE_SHAPE_OTHER_LAST
+            else -> BUBBLE_SHAPE_OTHER_MIDDLE
+        }
     }
 
     val textColor = if (isOwnMessage) chatColors.onOutgoingBubble else chatColors.onIncomingBubble
@@ -3885,33 +3945,28 @@ private fun SwipeableMessageBubbleRow(
             }
         }
     }
-    val parsedTruthDareChoice = remember(message.id, message.text, isDeleted) {
-        if (!isDeleted && message.messageType == MessageType.TEXT) {
+    val hasTruthDareMarker = !isDeleted &&
+        (message.messageType == MessageType.TEXT || message.messageType == MessageType.TD_LEADERBOARD) &&
+        com.example.truthdare.TruthDareChallengeCodec.isGameAnnouncement(message.text)
+    val parsedTruthDareChoice = remember(message.id, message.text, hasTruthDareMarker) {
+        if (hasTruthDareMarker && message.messageType == MessageType.TEXT) {
             com.example.truthdare.TruthDareChallengeCodec.parseChoiceAnnouncement(message.text)
-        } else {
-            null
-        }
+        } else null
     }
-    val parsedTruthDareCard = remember(message.id, message.text, isDeleted) {
-        if (!isDeleted && message.messageType == MessageType.TEXT) {
+    val parsedTruthDareCard = remember(message.id, message.text, hasTruthDareMarker) {
+        if (hasTruthDareMarker && message.messageType == MessageType.TEXT) {
             com.example.truthdare.TruthDareChallengeCodec.parseChallengeMessage(message.text)
-        } else {
-            null
-        }
+        } else null
     }
-    val parsedTruthDareResult = remember(message.id, message.text, isDeleted) {
-        if (!isDeleted && message.messageType == MessageType.TEXT) {
+    val parsedTruthDareResult = remember(message.id, message.text, hasTruthDareMarker) {
+        if (hasTruthDareMarker && message.messageType == MessageType.TEXT) {
             com.example.truthdare.TruthDareChallengeCodec.parseResultMessage(message.text)
-        } else {
-            null
-        }
+        } else null
     }
-    val parsedTruthDareLeaderboard = remember(message.id, message.text, message.type, isDeleted) {
-        if (!isDeleted && (message.messageType == MessageType.TD_LEADERBOARD || message.messageType == MessageType.TEXT)) {
+    val parsedTruthDareLeaderboard = remember(message.id, message.text, message.type, hasTruthDareMarker) {
+        if (hasTruthDareMarker) {
             com.example.truthdare.TruthDareChallengeCodec.parseLeaderboardMessage(message.text)
-        } else {
-            null
-        }
+        } else null
     }
 
     val resolvedMedia = precomputedResolvedMedia
@@ -3960,11 +4015,71 @@ private fun SwipeableMessageBubbleRow(
             .then(rowLayerModifier)
             .pointerInput(message.id, isDeleted, message.isSendingLocal, message.isFailedLocal, currentUserId, isOwnMessage) {
                 if (isDeleted || (isOwnMessage && (message.isSendingLocal || message.isFailedLocal))) return@pointerInput
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        dragReleaseJob?.cancel()
-                    },
-                    onDragEnd = {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var pointerId = down.id
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var engagedHorizontal = false
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointerId }
+                            ?: event.changes.firstOrNull()?.also { pointerId = it.id }
+                            ?: break
+
+                        if (!change.pressed) break
+                        if (change.isConsumed && !engagedHorizontal) break
+
+                        val dx = change.position.x - change.previousPosition.x
+                        val dy = change.position.y - change.previousPosition.y
+
+                        if (!engagedHorizontal) {
+                            totalDx += dx
+                            totalDy += dy
+                            val absDx = kotlin.math.abs(totalDx)
+                            val absDy = kotlin.math.abs(totalDy)
+                            // Yield immediately to LazyColumn on vertical, diagonal, or leftward swipes
+                            if (absDy >= touchSlop && absDy >= absDx) {
+                                return@awaitEachGesture
+                            }
+                            if (totalDx <= -touchSlop) {
+                                return@awaitEachGesture
+                            }
+                            if (totalDx > touchSlop && totalDx > absDy * 1.45f) {
+                                engagedHorizontal = true
+                                dragReleaseJob?.cancel()
+                                change.consume()
+                                val resistance = if (dragOffsetPx > triggerThresholdPx) 0.35f else 0.55f
+                                val next = (dragOffsetPx + totalDx * resistance).coerceIn(0f, maxSwipePx)
+                                dragOffsetPx = next
+                                if (next >= triggerThresholdPx && !hapticTriggered) {
+                                    hapticTriggered = true
+                                    FeedbackManager.dispatchUi(
+                                        com.example.data.feedback.FeedbackEventKind.UI_SWIPE_THRESHOLD,
+                                        id = "swipe_${message.id}"
+                                    )
+                                }
+                            }
+                        } else {
+                            change.consume()
+                            val resistance = if (dragOffsetPx > triggerThresholdPx) 0.35f else 0.55f
+                            val next = (dragOffsetPx + dx * resistance).coerceIn(0f, maxSwipePx)
+                            dragOffsetPx = next
+                            if (next >= triggerThresholdPx && !hapticTriggered) {
+                                hapticTriggered = true
+                                FeedbackManager.dispatchUi(
+                                    com.example.data.feedback.FeedbackEventKind.UI_SWIPE_THRESHOLD,
+                                    id = "swipe_${message.id}"
+                                )
+                            } else if (next < rearmThresholdPx && hapticTriggered) {
+                                hapticTriggered = false
+                            }
+                        }
+                    }
+
+                    if (engagedHorizontal) {
                         val startOffset = dragOffsetPx
                         val reached = startOffset >= triggerThresholdPx
                         hapticTriggered = false
@@ -3979,36 +4094,8 @@ private fun SwipeableMessageBubbleRow(
                             }
                         }
                         if (reached) latestOnSwipeReply()
-                    },
-                    onDragCancel = {
-                        val startOffset = dragOffsetPx
-                        hapticTriggered = false
-                        dragReleaseJob?.cancel()
-                        dragReleaseJob = scope.launch {
-                            androidx.compose.animation.core.animate(
-                                initialValue = startOffset,
-                                targetValue = 0f,
-                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f)
-                            ) { value, _ ->
-                                dragOffsetPx = value
-                            }
-                        }
-                    },
-                    onHorizontalDrag = { _, dragAmount ->
-                        val resistance = if (dragOffsetPx > triggerThresholdPx) 0.35f else 0.55f
-                        val next = (dragOffsetPx + dragAmount * resistance).coerceIn(0f, maxSwipePx)
-                        dragOffsetPx = next
-                        if (next >= triggerThresholdPx && !hapticTriggered) {
-                            hapticTriggered = true
-                            FeedbackManager.dispatchUi(
-                                com.example.data.feedback.FeedbackEventKind.UI_SWIPE_THRESHOLD,
-                                id = "swipe_${message.id}"
-                            )
-                        } else if (next < rearmThresholdPx && hapticTriggered) {
-                            hapticTriggered = false
-                        }
                     }
-                )
+                }
             }
     ) {
         // Circular Swipe-to-Reply Indicator — mounted strictly while actively swiping (0 idle nodes per row)
@@ -4295,8 +4382,14 @@ private fun SwipeableMessageBubbleRow(
                                 .then(
                                     if (!isRichMediaBubble && !isCompactReplyBubble) Modifier.defaultMinSize(minHeight = 40.dp) else Modifier
                                 )
-                                .alpha(if (isOwnMessage && message.isSendingLocal) 0.84f else 1f)
-                                .clip(if (isFramelessGif) RoundedCornerShape(18.dp) else bubbleShape)
+                                .then(
+                                    if (isOwnMessage && message.isSendingLocal) Modifier.alpha(0.84f) else Modifier
+                                )
+                                .then(
+                                    if (isFramelessGif) Modifier.clip(BUBBLE_SHAPE_FRAMELESS_GIF)
+                                    else if (isRichMediaBubble || isCompactMediaGrid) Modifier.clip(bubbleShape)
+                                    else Modifier
+                                )
                                 .then(bubbleBgModifier)
                                 .then(highlightBorderModifier)
                                 .pointerInput(message.id, isDeleted, currentUserId) {
@@ -4593,17 +4686,17 @@ private fun SwipeableMessageBubbleRow(
                                                 )
                                             }
                                             MessageType.VIDEO_NOTE -> {
-                                                val vnExpanded by com.example.video.VideoNotePlayerPool.expandedMessageId.collectAsStateWithLifecycle()
+                                                val isVnExpanded = expandedVideoNoteId == message.id
                                                 val isVnFailed = videoNoteFailed || message.isFailedLocal
                                                 com.example.video.VideoNoteBubble(
                                                     message = message,
                                                     isMine = isOwnMessage,
-                                                    isDecoderAllowed = true,
-                                                    isExpanded = vnExpanded == message.id,
+                                                    isDecoderAllowed = allowVideoNoteDecoder || isVnExpanded,
+                                                    isExpanded = isVnExpanded,
                                                     uploadProgress = videoNoteProgress,
                                                     uploadFailed = isVnFailed,
                                                     onToggleExpand = {
-                                                        val next = if (vnExpanded == message.id) null else message.id
+                                                        val next = if (isVnExpanded) null else message.id
                                                         com.example.video.VideoNotePlayerPool.setExpandedMessage(next)
                                                     },
                                                     onRetryUpload = {
@@ -4692,30 +4785,6 @@ private fun SwipeableMessageBubbleRow(
                     ) {
                         message.reactions.entries.forEach { (emoji, uids) ->
                             val reactedByMe = currentUserId in uids
-                            val chipScale = remember(message.id, emoji) { Animatable(1f) }
-                            var lastCount by remember(message.id, emoji) { mutableIntStateOf(uids.size) }
-                            LaunchedEffect(message.id, emoji, uids.size) {
-                                if (uids.size > lastCount) {
-                                    chipScale.animateTo(
-                                        targetValue = 1.18f,
-                                        animationSpec = MorganMotion.ReactionPopSpring
-                                    )
-                                    chipScale.animateTo(
-                                        targetValue = 1f,
-                                        animationSpec = MorganMotion.TactilePressSpring
-                                    )
-                                }
-                                lastCount = uids.size
-                            }
-                            val chipLayerModifier = if (chipScale.isRunning || chipScale.value != 1f) {
-                                Modifier.graphicsLayer {
-                                    val s = chipScale.value
-                                    scaleX = s
-                                    scaleY = s
-                                }
-                            } else {
-                                Modifier
-                            }
                             Surface(
                                 shape = CircleShape,
                                 color = capsuleSurfaceColor,
@@ -4725,13 +4794,11 @@ private fun SwipeableMessageBubbleRow(
                                 ),
                                 shadowElevation = 0.dp,
                                 modifier = Modifier
-                                    .then(chipLayerModifier)
                                     .morganBounceClick(
                                         pressedScale = 0.90f,
                                         haptic = true,
                                         onClick = { onReactionChipClick(emoji) }
                                     )
-                                    .clip(CircleShape)
                             ) {
                                 Row(
                                     modifier = Modifier

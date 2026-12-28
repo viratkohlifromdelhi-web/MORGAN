@@ -519,18 +519,12 @@ fun LudoInGameChatModalSheet(
             }
     }
 
-    // Guaranteed open-to-latest jump with double-frame settle
+    // Guaranteed open-to-latest jump without interrupting early scrolls
     LaunchedEffect(chatMessages.isNotEmpty()) {
         if (chatMessages.isEmpty() || hasPerformedInitialScroll) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
-        if (!listState.isScrollInProgress) {
-            listState.scrollToItem(0, 0)
-        }
-        withFrameNanos { }
-        if (!listState.isScrollInProgress &&
-            listState.layoutInfo.totalItemsCount > 0 &&
-            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
-        ) {
+        val alreadyAtBottom = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        if (!alreadyAtBottom && !listState.isScrollInProgress) {
             listState.scrollToItem(0, 0)
         }
         unseenWhileScrolledCount = 0
@@ -572,8 +566,8 @@ fun LudoInGameChatModalSheet(
         if (!hasPerformedInitialScroll || chatMessages.isEmpty()) return@LaunchedEffect
         val latest = chatMessages.lastOrNull() ?: return@LaunchedEffect
         val prevKey = previousLatestKey
-        if (latest.id == prevKey) return@LaunchedEffect
         previousLatestKey = latest.id
+        if (prevKey == null || latest.id == prevKey) return@LaunchedEffect
 
         if (latest.senderUid == currentUserUid && currentUserUid.isNotBlank()) {
             unseenWhileScrolledCount = 0

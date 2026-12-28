@@ -558,10 +558,15 @@ class SnakesViewModel(
                     !latest.meta.isLocalPassAndPlay &&
                     latest.meta.status == SnakesRoomStatus.PLAYING &&
                     latest.game.turnUid == BOT_VIPER_UID &&
+                    latest.game.phase == SnakesGamePhase.ROLLING &&
                     latest.game.lastRoll?.rollId == expectedRollId &&
-                    lastCompletedRollId != expectedRollId
+                    botTurnJob?.isActive != true
                 ) {
-                    onTurnAnimationFinished(expectedRollId)
+                    if (lastCompletedRollId != expectedRollId) {
+                        onTurnAnimationFinished(expectedRollId)
+                    } else {
+                        scheduleBotTurnAfterBreathingGap(expectedTurnNumber = latest.game.turnNumber)
+                    }
                 }
             }
         }
@@ -640,7 +645,11 @@ class SnakesViewModel(
         offlineAiJob?.cancel()
         offlineAiJob = viewModelScope.launch {
             delay(initialDelayMs)
-            executeCoordinatorTurnTakeover(expectedTurnNumber, targetUid)
+            executeCoordinatorTurnTakeover(
+                expectedTurnNumber = expectedTurnNumber,
+                targetUid = targetUid,
+                requireOffline = true
+            )
         }
     }
 
@@ -686,7 +695,8 @@ class SnakesViewModel(
 
     private suspend fun executeCoordinatorTurnTakeover(
         expectedTurnNumber: Int,
-        targetUid: String
+        targetUid: String,
+        requireOffline: Boolean = false
     ) {
         val latest = _uiState.value.room ?: return
         if (_uiState.value.isSoloMode) return
@@ -694,6 +704,7 @@ class SnakesViewModel(
         if (latest.game.turnNumber != expectedTurnNumber || latest.game.turnUid != targetUid) return
         val latestTarget = latest.players[targetUid] ?: return
         if (latestTarget.isLeft || latestTarget.removedByHost || latestTarget.isBot) return
+        if (requireOffline && latestTarget.isOnline) return
         if (pickCoordinatorUid(latest) != currentUserId) return
 
         val preset = SnakesBoardPresets.forTheme(latest.meta.boardTheme)
@@ -931,6 +942,11 @@ class SnakesViewModel(
                         if (room.game.turnNumber != lastObservedTurnNumber || isRematchReset) {
                             lastObservedTurnNumber = room.game.turnNumber
                             lastRollLockTurnNumber = null
+                            if (isRematchReset) {
+                                lastWatchdogAttemptTurn = -1
+                                lastCompletedRollId = null
+                                pendingAnimationRollId = null
+                            }
                             trackedTurnNumberForStall = room.game.turnNumber
                             trackedTurnLocalStartMs = if (room.game.turnStartedAt > 0L) {
                                 room.game.turnStartedAt

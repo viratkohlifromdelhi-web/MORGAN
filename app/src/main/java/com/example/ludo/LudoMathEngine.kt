@@ -251,7 +251,7 @@ object LudoMathEngine {
             eventBonus += 55.0
         }
         if (captureTarget != null) {
-            eventBonus += 16.0 + 0.45 * capturedOppProgress
+            eventBonus += 28.0 + 0.50 * capturedOppProgress
         }
         if (fromStep == LudoEngine.BASE_STEP) {
             val activeTokensOut = seatTokens.count { it in LudoEngine.START_STEP..homeLaneEnd }

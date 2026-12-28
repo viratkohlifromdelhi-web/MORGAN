@@ -151,8 +151,10 @@ class LocalLudoController(
         photoUrl: String
     ) {
         botTurnJob?.cancel()
+        rollJob?.cancel()
         autoActionJob?.cancel()
         bannerJob?.cancel()
+        estimatedAnimEndAtMs = 0L
         lastHandledTurnActionKey = null
 
         val normalized = config.normalized()
@@ -645,9 +647,10 @@ class LocalLudoController(
         if (outcome.validTokenIndices.isEmpty()) {
             showBanner("No valid moves • Turn passed", kind = LudoBannerKind.EVENT, durationMs = 1_800L)
             val turnKey = buildTurnActionKey(nextGame, seat)
+            val isBotTurn = _config.value.mode == LocalLudoMode.SOLO_VS_BOTS && seat != _config.value.humanSeat
             autoActionJob?.cancel()
             autoActionJob = scope.launch {
-                if (botDelayMs > 0L) delay(1_050L)
+                if (botDelayMs > 0L) delay(if (isBotTurn) 750L else 1_050L)
                 val latest = _boardState.value
                 if (latest.game.seq != nextGame.seq || lastHandledTurnActionKey == turnKey) return@launch
                 lastHandledTurnActionKey = turnKey
@@ -830,6 +833,9 @@ class LocalLudoController(
             if (botDelayMs > 0L) delay(950L)
             val afterRoll = _boardState.value
             if (!_isActive.value || afterRoll.game.phase != LudoGamePhase.MOVE || afterRoll.game.turnSeat != seat) return@launch
+            if (LudoEngine.getValidTokenIndices(afterRoll.game, seat, afterRoll.game.diceValue, afterRoll.isSixPlayerBoard).isEmpty()) {
+                return@launch
+            }
 
             val chosenIdx = chooseSmartBotToken(
                 game = afterRoll.game,

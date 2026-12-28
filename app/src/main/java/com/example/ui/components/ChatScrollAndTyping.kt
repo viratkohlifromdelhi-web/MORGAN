@@ -94,23 +94,29 @@ fun LazyListState.isItemHalfVisible(itemKey: Any): Boolean {
  */
 suspend fun LazyListState.scrollToTrueBottomReversed(
     animated: Boolean,
-    quietMotion: Boolean = false
+    quietMotion: Boolean = false,
+    shouldAbort: () -> Boolean = { false }
 ) {
-    if (layoutInfo.totalItemsCount <= 0) return
+    if (layoutInfo.totalItemsCount <= 0 || shouldAbort() || isScrollInProgress) return
     if (animated && !quietMotion) {
         if (firstVisibleItemIndex > 18) {
             scrollToItem(index = 18, scrollOffset = 0)
         }
+        if (shouldAbort()) return
         animateScrollToItem(index = 0, scrollOffset = 0)
     } else {
         scrollToItem(index = 0, scrollOffset = 0)
     }
-    if (layoutInfo.totalItemsCount > 0 &&
+    if (!animated &&
+        !shouldAbort() &&
+        layoutInfo.totalItemsCount > 0 &&
         (firstVisibleItemIndex != 0 || firstVisibleItemScrollOffset != 0) &&
         !isScrollInProgress
     ) {
         withFrameNanos { }
-        if (!isScrollInProgress && (firstVisibleItemIndex != 0 || firstVisibleItemScrollOffset != 0)) {
+        if (!shouldAbort() && !isScrollInProgress &&
+            (firstVisibleItemIndex != 0 || firstVisibleItemScrollOffset != 0)
+        ) {
             scrollToItem(index = 0, scrollOffset = 0)
         }
     }

@@ -441,7 +441,12 @@ object LudoEngine {
         var bestDice = 6
         var bestScore = Int.MIN_VALUE
 
-        for (dice in 1..6) {
+        val avoidSix = game.consecutiveSixes >= 2
+        val maxDice = if (avoidSix && (1..5).any { getValidTokenIndices(game, seat, it, isSixPlayer).isNotEmpty() }) 5 else 6
+        if (avoidSix && maxDice == 5) {
+            bestDice = 1
+        }
+        for (dice in 1..maxDice) {
             val validIndices = getValidTokenIndices(game, seat, dice, isSixPlayer)
             if (validIndices.isEmpty()) continue
 

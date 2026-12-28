@@ -292,6 +292,7 @@ class StrikePitchEngine(
     private var p1Won: Boolean? = null
     private var finishReason = ""
     private var aiDashCooldown = 2.0f
+    private var aiSkirtSide = 1f
 
     private val recentTrail = ArrayDeque<StrikePitchTrailPoint>(36)
     private var frozenGoalTrail: List<StrikePitchTrailPoint> = emptyList()
@@ -316,6 +317,8 @@ class StrikePitchEngine(
         finishReason = ""
         orb = null
         powerUpCooldown = 5.5f
+        aiSkirtSide = 1f
+        aiDashCooldown = 1.6f
         clearPowerEffects()
         resetKickoff(kickTowardP1 = random.nextBoolean())
     }
@@ -532,59 +535,133 @@ class StrikePitchEngine(
         StrikePitchDifficulty.WORLD_CLASS -> 20.5f
     }
 
+    private fun reflectBallX(rawX: Float, maxBounces: Int): Float {
+        val minX = 4f + ballR
+        val maxX = W - 4f - ballR
+        val span = (maxX - minX).coerceAtLeast(1f)
+        var rel = rawX - minX
+        var bounces = 0
+        while ((rel < 0f || rel > span) && bounces < maxBounces) {
+            rel = when {
+                rel < 0f -> -rel
+                rel > span -> 2f * span - rel
+                else -> rel
+            }
+            bounces++
+        }
+        return (minX + rel).coerceIn(minX, maxX)
+    }
+
     private fun updateAiTarget(dt: Float) {
         aiDashCooldown = (aiDashCooldown - dt).coerceAtLeast(0f)
         val r = strikerRadius(isP1 = false)
+        val maxAiY = halfH - r - 2f
         val ballComingUp = ballVy < -20f
-        val inTopHalf = ballY < halfH + 20f
+        val isHighTier = difficulty == StrikePitchDifficulty.PRO || difficulty == StrikePitchDifficulty.WORLD_CLASS
+        val inTopHalf = ballY < halfH - r + 10f
+        val activeOrb = orb
+        val orbSafeInMyHalf = activeOrb != null &&
+            activeOrb.y in (r + 12f)..(halfH - r - 10f) &&
+            !ballComingUp &&
+            ballY > halfH + 35f
 
         when {
             inTopHalf -> {
                 val ballBehindAi = ballY < p2Y + 8f
-                if (ballBehindAi) {
-                    // Skirt laterally around the ball before dropping back so AI does not own-goal
-                    val skirtSide = if (ballX >= W / 2f) -1f else 1f
-                    p2TargetX = (ballX + skirtSide * (r * 2.25f + ballR))
+                val ballThreatensGoal = ballY < p2Y + 4f &&
+                    ballX in (StrikePitchPhysicsConstants.GOAL_LEFT - 24f)..(StrikePitchPhysicsConstants.GOAL_RIGHT + 24f) &&
+                    ballVy < 110f
+
+                if (ballBehindAi && ballThreatensGoal) {
+                    // Protect the open net directly between the ball and goal center instead of dodging away
+                    val goalCenterX = W / 2f
+                    val guardX = (ballX * 0.72f + goalCenterX * 0.28f).coerceIn(
+                        StrikePitchPhysicsConstants.GOAL_LEFT + r * 0.45f,
+                        StrikePitchPhysicsConstants.GOAL_RIGHT - r * 0.45f
+                    )
+                    p2TargetX = guardX
+                    p2TargetY = (ballY - r * 0.65f).coerceIn(r + 4f, maxAiY)
+                } else if (ballBehindAi) {
+                    // Skirt laterally around the ball with hysteresis so AI does not flip side at center X
+                    if (ballX > W / 2f + 14f) aiSkirtSide = -1f
+                    else if (ballX < W / 2f - 14f) aiSkirtSide = 1f
+                    p2TargetX = (ballX + aiSkirtSide * (r * 2.15f + ballR))
                         .coerceIn(r + 6f, W - r - 6f)
-                    p2TargetY = (r + 14f).coerceAtLeast(36f)
+                    p2TargetY = (ballY - r * 1.15f).coerceIn(r + 8f, maxAiY)
                 } else {
                     // Aim toward the open corner away from Player 1 on higher difficulties
                     val cornerBias = when (difficulty) {
                         StrikePitchDifficulty.ROOKIE -> 0f
                         StrikePitchDifficulty.SEMI_PRO -> (ballX - W / 2f) * 0.14f
-                        StrikePitchDifficulty.PRO, StrikePitchDifficulty.WORLD_CLASS -> {
+                        StrikePitchDifficulty.PRO -> {
                             val openCornerSign = if (p1X >= W / 2f) 1f else -1f
-                            openCornerSign * (r * 0.42f) + (ballX - W / 2f) * 0.18f
+                            openCornerSign * (r * 0.36f) + (ballX - W / 2f) * 0.16f
+                        }
+                        StrikePitchDifficulty.WORLD_CLASS -> {
+                            val openCornerSign = if (p1X >= W / 2f) 1f else -1f
+                            openCornerSign * (r * 0.50f) + (ballX - W / 2f) * 0.20f
                         }
                     }
                     p2TargetX = (ballX + cornerBias).coerceIn(r + 6f, W - r - 6f)
-                    p2TargetY = (ballY - r * 0.88f).coerceIn(r + 12f, halfH - r - 4f)
+                    p2TargetY = (ballY - r * 0.88f).coerceIn(r + 10f, maxAiY)
                 }
-                if ((difficulty == StrikePitchDifficulty.PRO || difficulty == StrikePitchDifficulty.WORLD_CLASS) &&
-                    aiDashCooldown <= 0f &&
-                    p2DashCharge >= 1f &&
-                    ballY in (p2Y + 28f)..(halfH - 25f) &&
-                    abs(ballX - p2X) < 58f
-                ) {
-                    triggerDash(isP1 = false)
-                    aiDashCooldown = 4.2f
+
+                if (isHighTier && aiDashCooldown <= 0f && p2DashCharge >= 1f) {
+                    val offensiveStrike = ballY in (p2Y + 26f)..(halfH - 22f) && abs(ballX - p2X) < 58f
+                    val defensiveSave = ballVy < -250f &&
+                        ballY < halfH &&
+                        ballX in (StrikePitchPhysicsConstants.GOAL_LEFT - 32f)..(StrikePitchPhysicsConstants.GOAL_RIGHT + 32f) &&
+                        abs(ballX - p2X) > r * 1.15f
+                    if (offensiveStrike || defensiveSave) {
+                        triggerDash(isP1 = false)
+                        aiDashCooldown = if (difficulty == StrikePitchDifficulty.WORLD_CLASS) 3.1f else 4.3f
+                    }
                 }
             }
             ballComingUp -> {
-                // Predict intercept X at defender line
+                // Predict intercept X at defender line (with wall bounce reflection for PRO & WORLD_CLASS)
                 val defY = when (difficulty) {
                     StrikePitchDifficulty.ROOKIE -> 72f
                     StrikePitchDifficulty.SEMI_PRO -> 80f
-                    else -> 88f
+                    StrikePitchDifficulty.PRO -> 86f
+                    StrikePitchDifficulty.WORLD_CLASS -> 90f
                 }
-                val timeToDef = ((defY - ballY) / ballVy).coerceIn(0f, 0.85f)
-                val predictedX = (ballX + ballVx * timeToDef).coerceIn(StrikePitchPhysicsConstants.GOAL_LEFT, StrikePitchPhysicsConstants.GOAL_RIGHT)
-                p2TargetX = predictedX
+                val timeToDef = ((defY - ballY) / ballVy).coerceIn(0f, 1.15f)
+                val rawX = ballX + ballVx * timeToDef
+                val reflectedX = when (difficulty) {
+                    StrikePitchDifficulty.ROOKIE -> rawX
+                    StrikePitchDifficulty.SEMI_PRO -> reflectBallX(rawX, maxBounces = 1)
+                    StrikePitchDifficulty.PRO -> reflectBallX(rawX, maxBounces = 2)
+                    StrikePitchDifficulty.WORLD_CLASS -> reflectBallX(rawX, maxBounces = 4)
+                }
+                val clampPad = if (difficulty == StrikePitchDifficulty.WORLD_CLASS) 8f else 0f
+                p2TargetX = reflectedX.coerceIn(
+                    StrikePitchPhysicsConstants.GOAL_LEFT - clampPad,
+                    StrikePitchPhysicsConstants.GOAL_RIGHT + clampPad
+                )
                 p2TargetY = defY
+
+                if (isHighTier &&
+                    aiDashCooldown <= 0f &&
+                    p2DashCharge >= 1f &&
+                    ballVy < -310f &&
+                    ballY < halfH + 95f &&
+                    reflectedX in (StrikePitchPhysicsConstants.GOAL_LEFT - 16f)..(StrikePitchPhysicsConstants.GOAL_RIGHT + 16f) &&
+                    abs(reflectedX - p2X) > r * 1.4f
+                ) {
+                    triggerDash(isP1 = false)
+                    aiDashCooldown = if (difficulty == StrikePitchDifficulty.WORLD_CLASS) 3.1f else 4.3f
+                }
+            }
+            orbSafeInMyHalf && isHighTier && activeOrb != null -> {
+                // Grab safe Power-Up orbs in AI's own half when the ball is safely away
+                p2TargetX = activeOrb.x.coerceIn(r + 8f, W - r - 8f)
+                p2TargetY = activeOrb.y.coerceIn(r + 12f, maxAiY)
             }
             else -> {
                 // Patrol goal mouth
-                p2TargetX = (W / 2f + (ballX - W / 2f) * 0.35f).coerceIn(
+                val followFactor = if (difficulty == StrikePitchDifficulty.WORLD_CLASS) 0.44f else 0.35f
+                p2TargetX = (W / 2f + (ballX - W / 2f) * followFactor).coerceIn(
                     StrikePitchPhysicsConstants.GOAL_LEFT + 10f,
                     StrikePitchPhysicsConstants.GOAL_RIGHT - 10f
                 )

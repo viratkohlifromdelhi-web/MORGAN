@@ -204,7 +204,9 @@ object ChessGameAnalyzer {
 
         val replayed = ArrayList<ReplayedPly>(moveHistorySan.size.coerceAtMost(maxPlies))
         val fens = ArrayList<String>(moveHistorySan.size.coerceAtMost(maxPlies) + 1)
+        val positionHashes = ArrayList<Long>(moveHistorySan.size.coerceAtMost(maxPlies) + 1)
         fens.add(board.fen)
+        positionHashes.add(board.zobristKey)
 
         for ((idx, rawSan) in moveHistorySan.take(maxPlies).withIndex()) {
             val fenBefore = board.fen
@@ -240,6 +242,7 @@ object ChessGameAnalyzer {
                 )
             )
             fens.add(fenAfter)
+            positionHashes.add(board.zobristKey)
         }
 
         if (replayed.isEmpty()) {
@@ -283,10 +286,12 @@ object ChessGameAnalyzer {
         for (i in fens.indices) {
             if (evals[i] != null) continue
             val isVeryEarlyBook = i < bookPlyCount && i > 0
+            val priorFrom = (i - 24).coerceAtLeast(0)
+            val priorHashes = if (i > 0) positionHashes.subList(priorFrom, i).toLongArray() else LongArray(0)
             val ev = if (isVeryEarlyBook) {
-                ChessEvaluator.evaluatePosition(fens[i], maxDepth = 1, maxTimeMs = 30L)
+                ChessEvaluator.evaluatePosition(fens[i], maxDepth = 1, maxTimeMs = 30L, priorPositionHashes = priorHashes)
             } else {
-                ChessEvaluator.evaluatePosition(fens[i], maxDepth = localDepth, maxTimeMs = localTimeMs)
+                ChessEvaluator.evaluatePosition(fens[i], maxDepth = localDepth, maxTimeMs = localTimeMs, priorPositionHashes = priorHashes)
             }
             evals[i] = ev
             localHits++

@@ -437,12 +437,26 @@ private fun splitMarkdownSegments(raw: String): List<MarkdownSegment> {
     return if (result.isEmpty()) listOf(MarkdownSegment.Paragraph(raw)) else result
 }
 
+private fun hasInlineMarkdownCandidate(input: String): Boolean {
+    for (i in input.indices) {
+        when (input[i]) {
+            '*', '`', '~', '@' -> return true
+            ':' -> if (i >= 4 && i + 2 < input.length && input[i + 1] == '/' && input[i + 2] == '/') return true
+        }
+    }
+    return false
+}
+
 private fun parseInlineMarkdown(
     input: String,
     linkColor: Color,
     inlineCodeBg: Color,
     inlineCodeText: Color
-): AnnotatedString = buildAnnotatedString {
+): AnnotatedString {
+    if (!hasInlineMarkdownCandidate(input)) {
+        return AnnotatedString(input)
+    }
+    return buildAnnotatedString {
     var cursor = 0
     for (match in INLINE_TOKEN_REGEX.findAll(input)) {
         if (match.range.first > cursor) {
@@ -513,10 +527,12 @@ private fun parseInlineMarkdown(
     if (cursor < input.length) {
         append(input.substring(cursor))
     }
+    }
 }
 
 private fun extractFirstUrl(text: String): String? {
-    val withoutCode = FENCED_CODE_REGEX.replace(text, " ")
+    if (!text.contains("http://") && !text.contains("https://")) return null
+    val withoutCode = if (text.contains("```")) FENCED_CODE_REGEX.replace(text, " ") else text
     val raw = URL_EXTRACT_REGEX.find(withoutCode)?.value ?: return null
     return raw.trimEnd('.', ',', ';', '!', '?')
 }
