@@ -199,7 +199,7 @@ fun GameVideoBubblesOverlay(
                     .clickable { LocalScreenRecorder.stopRecording(context) }
                     .testTag("game_screen_rec_pill"),
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xFFDC2626).copy(alpha = 0.94f),
+                color = com.example.ui.theme.NothingDarkTokens.nothingRed.copy(alpha = 0.94f),
                 shadowElevation = 6.dp
             ) {
                 Row(
@@ -236,7 +236,8 @@ fun GameVideoBubblesOverlay(
                     .clickable { VoiceCallManager.setHideAllRemoteVideo(false) }
                     .testTag("game_video_hidden_chip"),
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xFF14181F).copy(alpha = 0.90f),
+                color = com.example.ui.theme.NothingDarkTokens.surfaceGlass,
+                border = androidx.compose.foundation.BorderStroke(1.dp, com.example.ui.theme.NothingDarkTokens.hairline),
                 shadowElevation = 6.dp
             ) {
                 Row(
@@ -247,12 +248,15 @@ fun GameVideoBubblesOverlay(
                     Icon(
                         imageVector = Icons.Filled.VideocamOff,
                         contentDescription = null,
-                        tint = Color(0xFFF5B041),
+                        tint = com.example.ui.theme.NothingDarkTokens.nothingYellow,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "Video Hidden ($remoteCamCount cam) • Show",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = Color.White
                     )
                 }

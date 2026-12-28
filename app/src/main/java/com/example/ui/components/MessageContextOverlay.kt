@@ -70,7 +70,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.ui.theme.GeistSansFontFamily
 import com.example.data.ChatMessage
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
@@ -973,7 +973,7 @@ private fun FocusedSpotlightBubble(
                     Text(
                         text = message.senderName,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.SansSerif,
+                            fontFamily = GeistSansFontFamily,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
@@ -1066,7 +1066,7 @@ private fun SpotlightMetaStamp(
             Text(
                 text = stringResource(R.string.chats_edited_tag),
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = GeistSansFontFamily,
                     fontSize = 9.5.sp,
                     fontStyle = FontStyle.Italic
                 ),

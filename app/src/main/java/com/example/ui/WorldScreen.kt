@@ -51,7 +51,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -378,11 +377,7 @@ fun WorldScreen(
                 leadingIcon = Icons.Rounded.Search,
                 trailingContent = {
                     if (state.isSearchingRemote) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.primary
-                        )
+                        com.example.ui.components.NothingMatrixLoader(sizeDp = 18.dp)
                     } else if (state.searchQuery.isNotEmpty()) {
                         IconButton(
                             onClick = { onSearchQueryChange("") }
@@ -440,7 +435,8 @@ fun WorldScreen(
         ) {
             itemsIndexed(
                 items = worldFilterItems,
-                key = { _, item -> item.key }
+                key = { _, item -> item.key },
+                contentType = { _, _ -> "world_filter_pill" }
             ) { idx, item ->
                 val isSelected = idx == state.activeFilter.ordinal
                 Surface(

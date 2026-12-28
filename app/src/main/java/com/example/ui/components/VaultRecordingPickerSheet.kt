@@ -138,7 +138,7 @@ fun VaultRecordingPickerSheet(
                                     )
                                     Text(
                                         text = "${rec.gameType} • ${rec.formattedDuration} • ${rec.formattedSize} • ${rec.qualityBadge}",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                         color = colors.textSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis

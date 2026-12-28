@@ -36,7 +36,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,14 +47,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.NothingToggleSwitch
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
 import kotlinx.coroutines.delay
 
 /**
@@ -76,14 +76,20 @@ fun RecordingLivePill(
             delay(500L)
         }
     }
-    val pulse = rememberInfiniteTransition(label = "rec_pulse")
-    val dotAlpha by pulse.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
-        label = "rec_dot_alpha"
-    )
-    val crimson = Color(0xFFEF4444)
+    val dotAlpha = if (!state.isPaused) {
+        val pulse = rememberInfiniteTransition(label = "rec_pulse")
+        val animated by pulse.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+            label = "rec_dot_alpha"
+        )
+        animated
+    } else {
+        0.5f
+    }
+    val tokens = nothingTokensFor(MorganTheme.colors.isDark)
+    val crimson = tokens.nothingRed
 
     Surface(
         onClick = onStopClick,
@@ -102,7 +108,7 @@ fun RecordingLivePill(
             Box(
                 modifier = Modifier
                     .size(8.dp)
-                    .alpha(if (state.isPaused) 0.5f else dotAlpha)
+                    .alpha(dotAlpha)
                     .background(crimson, CircleShape)
             )
             Text(
@@ -110,14 +116,15 @@ fun RecordingLivePill(
                 else "REC ${formatRecordingDuration(elapsedMs)}",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    fontFeatureSettings = "tnum"
                 ),
-                color = crimson
+                color = if (MorganTheme.colors.isDark) tokens.nothingRedText else crimson
             )
             Icon(
                 imageVector = Icons.Rounded.StopCircle,
                 contentDescription = "Stop recording",
-                tint = crimson,
+                tint = if (MorganTheme.colors.isDark) tokens.nothingRedText else crimson,
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -133,7 +140,9 @@ fun RoomRecordingBanner(
     modifier: Modifier = Modifier
 ) {
     if (recorders.isEmpty()) return
-    val crimson = Color(0xFFEF4444)
+    val tokens = nothingTokensFor(MorganTheme.colors.isDark)
+    val crimson = tokens.nothingRed
+    val crimsonText = if (MorganTheme.colors.isDark) tokens.nothingRedText else crimson
     val label = if (recorders.size == 1) {
         "@${recorders.first().name.removePrefix("@")} is recording"
     } else {
@@ -153,13 +162,17 @@ fun RoomRecordingBanner(
             Icon(
                 imageVector = Icons.Rounded.GraphicEq,
                 contentDescription = null,
-                tint = crimson,
+                tint = crimsonText,
                 modifier = Modifier.size(13.dp)
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
-                color = crimson
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = crimsonText
             )
         }
     }
@@ -236,12 +249,15 @@ fun SaveRecordingSheet(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "${pending.captureMode.badge} • ${pending.quality.badge}",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
                             color = colors.textPrimary
                         )
                         Text(
                             text = "${formatRecordingDuration(pending.durationMs)} • ${formatRecordingBytes(pending.fileSizeBytes)} • Uncapped HQ",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = colors.textSecondary
                         )
                     }
@@ -266,9 +282,11 @@ fun SaveRecordingSheet(
                             color = colors.textSecondary
                         )
                     }
-                    Switch(
+                    NothingToggleSwitch(
                         checked = linkToMatch,
                         onCheckedChange = { linkToMatch = it },
+                        useRedAccent = colors.isNothing,
+                        tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode),
                         modifier = Modifier.testTag("save_recording_link_match_switch")
                     )
                 }

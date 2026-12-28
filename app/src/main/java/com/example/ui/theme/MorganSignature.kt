@@ -109,14 +109,50 @@ fun MorganLaunchSignature() {
                 translationY = (1f - reveal.value) * 10.dp.toPx()
             }, horizontalAlignment = Alignment.CenterHorizontally) {
             com.example.ui.components.MorganLogoBadge(size = 36.dp, cornerRadius = 10.dp)
-            Text("Morgan", color = if (launchColors.isCinematicTheme) launchColors.textPrimary else Color(0xFFFFF4DC), fontFamily = if (launchColors.isCinematicTheme) FontFamily.SansSerif else MorganEditorial,
-                fontSize = 44.sp, letterSpacing = (-1).sp)
+            Text(
+                text = "Morgan",
+                color = if (launchColors.isCinematicTheme) launchColors.textPrimary else Color(0xFFFFF4DC),
+                fontFamily = if (launchColors.isCinematicTheme) morganDisplayFont() else MorganEditorial,
+                fontSize = 44.sp,
+                letterSpacing = (-1).sp
+            )
         }
         if (!reduced) {
-            androidx.compose.material3.LinearProgressIndicator(
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                    .padding(bottom = 36.dp).size(92.dp, 2.dp),
-                color = if (launchColors.isCinematicTheme) launchColors.primary else Color(0xFFFFCD67), trackColor = Color(0x55FFFFFF))
+            val sweepTransition = rememberInfiniteTransition(label = "morgan_launch_sweep")
+            val sweep by sweepTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "morgan_launch_sweep_pos"
+            )
+            val barColor = if (launchColors.isCinematicTheme) launchColors.primary else Color(0xFFFFCD67)
+            val trackColor = Color.White.copy(alpha = 0.28f)
+            androidx.compose.foundation.Canvas(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 36.dp)
+                    .size(width = 96.dp, height = 2.5.dp)
+            ) {
+                val radius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f, size.height / 2f)
+                drawRoundRect(color = trackColor, cornerRadius = radius)
+                val segWidth = size.width * 0.36f
+                val left = (size.width + segWidth) * sweep - segWidth
+                val clampedLeft = left.coerceIn(0f, size.width)
+                val clampedRight = (left + segWidth).coerceIn(0f, size.width)
+                val activeW = clampedRight - clampedLeft
+                if (activeW > 0.5f) {
+                    drawRoundRect(
+                        color = barColor,
+                        topLeft = Offset(clampedLeft, 0f),
+                        size = androidx.compose.ui.geometry.Size(activeW, size.height),
+                        cornerRadius = radius
+                    )
+                }
+            }
         }
     }
 }
@@ -369,7 +405,7 @@ fun Modifier.morganHorizon(c: MorganColors): Modifier = if (c.isCinematicTheme) 
 /**
  * Unified atmospheric header backdrop shared across Home, World, Groups, and Profile.
  * Delegates to [TabHeaderArtwork] so all 4 tabs rotate once per app open across the
- * 6 original built-in themes restored from ARCANE-2.O and infine.
+ * 7 built-in themes (Crescent Sky, Doomsday, Naruto, Dune, LOTR, Inception, Nothing OS).
  */
 @Composable
 fun MorganTabHeaderBackdrop(

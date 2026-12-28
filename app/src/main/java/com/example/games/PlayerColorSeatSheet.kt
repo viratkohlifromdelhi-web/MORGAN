@@ -59,6 +59,7 @@ import com.example.ludo.LudoSeat
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.withTabularDigits
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -362,7 +363,7 @@ fun PlayerColorSeatSheet(
                                 ) {
                                     Text(
                                         text = seatOpt.label,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold).withTabularDigits(),
                                         color = if (seatOpt.isCurrent) colors.primary else colors.textPrimary
                                     )
                                     Text(
@@ -396,61 +397,114 @@ fun LudoMiniCornerPreview(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val isNothing = colors.isNothing
+    val nothingTokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
     val allowedSeats = LudoEngine.seatOrderForMaxPlayers(maxPlayers.coerceIn(2, 6))
     val isHex = maxPlayers >= 5
+    val occupiedCount = allowedSeats.count { seatInitials.containsKey(it) }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceElevated,
-        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.65f)),
+        color = if (isNothing) nothingTokens.surfaceCard else colors.surfaceElevated,
+        border = BorderStroke(1.dp, if (isNothing) nothingTokens.hairline else colors.hairline.copy(alpha = 0.65f)),
         modifier = modifier
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.size(54.dp), contentAlignment = Alignment.Center) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
+                    val boardR = CornerRadius(9.dp.toPx(), 9.dp.toPx())
+                    // Base plate + crisp machined hairline bezel
                     drawRoundRect(
-                        color = colors.surface,
+                        color = if (isNothing) nothingTokens.bgBase else colors.surface,
                         topLeft = Offset.Zero,
                         size = Size(w, h),
-                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                        cornerRadius = boardR
+                    )
+                    drawRoundRect(
+                        color = if (isNothing) nothingTokens.hairlineStrong else colors.hairline.copy(alpha = 0.7f),
+                        topLeft = Offset(0.5f, 0.5f),
+                        size = Size(w - 1f, h - 1f),
+                        cornerRadius = boardR,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
                     )
                     if (!isHex) {
-                        val cell = w * 0.40f
-                        val pad = w * 0.06f
+                        val cell = w * 0.37f
+                        val pad = w * 0.08f
                         val cornerPos = mapOf(
                             0 to Offset(pad, h - pad - cell), // Red bottom-left
                             1 to Offset(pad, pad),            // Green top-left
                             2 to Offset(w - pad - cell, pad), // Yellow top-right
                             3 to Offset(w - pad - cell, h - pad - cell) // Blue bottom-right
                         )
+                        // Subtle center cross track cue
+                        drawLine(
+                            color = colors.hairline.copy(alpha = 0.38f),
+                            start = Offset(w / 2f, pad),
+                            end = Offset(w / 2f, h - pad),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        drawLine(
+                            color = colors.hairline.copy(alpha = 0.38f),
+                            start = Offset(pad, h / 2f),
+                            end = Offset(w - pad, h / 2f),
+                            strokeWidth = 1.dp.toPx()
+                        )
                         cornerPos.forEach { (seatIdx, pt) ->
                             val enabled = seatIdx in allowedSeats
                             val occupied = seatInitials.containsKey(seatIdx)
                             val seatColor = LudoSeat.fromIndex(seatIdx).color
+                            val rCorner = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
                             drawRoundRect(
                                 color = when {
                                     occupied -> seatColor
-                                    enabled -> seatColor.copy(alpha = 0.28f)
-                                    else -> colors.hairline.copy(alpha = 0.2f)
+                                    enabled -> seatColor.copy(alpha = 0.24f)
+                                    else -> colors.hairline.copy(alpha = 0.16f)
                                 },
                                 topLeft = pt,
                                 size = Size(cell, cell),
-                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                                cornerRadius = rCorner
                             )
+                            if (occupied) {
+                                // Crisp inner bezel + center ready pip
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.45f),
+                                    topLeft = Offset(pt.x + 1f, pt.y + 1f),
+                                    size = Size(cell - 2f, cell - 2f),
+                                    cornerRadius = rCorner,
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.8.dp.toPx())
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    radius = cell * 0.16f,
+                                    center = Offset(pt.x + cell / 2f, pt.y + cell / 2f)
+                                )
+                            }
                         }
+                        // Center home diamond dot
+                        drawCircle(
+                            color = if (isNothing) nothingTokens.nothingRed else colors.accentGold,
+                            radius = w * 0.065f,
+                            center = Offset(w / 2f, h / 2f)
+                        )
                     } else {
                         val cx = w / 2f
                         val cy = h / 2f
                         val r = w * 0.34f
-                        val dotR = w * 0.12f
+                        val dotR = w * 0.115f
+                        drawCircle(
+                            color = colors.hairline.copy(alpha = 0.45f),
+                            radius = r,
+                            center = Offset(cx, cy),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.9.dp.toPx())
+                        )
                         for (i in 0 until 6) {
                             val angle = (-90.0 + i * 60.0) * PI / 180.0
                             val dx = (cx + cos(angle) * r).toFloat()
@@ -458,20 +512,70 @@ fun LudoMiniCornerPreview(
                             val seatColor = LudoSeat.fromIndex(i).color
                             val occupied = seatInitials.containsKey(i)
                             drawCircle(
-                                color = if (occupied) seatColor else seatColor.copy(alpha = 0.28f),
+                                color = if (occupied) seatColor else seatColor.copy(alpha = 0.24f),
                                 radius = dotR,
                                 center = Offset(dx, dy)
                             )
+                            if (occupied) {
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    radius = dotR,
+                                    center = Offset(dx, dy),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.9.dp.toPx())
+                                )
+                            }
                         }
+                        drawCircle(
+                            color = if (isNothing) nothingTokens.nothingRed else colors.accentGold,
+                            radius = w * 0.06f,
+                            center = Offset(cx, cy)
+                        )
                     }
                 }
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = if (isHex) "6-Corner Board Map" else "Corner & Color Map",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary
-                )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (isHex) "6-Corner Board Map" else "Corner & Color Map",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
+                        color = colors.textPrimary
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = if (occupiedCount == allowedSeats.size) {
+                            (if (isNothing) nothingTokens.nothingRed else colors.success).copy(alpha = 0.16f)
+                        } else {
+                            colors.surface
+                        },
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (occupiedCount == allowedSeats.size) {
+                                (if (isNothing) nothingTokens.nothingRed else colors.success).copy(alpha = 0.55f)
+                            } else {
+                                colors.hairline.copy(alpha = 0.7f)
+                            }
+                        )
+                    ) {
+                        Text(
+                            text = "$occupiedCount/${allowedSeats.size} READY",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.4.sp
+                            ).withTabularDigits(),
+                            color = if (occupiedCount == allowedSeats.size) {
+                                if (isNothing) nothingTokens.nothingRed else colors.success
+                            } else {
+                                colors.textSecondary
+                            },
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 val summary = allowedSeats.joinToString(" · ") { idx ->
                     val label = LudoSeat.fromIndex(idx).label
                     val who = seatInitials[idx]
@@ -479,7 +583,7 @@ fun LudoMiniCornerPreview(
                 }
                 Text(
                     text = summary,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp).withTabularDigits(),
                     color = colors.textSecondary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis

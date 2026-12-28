@@ -616,6 +616,36 @@ object SoloMusicPlayer {
         }
     }
 
+    /**
+     * Releases the singleton ExoPlayer instance cleanly to reclaim audio decoder resources.
+     * Safe to invoke from any thread; subsequent playback calls lazily recreate the player.
+     */
+    fun release() {
+        playbackGeneration.incrementAndGet()
+        activeTrackRef = null
+        activeSourceUsed = ""
+        activeIsRoomSynced = false
+        onRoomStatusCallback = null
+        voiceDuckActive = false
+        duckMultiplier = 1.0f
+        duckJob?.cancel()
+        duckJob = null
+        stopProgressTicker()
+        _progress.value = SoloPlaybackProgress()
+        val currentVolume = _state.value.volume
+        val keepMuted = _state.value.localMuted
+        _state.value = SoloPlaybackState(volume = currentVolume, localMuted = keepMuted)
+        mainScope.launch {
+            runCatching {
+                exoPlayer?.removeListener(playerListener)
+                exoPlayer?.stop()
+                exoPlayer?.clearMediaItems()
+                exoPlayer?.release()
+            }
+            exoPlayer = null
+        }
+    }
+
     private suspend fun resolveMediaUri(
         rawSource: String,
         sourceType: DjSourceType? = null

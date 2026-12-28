@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -577,10 +578,18 @@ fun StrikePitchGameScreen(
         }
     }
 
+    val arenaBackdrop = if (colors.isNothing) {
+        com.example.ui.theme.nothingTokensFor(colors.isDark).bgBase
+    } else if (colors.isDark) {
+        colors.canvas
+    } else {
+        Color(localStadium.turfAltHex).copy(alpha = 0.96f)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF04110B))
+            .background(arenaBackdrop)
             .safeCutoutTopPadding(extraTop = 6.dp)
             .navigationBarsPadding()
     ) {
@@ -598,7 +607,7 @@ fun StrikePitchGameScreen(
                 isSoloMode = isSoloMode,
                 roomDjState = roomDjState,
                 djPalette = djPalette,
-                isOnDarkSurface = true,
+                isOnDarkSurface = if (colors.isNothing) colors.isDark else true,
                 soundEnabled = soundEnabled,
                 hapticsEnabled = hapticsEnabled,
                 unreadChatCount = unreadChatCount,
@@ -779,10 +788,20 @@ fun StrikePitchGameScreen(
 
             // 3. Reconnecting / Opponent Grace Banner (non-blocking)
             if (!isSoloMode && (!isRealtimeConnected || !opponentConnected)) {
+                val bannerBg = if (colors.isNothing) {
+                    com.example.ui.theme.nothingTokensFor(colors.isDark).surfaceGlass
+                } else {
+                    colors.surfaceElevated.copy(alpha = 0.94f)
+                }
+                val bannerBorder = if (colors.isNothing) {
+                    com.example.ui.theme.nothingTokensFor(colors.isDark).nothingRed.copy(alpha = 0.65f)
+                } else {
+                    colors.accentGold.copy(alpha = 0.65f)
+                }
                 Surface(
                     shape = CircleShape,
-                    color = Color(0xCC2A1A14),
-                    border = BorderStroke(1.dp, colors.accentGold.copy(alpha = 0.65f)),
+                    color = bannerBg,
+                    border = BorderStroke(1.dp, bannerBorder),
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 ) {
                     Row(
@@ -790,15 +809,15 @@ fun StrikePitchGameScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        CircularProgressIndicator(color = colors.accentGold, strokeWidth = 2.dp, modifier = Modifier.size(12.dp))
+                        com.example.ui.components.NothingMatrixLoader(sizeDp = 14.dp)
                         Text(
                             text = if (!isRealtimeConnected) {
                                 "Reconnecting to match…"
                             } else {
                                 "Opponent reconnecting (${reconnectGraceSec}s grace)…"
                             },
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFFFFF3E0)
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
+                            color = colors.textPrimary
                         )
                     }
                 }
@@ -915,24 +934,31 @@ fun StrikePitchGameScreen(
                             tint = if (dashReady) Color(0xFF04130C) else Color(localStadium.accentHex),
                             modifier = Modifier.size(18.dp)
                         )
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val pct = (myDashCharge.coerceIn(0f, 1f) * 100f).toInt()
                             Text(
-                                text = if (dashReady) "DASH READY" else "CHARGING",
+                                text = if (dashReady) "DASH READY" else "CHARGE $pct%",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 10.sp
-                                ),
+                                ).withTabularDigits(),
                                 color = if (dashReady) Color(0xFF04130C) else colors.textPrimary
                             )
-                            LinearProgressIndicator(
-                                progress = { myDashCharge.coerceIn(0f, 1f) },
-                                color = if (dashReady) Color(0xFF04130C) else Color(localStadium.accentHex),
-                                trackColor = Color.Black.copy(alpha = 0.2f),
+                            Box(
                                 modifier = Modifier
-                                    .width(64.dp)
+                                    .width(68.dp)
                                     .height(3.dp)
                                     .clip(CircleShape)
-                            )
+                                    .background(Color.Black.copy(alpha = 0.24f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(myDashCharge.coerceIn(0f, 1f))
+                                        .clip(CircleShape)
+                                        .background(if (dashReady) Color(0xFF04130C) else Color(localStadium.accentHex))
+                                )
+                            }
                         }
                     }
                 }
@@ -1337,7 +1363,11 @@ fun StrikePitchGameScreen(
                         mediaUrl = if (isRemoteMedia) m.stickerId else "",
                         timestampMs = m.timestamp,
                         isSystem = m.isSystem,
-                        accentColorHex = if (m.senderUid == room?.meta?.hostUid) "#34D399" else "#FBBF24",
+                        accentColorHex = if (colors.isNothing) {
+                            if (m.senderUid == room?.meta?.hostUid) "#D71921" else "#A1A1A6"
+                        } else {
+                            if (m.senderUid == room?.meta?.hostUid) "#34D399" else "#FBBF24"
+                        },
                         photoUrl = sender?.avatarUrl.orEmpty()
                     )
                 }
@@ -1539,7 +1569,7 @@ private fun StrikePitchInGameChatOverlay(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(STRIKE_QUICK_BANTER) { banter ->
+                    items(STRIKE_QUICK_BANTER, key = { it }) { banter ->
                         Surface(
                             onClick = {
                                 FeedbackManager.playEmojiPop()

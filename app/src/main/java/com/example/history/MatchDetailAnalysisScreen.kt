@@ -38,11 +38,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,7 +52,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -65,7 +61,10 @@ import androidx.compose.ui.unit.sp
 import com.example.audio.VaultRecordingItem
 import com.example.audio.VaultRecordingRepository
 import com.example.data.FeedbackManager
+import com.example.ui.components.HardwareProgressBar
+import com.example.ui.components.NothingMatrixLoader
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
 import kotlinx.coroutines.delay
 
 /**
@@ -140,7 +139,7 @@ fun MatchDetailAnalysisScreen(
                 )
                 Text(
                     text = "${match.modeEnum.label} • ${match.formattedDuration} • ${match.resultReason.ifBlank { "Finished" }}",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -275,53 +274,76 @@ private fun KeyAnalysisTabContent(
                     val maxScore = match.players.maxOfOrNull { it.score }?.coerceAtLeast(1) ?: 1
                     match.players.sortedBy { it.rank }.forEach { player ->
                         val ratio = (player.score.toFloat() / maxScore.toFloat()).coerceIn(0.08f, 1f)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
+                        val rankTint = when {
+                            player.isWinner -> colors.accentGold
+                            player.rank == 2 -> colors.textPrimary
+                            else -> colors.textSecondary
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (player.isWinner) colors.accentGold.copy(alpha = 0.08f) else colors.surfaceElevated.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (player.isWinner) colors.accentGold.copy(alpha = 0.38f) else colors.hairline.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Text(
-                                    text = "#${player.rank}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = if (player.isWinner) colors.accentGold else colors.textSecondary,
-                                    modifier = Modifier.width(28.dp)
-                                )
-                                Text(
-                                    text = player.labelName,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.textPrimary,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (player.isWinner) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.EmojiEvents,
-                                        contentDescription = "Winner",
-                                        tint = colors.accentGold,
-                                        modifier = Modifier.size(16.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "#${player.rank}",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = rankTint,
+                                        modifier = Modifier.width(28.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = player.labelName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (player.isWinner) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.EmojiEvents,
+                                            contentDescription = "Winner",
+                                            tint = colors.accentGold,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = when (match.gameEnum) {
+                                            MatchGameType.CHESS -> if (player.isWinner) "Winner" else if (match.isDraw) "Draw" else "—"
+                                            else -> "${player.score} pts"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = if (player.isWinner) colors.accentGold else colors.textSecondary
+                                    )
                                 }
-                                Text(
-                                    text = when (match.gameEnum) {
-                                        MatchGameType.CHESS -> if (player.isWinner) "Winner" else if (match.isDraw) "Draw" else "—"
-                                        else -> "${player.score} pts"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.textSecondary
-                                )
-                            }
-                            if (match.gameEnum != MatchGameType.CHESS) {
-                                LinearProgressIndicator(
-                                    progress = { ratio },
-                                    color = if (player.isWinner) colors.accentGold else colors.primary,
-                                    trackColor = colors.hairline.copy(alpha = 0.45f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                )
+                                if (match.gameEnum != MatchGameType.CHESS) {
+                                    HardwareProgressBar(
+                                        progress = ratio,
+                                        fillColor = if (player.isWinner) colors.accentGold else colors.primary,
+                                        trackColor = colors.hairline.copy(alpha = 0.45f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -387,7 +409,7 @@ private fun KeyAnalysisTabContent(
                                         )
                                         Text(
                                             text = "by @${rec.recordedByUsername} • ${rec.formattedDuration} • ${rec.qualityBadge}",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                             color = colors.textSecondary
                                         )
                                     }
@@ -402,6 +424,7 @@ private fun KeyAnalysisTabContent(
         // Highlights grid
         if (match.highlights.isNotEmpty()) {
             item {
+                val tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -411,8 +434,8 @@ private fun KeyAnalysisTabContent(
                     match.highlights.forEach { h ->
                         val tint = when (h.tone) {
                             "gold" -> colors.accentGold
-                            "emerald" -> Color(0xFF10B981)
-                            "crimson" -> Color(0xFFEF4444)
+                            "emerald" -> tokens.sageGreenTint
+                            "crimson" -> colors.danger
                             else -> colors.primary
                         }
                         Surface(
@@ -433,13 +456,19 @@ private fun KeyAnalysisTabContent(
                                 )
                                 Text(
                                     text = h.value,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
                                     color = tint,
                                     maxLines = 1
                                 )
                                 Text(
                                     text = h.summary,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontFeatureSettings = "tnum"
+                                    ),
                                     color = colors.textSecondary,
                                     maxLines = 1
                                 )
@@ -533,7 +562,13 @@ private fun ReplayTimelineTabContent(
     val colors = MorganTheme.colors
     if (isLoading) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = colors.primary)
+            NothingMatrixLoader(
+                sizeDp = 30.dp,
+                tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode).copy(
+                    nothingRed = colors.primary,
+                    dotMatrixActive = colors.primary
+                )
+            )
         }
         return
     }
@@ -582,7 +617,7 @@ private fun ReplayTimelineTabContent(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (isChessWithFen) {
-            item {
+            item(key = "chess_replay_board", contentType = "chess_replay_board") {
                 val activeFen = events.getOrNull(chessStepIndex)?.fenAfter.orEmpty()
                     .ifBlank { "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -629,29 +664,62 @@ private fun ReplayTimelineTabContent(
                     }
                     Text(
                         text = "Move ${chessStepIndex + 1}/${events.size}: ${events.getOrNull(chessStepIndex)?.summary.orEmpty()}",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = colors.textPrimary
                     )
                 }
             }
         } else {
-            item {
+            item(key = "event_filter_strip", contentType = "event_filter_strip") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !keyMomentsOnly,
+                    Surface(
                         onClick = { keyMomentsOnly = false },
-                        label = { Text("All Events (${events.size})") }
-                    )
-                    FilterChip(
-                        selected = keyMomentsOnly,
+                        shape = CircleShape,
+                        color = if (!keyMomentsOnly) colors.primary.copy(alpha = 0.16f) else colors.surface,
+                        border = BorderStroke(1.dp, if (!keyMomentsOnly) colors.primary else colors.hairline.copy(alpha = 0.65f)),
+                        modifier = Modifier.heightIn(min = 40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                            Text(
+                                text = "All Events (${events.size})",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (!keyMomentsOnly) FontWeight.Bold else FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (!keyMomentsOnly) colors.primary else colors.textPrimary
+                            )
+                        }
+                    }
+                    Surface(
                         onClick = { keyMomentsOnly = true },
-                        label = { Text("Key Moments (${events.count { it.isKeyMoment }})") }
-                    )
+                        shape = CircleShape,
+                        color = if (keyMomentsOnly) colors.primary.copy(alpha = 0.16f) else colors.surface,
+                        border = BorderStroke(1.dp, if (keyMomentsOnly) colors.primary else colors.hairline.copy(alpha = 0.65f)),
+                        modifier = Modifier.heightIn(min = 40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                            Text(
+                                text = "Key Moments (${events.count { it.isKeyMoment }})",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (keyMomentsOnly) FontWeight.Bold else FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (keyMomentsOnly) colors.primary else colors.textPrimary
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        items(filteredEvents, key = { it.seq }) { ev ->
+        items(
+            items = filteredEvents,
+            key = { it.seq },
+            contentType = { "replay_event_row" }
+        ) { ev ->
             val isActiveStep = isChessWithFen && events.getOrNull(chessStepIndex)?.seq == ev.seq
             Surface(
                 onClick = {
@@ -680,9 +748,12 @@ private fun ReplayTimelineTabContent(
                 ) {
                     Text(
                         text = "#${ev.seq}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = if (ev.isKeyMoment) colors.accentGold else colors.textSecondary,
-                        modifier = Modifier.width(30.dp)
+                        modifier = Modifier.width(34.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(

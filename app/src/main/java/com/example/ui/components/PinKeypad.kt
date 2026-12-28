@@ -288,7 +288,10 @@ private fun TactileKeypadButton(
         animationSpec = tween(140),
         label = "keypad_border"
     )
-    val nothingTokens = com.example.ui.theme.nothingTokensFor(isDark)
+    val nothingTokens = com.example.ui.theme.nothingTokensFor(
+        isDark = isDark,
+        accentMode = MorganTheme.appearanceStudio.accentMode
+    )
     val haloElevation by animateDpAsState(
         targetValue = if (isPressed && enabled && !colors.isNothing) 12.dp else 0.dp,
         animationSpec = tween(120),
@@ -300,16 +303,35 @@ private fun TactileKeypadButton(
         colors.isNothing -> nothingTokens.surfaceCard
         isSpecial && isDark -> Color.White.copy(alpha = 0.045f)
         isSpecial && !isDark -> Color.Black.copy(alpha = 0.035f)
-        isDark -> Color(0xFF1A1818)
-        else -> Color(0xFFFFFFFF).copy(alpha = 0.86f)
+        isDark -> colors.surfaceElevated
+        else -> colors.surface.copy(alpha = 0.92f)
+    }
+    val bottomRestingBg = when {
+        colors.isNothing -> restingBg
+        isDark -> colors.surface
+        else -> colors.surfaceElevated
     }
     val pressedBg = if (colors.isNothing) nothingTokens.surfaceElevated else accentColor.copy(alpha = if (isDark) 0.24f else 0.15f)
     val backgroundBrush = Brush.verticalGradient(
         colors = listOf(
             if (isPressed && enabled) pressedBg else if (isDark) restingBg.copy(alpha = 0.96f) else restingBg,
-            if (isPressed && enabled) pressedBg.copy(alpha = 0.88f) else if (colors.isNothing) restingBg else if (isDark) Color(0xFF131111) else Color(0xFFF3ECE2)
+            if (isPressed && enabled) pressedBg.copy(alpha = 0.88f) else bottomRestingBg
         )
     )
+    val bevelBorderBrush = remember(isPressed, enabled, isSpecial, isDark, accentColor, borderColor) {
+        if (isPressed && enabled) {
+            Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.85f), accentColor.copy(alpha = 0.55f)))
+        } else if (isSpecial) {
+            Brush.verticalGradient(listOf(borderColor, borderColor.copy(alpha = borderColor.alpha * 0.6f)))
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    if (isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.88f),
+                    if (isDark) Color.Black.copy(alpha = 0.35f) else borderColor
+                )
+            )
+        }
+    }
 
     val textColor = colors.textPrimary.copy(alpha = if (enabled) 1f else 0.42f)
     val subColor = colors.textSecondary.copy(alpha = if (enabled) 0.78f else 0.34f)
@@ -331,7 +353,8 @@ private fun TactileKeypadButton(
             .clip(CircleShape)
             .background(backgroundBrush)
             .border(
-                border = BorderStroke(if (isPressed && enabled) 1.5.dp else 1.dp, borderColor),
+                width = if (isPressed && enabled) 1.5.dp else 1.dp,
+                brush = bevelBorderBrush,
                 shape = CircleShape
             )
             .alpha(if (enabled || isSpecial) 1f else 0.55f)

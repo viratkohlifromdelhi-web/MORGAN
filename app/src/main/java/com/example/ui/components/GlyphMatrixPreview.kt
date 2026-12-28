@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.example.data.GlyphPatternPreset
 import com.example.ui.theme.GeistSansFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.NothingPaletteTokens
@@ -82,31 +83,56 @@ fun GlyphMatrixIcon(
     isLiveRed: Boolean = false,
     sizeDp: Dp = 36.dp,
     cornerRadius: Dp = 10.dp,
-    tokens: NothingPaletteTokens = nothingTokensFor(MorganTheme.colors.isDark)
+    tokens: NothingPaletteTokens = nothingTokensFor(MorganTheme.colors.isDark),
+    glyphPatternPreset: GlyphPatternPreset = MorganTheme.appearanceStudio.glyphPattern,
+    glyphIntensity: Float = MorganTheme.appearanceStudio.glyphIntensity
 ) {
-    val transition = rememberInfiniteTransition(label = "glyph_matrix_icon")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "glyph_phase"
-    )
-    val pulse by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glyph_pulse"
-    )
+    val clampedIntensity = glyphIntensity.coerceIn(0.2f, 1f)
+    val shouldAnimate = glyphPatternPreset != GlyphPatternPreset.OFF && (
+        isLiveRed ||
+            pattern == GlyphPattern.TYPING ||
+            pattern == GlyphPattern.AUDIO_PLAYING ||
+            pattern == GlyphPattern.CALL_EVENT ||
+            pattern == GlyphPattern.APP_UPDATE ||
+            (glyphPatternPreset == GlyphPatternPreset.MATRIX_WAVE && pattern != GlyphPattern.IDLE)
+        )
+    val phase: Float
+    val pulse: Float
+    if (shouldAnimate) {
+        val transition = rememberInfiniteTransition(label = "glyph_matrix_icon")
+        val animatedPhase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "glyph_phase"
+        )
+        val animatedPulse by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "glyph_pulse"
+        )
+        phase = animatedPhase
+        pulse = animatedPulse
+    } else {
+        phase = 0f
+        pulse = 0.72f
+    }
 
     val housingShape = RoundedCornerShape(cornerRadius)
     val housingBg = if (tokens.isDark) Color(0xFF060607) else Color(0xFFE7E7E1)
-    val rimColor = if (isLiveRed) tokens.nothingRed.copy(alpha = 0.36f) else tokens.hairline
+    val rimColor = if (isLiveRed && glyphPatternPreset != GlyphPatternPreset.OFF) {
+        tokens.nothingRed.copy(alpha = 0.36f * clampedIntensity)
+    } else {
+        tokens.hairline
+    }
+    val frame = remember(pattern, gameKind) { glyphBitmaskFor(pattern, gameKind) }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -122,7 +148,6 @@ fun GlyphMatrixIcon(
             val cellW = size.width / grid
             val cellH = size.height / grid
             val baseR = (minOf(cellW, cellH) * 0.34f).coerceAtLeast(1.1.dp.toPx())
-            val frame = glyphBitmaskFor(pattern, gameKind)
 
             for (r in 0 until grid) {
                 for (c in 0 until grid) {
@@ -136,73 +161,110 @@ fun GlyphMatrixIcon(
                         center = Offset(cx, cy)
                     )
 
-                    val (litAlpha, litColor, radiusScale) = when (pattern) {
-                        GlyphPattern.TYPING -> {
-                            if (r == 3 && c in 1..5) {
-                                val wave = ((phase * 6f) - (c - 1)).let { d ->
-                                    val wrapped = ((d % 6f) + 6f) % 6f
-                                    (1f - abs(wrapped - 1f)).coerceIn(0f, 1f)
-                                }
-                                val isLead = wave > 0.65f
-                                Triple(
-                                    0.25f + wave * 0.75f,
-                                    if (isLead) tokens.nothingRed else tokens.dotMatrixActive,
-                                    0.95f + wave * 0.25f
+                    val (rawAlpha, litColor, radiusScale) = when (glyphPatternPreset) {
+                        GlyphPatternPreset.OFF -> {
+                            if (r == 3 && c == 3) {
+                                Triple(0.22f, tokens.dotMatrixInactive, 0.9f)
+                            } else {
+                                Triple(0f, Color.Transparent, 1f)
+                            }
+                        }
+                        GlyphPatternPreset.MINIMAL_DOT -> {
+                            val isCenter = r == 3 && c == 3
+                            val isHalo = (r == 3 && (c == 2 || c == 4)) || (c == 3 && (r == 2 || r == 4))
+                            when {
+                                isCenter && isLiveRed -> Triple(pulse.coerceAtLeast(0.7f), tokens.nothingRed, 1.32f)
+                                isCenter -> Triple(0.85f, tokens.dotMatrixActive, 1.2f)
+                                isHalo && isLiveRed -> Triple(0.28f * pulse, tokens.nothingRed, 0.95f)
+                                else -> Triple(0f, Color.Transparent, 1f)
+                            }
+                        }
+                        GlyphPatternPreset.MATRIX_WAVE -> {
+                            val waveCenter = 3f + sin((phase * 2f * Math.PI + c * 0.9).toDouble()).toFloat() * 1.45f
+                            val dist = abs(r - waveCenter)
+                            when {
+                                dist < 0.75f -> Triple(
+                                    0.95f,
+                                    if (isLiveRed && c == 3) tokens.nothingRed else tokens.dotMatrixActive,
+                                    1.08f
                                 )
-                            } else Triple(0f, Color.Transparent, 1f)
+                                dist < 1.35f -> Triple(
+                                    0.38f,
+                                    if (isLiveRed) tokens.nothingRed else tokens.dotMatrixActive,
+                                    0.9f
+                                )
+                                else -> Triple(0f, Color.Transparent, 1f)
+                            }
                         }
-                        GlyphPattern.AUDIO_PLAYING -> {
-                            val colAmp = (0.35f + 0.65f * ((sin((phase * 2f * Math.PI + c * 0.95).toDouble()).toFloat()) * 0.5f + 0.5f))
-                            val litRows = (colAmp * 6f).toInt().coerceIn(1, 6)
-                            val rowFromBottom = (grid - 1) - r
-                            when {
-                                rowFromBottom < litRows -> {
-                                    val isPeak = rowFromBottom == litRows - 1 && litRows >= 5
+                        GlyphPatternPreset.AUTO -> when (pattern) {
+                            GlyphPattern.TYPING -> {
+                                if (r == 3 && c in 1..5) {
+                                    val wave = ((phase * 6f) - (c - 1)).let { d ->
+                                        val wrapped = ((d % 6f) + 6f) % 6f
+                                        (1f - abs(wrapped - 1f)).coerceIn(0f, 1f)
+                                    }
+                                    val isLead = wave > 0.65f
                                     Triple(
-                                        1f,
-                                        if (isPeak) tokens.nothingRed else tokens.dotMatrixActive,
-                                        1.05f
+                                        0.25f + wave * 0.75f,
+                                        if (isLead) tokens.nothingRed else tokens.dotMatrixActive,
+                                        0.95f + wave * 0.25f
                                     )
+                                } else Triple(0f, Color.Transparent, 1f)
+                            }
+                            GlyphPattern.AUDIO_PLAYING -> {
+                                val colAmp = (0.35f + 0.65f * ((sin((phase * 2f * Math.PI + c * 0.95).toDouble()).toFloat()) * 0.5f + 0.5f))
+                                val litRows = (colAmp * 6f).toInt().coerceIn(1, 6)
+                                val rowFromBottom = (grid - 1) - r
+                                when {
+                                    rowFromBottom < litRows -> {
+                                        val isPeak = rowFromBottom == litRows - 1 && litRows >= 5
+                                        Triple(
+                                            1f,
+                                            if (isPeak) tokens.nothingRed else tokens.dotMatrixActive,
+                                            1.05f
+                                        )
+                                    }
+                                    else -> Triple(0f, Color.Transparent, 1f)
                                 }
-                                else -> Triple(0f, Color.Transparent, 1f)
                             }
-                        }
-                        GlyphPattern.IDLE -> {
-                            val isCenterDot = r == 3 && c == 3
-                            val isCrossNeighbor = (r == 3 && (c == 2 || c == 4)) || (c == 3 && (r == 2 || r == 4))
-                            when {
-                                isCenterDot -> Triple(0.35f + 0.45f * pulse, tokens.dotMatrixActive, 1.05f)
-                                isCrossNeighbor -> Triple(0.18f + 0.18f * pulse, tokens.dotMatrixActive, 0.9f)
-                                else -> Triple(0f, Color.Transparent, 1f)
+                            GlyphPattern.IDLE -> {
+                                val isCenterDot = r == 3 && c == 3
+                                val isCrossNeighbor = (r == 3 && (c == 2 || c == 4)) || (c == 3 && (r == 2 || r == 4))
+                                when {
+                                    isCenterDot -> Triple(0.35f + 0.45f * pulse, tokens.dotMatrixActive, 1.05f)
+                                    isCrossNeighbor -> Triple(0.18f + 0.18f * pulse, tokens.dotMatrixActive, 0.9f)
+                                    else -> Triple(0f, Color.Transparent, 1f)
+                                }
                             }
-                        }
-                        GlyphPattern.CALL_EVENT -> {
-                            val ringSweep = (r == 0 || r == 6 || c == 0 || c == 6)
-                            when {
-                                code == 2 -> Triple(pulse, tokens.nothingRed, 1.12f)
-                                code == 1 -> Triple(0.95f, tokens.dotMatrixActive, 1.04f)
-                                ringSweep && (c + r) % 2 == 0 -> Triple(0.25f * pulse, tokens.nothingRed, 0.85f)
-                                else -> Triple(0f, Color.Transparent, 1f)
+                            GlyphPattern.CALL_EVENT -> {
+                                val ringSweep = (r == 0 || r == 6 || c == 0 || c == 6)
+                                when {
+                                    code == 2 -> Triple(pulse, tokens.nothingRed, 1.12f)
+                                    code == 1 -> Triple(0.95f, tokens.dotMatrixActive, 1.04f)
+                                    ringSweep && (c + r) % 2 == 0 -> Triple(0.25f * pulse, tokens.nothingRed, 0.85f)
+                                    else -> Triple(0f, Color.Transparent, 1f)
+                                }
                             }
-                        }
-                        GlyphPattern.APP_UPDATE -> {
-                            val arrowShift = ((phase * 3f).toInt()) % 3
-                            val isMovingTip = r == (4 - arrowShift).coerceIn(1, 4) && c == 3
-                            when {
-                                code == 2 || isMovingTip -> Triple(pulse.coerceAtLeast(0.75f), tokens.nothingRed, 1.12f)
-                                code == 1 -> Triple(0.92f, tokens.dotMatrixActive, 1.04f)
-                                else -> Triple(0f, Color.Transparent, 1f)
+                            GlyphPattern.APP_UPDATE -> {
+                                val arrowShift = ((phase * 3f).toInt()) % 3
+                                val isMovingTip = r == (4 - arrowShift).coerceIn(1, 4) && c == 3
+                                when {
+                                    code == 2 || isMovingTip -> Triple(pulse.coerceAtLeast(0.75f), tokens.nothingRed, 1.12f)
+                                    code == 1 -> Triple(0.92f, tokens.dotMatrixActive, 1.04f)
+                                    else -> Triple(0f, Color.Transparent, 1f)
+                                }
                             }
-                        }
-                        else -> {
-                            when (code) {
-                                2 -> Triple(if (isLiveRed) pulse.coerceAtLeast(0.7f) else 0.95f, tokens.nothingRed, 1.14f)
-                                1 -> Triple(0.96f, tokens.dotMatrixActive, 1.04f)
-                                else -> Triple(0f, Color.Transparent, 1f)
+                            else -> {
+                                when (code) {
+                                    2 -> Triple(if (isLiveRed) pulse.coerceAtLeast(0.7f) else 0.95f, tokens.nothingRed, 1.14f)
+                                    1 -> Triple(0.96f, tokens.dotMatrixActive, 1.04f)
+                                    else -> Triple(0f, Color.Transparent, 1f)
+                                }
                             }
                         }
                     }
 
+                    val litAlpha = (rawAlpha * clampedIntensity).coerceIn(0f, 1f)
                     if (litAlpha > 0f) {
                         drawCircle(
                             color = litColor.copy(alpha = litAlpha),
@@ -216,104 +278,126 @@ fun GlyphMatrixIcon(
     }
 }
 
+private val BITMASK_MESSAGE: Array<IntArray> = arrayOf(
+    intArrayOf(0, 1, 1, 1, 1, 2, 0),
+    intArrayOf(1, 0, 0, 0, 0, 2, 1),
+    intArrayOf(1, 0, 1, 1, 1, 0, 1),
+    intArrayOf(1, 0, 1, 1, 0, 0, 1),
+    intArrayOf(1, 1, 0, 1, 1, 1, 0),
+    intArrayOf(0, 1, 1, 0, 0, 0, 0),
+    intArrayOf(0, 1, 0, 0, 0, 0, 0)
+)
+
+private val BITMASK_LOCKED_MESSAGE: Array<IntArray> = arrayOf(
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(0, 1, 0, 0, 0, 1, 0),
+    intArrayOf(0, 1, 0, 0, 0, 1, 0),
+    intArrayOf(1, 1, 1, 1, 1, 1, 1),
+    intArrayOf(1, 1, 1, 2, 1, 1, 1),
+    intArrayOf(1, 1, 1, 2, 1, 1, 1),
+    intArrayOf(0, 1, 1, 1, 1, 1, 0)
+)
+
+private val BITMASK_LOCKED_CALL: Array<IntArray> = arrayOf(
+    intArrayOf(0, 0, 2, 2, 2, 0, 0),
+    intArrayOf(0, 2, 0, 0, 0, 2, 0),
+    intArrayOf(0, 1, 0, 0, 0, 1, 0),
+    intArrayOf(1, 1, 1, 1, 1, 1, 1),
+    intArrayOf(1, 1, 1, 2, 1, 1, 1),
+    intArrayOf(1, 1, 0, 2, 0, 1, 1),
+    intArrayOf(0, 1, 1, 1, 1, 1, 0)
+)
+
+private val BITMASK_CALL_EVENT: Array<IntArray> = arrayOf(
+    intArrayOf(0, 2, 2, 0, 0, 0, 0),
+    intArrayOf(0, 1, 1, 0, 0, 0, 0),
+    intArrayOf(0, 1, 0, 0, 0, 0, 0),
+    intArrayOf(0, 1, 1, 0, 0, 0, 0),
+    intArrayOf(0, 0, 1, 1, 0, 0, 0),
+    intArrayOf(0, 0, 0, 1, 1, 1, 2),
+    intArrayOf(0, 0, 0, 0, 1, 2, 2)
+)
+
+private val BITMASK_APP_UPDATE: Array<IntArray> = arrayOf(
+    intArrayOf(0, 0, 0, 2, 0, 0, 0),
+    intArrayOf(0, 0, 1, 2, 1, 0, 0),
+    intArrayOf(0, 1, 0, 1, 0, 1, 0),
+    intArrayOf(0, 0, 0, 1, 0, 0, 0),
+    intArrayOf(0, 0, 0, 1, 0, 0, 0),
+    intArrayOf(0, 1, 1, 1, 1, 1, 0),
+    intArrayOf(1, 1, 1, 2, 1, 1, 1)
+)
+
+private val BITMASK_GAME_CHESS: Array<IntArray> = arrayOf(
+    intArrayOf(0, 0, 1, 2, 1, 0, 0),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(0, 0, 0, 1, 0, 0, 0),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(0, 1, 1, 1, 1, 1, 0),
+    intArrayOf(1, 1, 1, 2, 1, 1, 1)
+)
+
+private val BITMASK_GAME_DOTS: Array<IntArray> = arrayOf(
+    intArrayOf(1, 0, 1, 0, 1, 0, 1),
+    intArrayOf(0, 0, 0, 0, 0, 0, 0),
+    intArrayOf(1, 0, 2, 2, 2, 0, 1),
+    intArrayOf(0, 0, 2, 0, 2, 0, 0),
+    intArrayOf(1, 0, 2, 2, 2, 0, 1),
+    intArrayOf(0, 0, 0, 0, 0, 0, 0),
+    intArrayOf(1, 0, 1, 0, 1, 0, 1)
+)
+
+private val BITMASK_GAME_SNAKES: Array<IntArray> = arrayOf(
+    intArrayOf(0, 1, 1, 1, 1, 2, 0),
+    intArrayOf(0, 0, 0, 0, 0, 1, 0),
+    intArrayOf(0, 1, 1, 1, 1, 1, 0),
+    intArrayOf(0, 1, 0, 0, 0, 0, 0),
+    intArrayOf(0, 1, 1, 1, 1, 1, 0),
+    intArrayOf(0, 0, 0, 0, 0, 1, 0),
+    intArrayOf(0, 2, 1, 1, 1, 1, 0)
+)
+
+private val BITMASK_GAME_STRIKE: Array<IntArray> = arrayOf(
+    intArrayOf(0, 0, 0, 1, 0, 0, 0),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(0, 1, 0, 2, 0, 1, 0),
+    intArrayOf(1, 1, 2, 2, 2, 1, 1),
+    intArrayOf(0, 1, 0, 2, 0, 1, 0),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(0, 0, 0, 1, 0, 0, 0)
+)
+
+private val BITMASK_GAME_LUDO: Array<IntArray> = arrayOf(
+    intArrayOf(0, 1, 1, 1, 1, 1, 0),
+    intArrayOf(1, 0, 0, 0, 0, 0, 1),
+    intArrayOf(1, 0, 1, 0, 1, 0, 1),
+    intArrayOf(1, 0, 0, 2, 0, 0, 1),
+    intArrayOf(1, 0, 1, 0, 1, 0, 1),
+    intArrayOf(1, 0, 0, 0, 0, 0, 1),
+    intArrayOf(0, 1, 1, 1, 1, 1, 0)
+)
+
+private val BITMASK_EMPTY: Array<IntArray> = Array(7) { IntArray(7) }
+
 /**
  * 7×7 bitmasks: `0` = unlit pocket, `1` = ink LED, `2` = `#D71921` Nothing Red accent LED.
  */
 private fun glyphBitmaskFor(pattern: GlyphPattern, gameKind: GlyphGameKind?): Array<IntArray> =
     when (pattern) {
-        GlyphPattern.MESSAGE -> arrayOf(
-            intArrayOf(0, 1, 1, 1, 1, 2, 0),
-            intArrayOf(1, 0, 0, 0, 0, 2, 1),
-            intArrayOf(1, 0, 1, 1, 1, 0, 1),
-            intArrayOf(1, 0, 1, 1, 0, 0, 1),
-            intArrayOf(1, 1, 0, 1, 1, 1, 0),
-            intArrayOf(0, 1, 1, 0, 0, 0, 0),
-            intArrayOf(0, 1, 0, 0, 0, 0, 0)
-        )
-        GlyphPattern.LOCKED_MESSAGE -> arrayOf(
-            intArrayOf(0, 0, 1, 1, 1, 0, 0),
-            intArrayOf(0, 1, 0, 0, 0, 1, 0),
-            intArrayOf(0, 1, 0, 0, 0, 1, 0),
-            intArrayOf(1, 1, 1, 1, 1, 1, 1),
-            intArrayOf(1, 1, 1, 2, 1, 1, 1),
-            intArrayOf(1, 1, 1, 2, 1, 1, 1),
-            intArrayOf(0, 1, 1, 1, 1, 1, 0)
-        )
-        GlyphPattern.LOCKED_CALL -> arrayOf(
-            intArrayOf(0, 0, 2, 2, 2, 0, 0),
-            intArrayOf(0, 2, 0, 0, 0, 2, 0),
-            intArrayOf(0, 1, 0, 0, 0, 1, 0),
-            intArrayOf(1, 1, 1, 1, 1, 1, 1),
-            intArrayOf(1, 1, 1, 2, 1, 1, 1),
-            intArrayOf(1, 1, 0, 2, 0, 1, 1),
-            intArrayOf(0, 1, 1, 1, 1, 1, 0)
-        )
-        GlyphPattern.CALL_EVENT -> arrayOf(
-            intArrayOf(0, 2, 2, 0, 0, 0, 0),
-            intArrayOf(0, 1, 1, 0, 0, 0, 0),
-            intArrayOf(0, 1, 0, 0, 0, 0, 0),
-            intArrayOf(0, 1, 1, 0, 0, 0, 0),
-            intArrayOf(0, 0, 1, 1, 0, 0, 0),
-            intArrayOf(0, 0, 0, 1, 1, 1, 2),
-            intArrayOf(0, 0, 0, 0, 1, 2, 2)
-        )
-        GlyphPattern.APP_UPDATE -> arrayOf(
-            intArrayOf(0, 0, 0, 2, 0, 0, 0),
-            intArrayOf(0, 0, 1, 2, 1, 0, 0),
-            intArrayOf(0, 1, 0, 1, 0, 1, 0),
-            intArrayOf(0, 0, 0, 1, 0, 0, 0),
-            intArrayOf(0, 0, 0, 1, 0, 0, 0),
-            intArrayOf(0, 1, 1, 1, 1, 1, 0),
-            intArrayOf(1, 1, 1, 2, 1, 1, 1)
-        )
+        GlyphPattern.MESSAGE -> BITMASK_MESSAGE
+        GlyphPattern.LOCKED_MESSAGE -> BITMASK_LOCKED_MESSAGE
+        GlyphPattern.LOCKED_CALL -> BITMASK_LOCKED_CALL
+        GlyphPattern.CALL_EVENT -> BITMASK_CALL_EVENT
+        GlyphPattern.APP_UPDATE -> BITMASK_APP_UPDATE
         GlyphPattern.GAME_INVITE -> when (gameKind) {
-            GlyphGameKind.CHESS -> arrayOf(
-                intArrayOf(0, 0, 1, 2, 1, 0, 0),
-                intArrayOf(0, 0, 1, 1, 1, 0, 0),
-                intArrayOf(0, 0, 0, 1, 0, 0, 0),
-                intArrayOf(0, 0, 1, 1, 1, 0, 0),
-                intArrayOf(0, 0, 1, 1, 1, 0, 0),
-                intArrayOf(0, 1, 1, 1, 1, 1, 0),
-                intArrayOf(1, 1, 1, 2, 1, 1, 1)
-            )
-            GlyphGameKind.DOTS -> arrayOf(
-                intArrayOf(1, 0, 1, 0, 1, 0, 1),
-                intArrayOf(0, 0, 0, 0, 0, 0, 0),
-                intArrayOf(1, 0, 2, 2, 2, 0, 1),
-                intArrayOf(0, 0, 2, 0, 2, 0, 0),
-                intArrayOf(1, 0, 2, 2, 2, 0, 1),
-                intArrayOf(0, 0, 0, 0, 0, 0, 0),
-                intArrayOf(1, 0, 1, 0, 1, 0, 1)
-            )
-            GlyphGameKind.SNAKES -> arrayOf(
-                intArrayOf(0, 1, 1, 1, 1, 2, 0),
-                intArrayOf(0, 0, 0, 0, 0, 1, 0),
-                intArrayOf(0, 1, 1, 1, 1, 1, 0),
-                intArrayOf(0, 1, 0, 0, 0, 0, 0),
-                intArrayOf(0, 1, 1, 1, 1, 1, 0),
-                intArrayOf(0, 0, 0, 0, 0, 1, 0),
-                intArrayOf(0, 2, 1, 1, 1, 1, 0)
-            )
-            GlyphGameKind.STRIKE -> arrayOf(
-                intArrayOf(0, 0, 0, 1, 0, 0, 0),
-                intArrayOf(0, 0, 1, 1, 1, 0, 0),
-                intArrayOf(0, 1, 0, 2, 0, 1, 0),
-                intArrayOf(1, 1, 2, 2, 2, 1, 1),
-                intArrayOf(0, 1, 0, 2, 0, 1, 0),
-                intArrayOf(0, 0, 1, 1, 1, 0, 0),
-                intArrayOf(0, 0, 0, 1, 0, 0, 0)
-            )
-            else -> arrayOf( // LUDO / Dice 5-pip motif
-                intArrayOf(0, 1, 1, 1, 1, 1, 0),
-                intArrayOf(1, 0, 0, 0, 0, 0, 1),
-                intArrayOf(1, 0, 1, 0, 1, 0, 1),
-                intArrayOf(1, 0, 0, 2, 0, 0, 1),
-                intArrayOf(1, 0, 1, 0, 1, 0, 1),
-                intArrayOf(1, 0, 0, 0, 0, 0, 1),
-                intArrayOf(0, 1, 1, 1, 1, 1, 0)
-            )
+            GlyphGameKind.CHESS -> BITMASK_GAME_CHESS
+            GlyphGameKind.DOTS -> BITMASK_GAME_DOTS
+            GlyphGameKind.SNAKES -> BITMASK_GAME_SNAKES
+            GlyphGameKind.STRIKE -> BITMASK_GAME_STRIKE
+            else -> BITMASK_GAME_LUDO
         }
-        else -> Array(7) { IntArray(7) }
+        else -> BITMASK_EMPTY
     }
 
 /**
@@ -369,22 +453,28 @@ fun GlyphMatrixPreviewStrip(
     val activeItem = safeItems[boundedIndex]
     val counterAlpha = if (safeItems.size > 1) 1f else 0f
     val stripShape = RoundedCornerShape(18.dp)
-    val borderColor = if (activeItem.isLiveRed && activeItem.pattern != GlyphPattern.IDLE) {
+    val isLiveAlert = activeItem.isLiveRed && activeItem.pattern != GlyphPattern.IDLE
+    val borderColor = if (isLiveAlert) {
         tokens.nothingRed.copy(alpha = 0.28f)
     } else {
         tokens.hairline
     }
 
-    val liveDotTransition = rememberInfiniteTransition(label = "glyph_strip_dot")
-    val liveDotAlpha by liveDotTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glyph_strip_dot_alpha"
-    )
+    val liveDotAlpha = if (isLiveAlert) {
+        val liveDotTransition = rememberInfiniteTransition(label = "glyph_strip_dot")
+        val animatedAlpha by liveDotTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "glyph_strip_dot_alpha"
+        )
+        animatedAlpha
+    } else {
+        1f
+    }
 
     var accumDragX by remember { mutableFloatStateOf(0f) }
     var accumDragY by remember { mutableFloatStateOf(0f) }

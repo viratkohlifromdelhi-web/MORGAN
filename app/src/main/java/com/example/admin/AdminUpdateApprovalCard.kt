@@ -51,6 +51,7 @@ fun AdminUpdateApprovalCard(manager: UpdateManager) {
         }
     }
     if (expanded && build != null) AlertDialog(
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
         onDismissRequest = { expanded = false },
         containerColor = colors.surfaceElevated,
         title = { Text("Morgan v${build.name} · ${build.code}") },
@@ -61,7 +62,7 @@ fun AdminUpdateApprovalCard(manager: UpdateManager) {
                     label = { Text("Release notes") }, minLines = 2, maxLines = 6, enabled = !manager.busy)
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Text("Force / Mandatory Update", Modifier.weight(1f))
-                    Switch(checked = mandatory, onCheckedChange = { mandatory = it }, enabled = !manager.busy)
+                    com.example.ui.components.NothingToggleSwitch(checked = mandatory, onCheckedChange = { mandatory = it }, enabled = !manager.busy)
                 }
                 if (manager.message.isNotBlank()) Text(manager.message)
                 TextButton(onClick = { scope.launch { manager.refresh() } }) { Text("Refresh build") }
@@ -124,6 +125,7 @@ fun ReleaseNotices(manager: UpdateManager, admin: Boolean, consoleOpen: Boolean,
     if (!show) return
     val colors = MorganTheme.colors
     AlertDialog(
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
         onDismissRequest = { manager.later(release) },
         properties = DialogProperties(dismissOnBackPress = !release.mandatory, dismissOnClickOutside = !release.mandatory),
         containerColor = colors.surfaceElevated,

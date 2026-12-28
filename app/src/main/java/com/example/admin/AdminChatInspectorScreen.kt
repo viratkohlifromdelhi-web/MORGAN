@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -333,7 +332,7 @@ fun AdminChatInspectorScreen(
             ) {
                 when {
                     isLoading -> {
-                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        com.example.ui.components.NothingMatrixLoader(modifier = Modifier.align(Alignment.Center))
                     }
                     !errorText.isNullOrBlank() -> {
                         Surface(
@@ -366,7 +365,7 @@ fun AdminChatInspectorScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(messages, key = { it.id }) { msg ->
+                            items(messages, key = { it.id }, contentType = { "admin_chat_message" }) { msg ->
                                 val isRightAligned = !chat.isGroup && msg.senderId == firstParticipantUid
                                 val senderInfo = chat.participantInfo[msg.senderId]
                                 val senderLabel = when {

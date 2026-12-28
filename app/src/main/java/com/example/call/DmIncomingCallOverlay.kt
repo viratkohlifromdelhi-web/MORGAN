@@ -95,19 +95,28 @@ fun DmIncomingCallOverlay(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val pulse = rememberInfiniteTransition(label = "incoming_call_pulse")
-    val ringScale by pulse.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.28f,
-        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Restart),
-        label = "ring_scale"
-    )
-    val ringAlpha by pulse.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Restart),
-        label = "ring_alpha"
-    )
+    val ringScale: Float
+    val ringAlpha: Float
+    if (session != null) {
+        val pulse = rememberInfiniteTransition(label = "incoming_call_pulse")
+        val s by pulse.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.28f,
+            animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Restart),
+            label = "ring_scale"
+        )
+        val a by pulse.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Restart),
+            label = "ring_alpha"
+        )
+        ringScale = s
+        ringAlpha = a
+    } else {
+        ringScale = 1f
+        ringAlpha = 0f
+    }
 
     AnimatedVisibility(
         visible = session != null,

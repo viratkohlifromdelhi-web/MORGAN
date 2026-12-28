@@ -216,6 +216,41 @@ object MorganMotion {
         dampingRatio = 0.78f,
         stiffness = 480f
     )
+
+    /** Crisp micro-interaction spring matching Nothing hardware detent feel (toggles, badges, ticks). */
+    val MicroSpring: SpringSpec<Float> = spring(
+        dampingRatio = 0.85f,
+        stiffness = 880f
+    )
+
+    /** Taut mechanical spring for hardware cards, sheets, and segmented selectors. */
+    val MechanicalSpring: SpringSpec<Float> = spring(
+        dampingRatio = 0.82f,
+        stiffness = 580f
+    )
+
+    fun <T> microSpring(): SpringSpec<T> = spring(
+        dampingRatio = 0.85f,
+        stiffness = 880f
+    )
+
+    fun <T> mechanicalSpring(): SpringSpec<T> = spring(
+        dampingRatio = 0.82f,
+        stiffness = 580f
+    )
+}
+
+/**
+ * Shared haptic trigger constants paired with Morgan's tactile spring curves.
+ */
+object MorganHaptics {
+    val TapTick = FeedbackEventKind.UI_CONTACT
+    val DetentConfirm = FeedbackEventKind.UI_SELECT
+    val SliderDetent = FeedbackEventKind.UI_SLIDER_DETENT
+    val SoftAlert = FeedbackEventKind.UI_VALIDATION_FAIL
+    const val TickMinIntervalMs: Long = 35L
+    const val PressScaleSubtle: Float = 0.97f
+    const val PressScaleCrisp: Float = 0.94f
 }
 
 /**

@@ -66,9 +66,11 @@ import com.example.ui.components.GradientActionButton
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.morganDisplayFont
+import com.example.ui.theme.withTabularDigits
 
 /**
  * Modular Snakes & Ladders Lobby & Waiting Room view embedded inside the unified Games Hub.
@@ -96,6 +98,7 @@ fun SnakesLobbySection(
 ) {
     val colors = MorganTheme.colors
     val context = LocalContext.current
+    // B-19 deferred: LocalClipboard requires Compose UI 1.8+ (current composeBom = 2024.09.00 is 1.7.x).
     val clipboard = LocalClipboardManager.current
     var showInviteSheet by remember { mutableStateOf(false) }
 
@@ -205,8 +208,8 @@ fun SnakesLobbySection(
                             ) {
                                 Text(
                                     text = "#${meta.roomCode}",
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.titleSmall.withTabularDigits().copy(
+                                        fontFamily = GeistMonoFontFamily,
                                         fontWeight = FontWeight.ExtraBold
                                     ),
                                     color = colors.primary
@@ -225,7 +228,7 @@ fun SnakesLobbySection(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Players (${ordered.size}/${meta.maxPlayers})",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelLarge.withTabularDigits().copy(fontWeight = FontWeight.Bold),
                             color = colors.textPrimary
                         )
                         ordered.forEach { p ->
@@ -671,8 +674,8 @@ fun SnakesLobbySection(
                             placeholder = { Text("4-digit code (e.g. 4829)") },
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
-                            textStyle = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = FontFamily.Monospace,
+                            textStyle = MaterialTheme.typography.titleMedium.withTabularDigits().copy(
+                                fontFamily = GeistMonoFontFamily,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 6.sp
                             ),
@@ -736,7 +739,11 @@ fun SnakesLobbySection(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(availableChats.take(20), key = { it.id }) { chat ->
+                        items(
+                            items = availableChats.take(20),
+                            key = { it.id },
+                            contentType = { "snakes_invite_chat" }
+                        ) { chat ->
                             val title = chat.displayTitle(currentUserId)
                             Surface(
                                 onClick = {

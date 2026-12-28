@@ -1,14 +1,19 @@
 package com.example.data
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
@@ -198,6 +203,133 @@ object HeaderArtworkModes {
     fun assetKey(fileName: String): String = "$ASSET_PREFIX$fileName"
 }
 
+enum class SurfaceStyle(
+    val displayLabel: String,
+    val subtitle: String = ""
+) {
+    OLED_MATTE("OLED Matte", "Deep pure black & hairline tiles"),
+    LUCENT_FROSTED("Lucent Frosted", "Translucent tinted glass layers"),
+    HARDWARE_GRID("Hardware Grid", "Exposed technical dot-matrix");
+
+    companion object {
+        fun fromStored(raw: String?): SurfaceStyle =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: OLED_MATTE
+    }
+}
+
+enum class AccentMode(
+    val displayLabel: String,
+    val subtitle: String = ""
+) {
+    NOTHING_RED("Nothing Red", "Signature #D71921 live signal"),
+    MONO_PURE("Mono Pure", "Zero-chroma graphite & white"),
+    WALLPAPER_ADAPTIVE("Adaptive", "Wallpaper-aware accent tint"),
+    SIGNAL_AMBER("Signal Amber", "Warm industrial #F59E0B"),
+    CYBER_MINT("Cyber Mint", "Crisp telemetry #2DD4BF"),
+    INDUSTRIAL_BLUE("Industrial Blue", "Precision cobalt #3B82F6");
+
+    companion object {
+        fun fromStored(raw: String?): AccentMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: NOTHING_RED
+    }
+}
+
+enum class DisplayFontPreset(
+    val displayLabel: String,
+    val subtitle: String = ""
+) {
+    DOT_MATRIX("Dot-Matrix", "Doto hardware display"),
+    MICROGRAPHICS("Micrographics", "Geist Mono technical readouts"),
+    CLEAN_GEIST("Clean Geist", "Minimal geometric sans"),
+    GOOEY_PLAYFUL("Gooey Playful", "Bold rounded display numerals");
+
+    companion object {
+        fun fromStored(raw: String?): DisplayFontPreset =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: DOT_MATRIX
+    }
+}
+
+enum class TextureIntensity(
+    val displayLabel: String,
+    val subtitle: String = ""
+) {
+    OFF("Off", "Flat zero-grain canvas"),
+    SUBTLE("Subtle", "Whisper micro-dot texture"),
+    TACTILE("Tactile", "Crisp machined paper & grid");
+
+    companion object {
+        fun fromStored(raw: String?): TextureIntensity =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: SUBTLE
+    }
+}
+
+enum class BubbleStyle(
+    val displayLabel: String,
+    val subtitle: String = ""
+) {
+    COMPACT_HARDWARE("Hardware", "Crisp bevel & compact radius"),
+    ROUNDED_PILL("Rounded Pill", "Soft full-radius chat pills"),
+    EDITORIAL_MINIMAL("Editorial", "Quiet minimal hairline bubbles");
+
+    companion object {
+        fun fromStored(raw: String?): BubbleStyle =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: COMPACT_HARDWARE
+    }
+}
+
+enum class GlyphPatternPreset(
+    val displayLabel: String,
+    val subtitle: String = ""
+) {
+    AUTO("Auto", "Reacts to live calls & alerts"),
+    MINIMAL_DOT("Minimal Dot", "Single calm hardware pulse"),
+    MATRIX_WAVE("Matrix Wave", "Subtle dot-matrix shimmer"),
+    OFF("Off", "Static monochrome strip");
+
+    companion object {
+        fun fromStored(raw: String?): GlyphPatternPreset =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
+
+object ChatBackdropIds {
+    const val THEME_DEFAULT = "theme_default"
+    const val BLUEPRINT = "blueprint"
+    const val LINEN = "linen"
+    const val TOPO = "topo"
+    const val ARCADE_GRID = "arcade_grid"
+    const val AURORA = "aurora"
+    const val CUSTOM_PHOTO = "custom_photo"
+
+    val all: List<String> = listOf(
+        THEME_DEFAULT,
+        BLUEPRINT,
+        LINEN,
+        TOPO,
+        ARCADE_GRID,
+        AURORA,
+        CUSTOM_PHOTO
+    )
+}
+
+@Immutable
+data class AppearanceStudioPrefs(
+    val surfaceStyle: SurfaceStyle = SurfaceStyle.OLED_MATTE,
+    val accentMode: AccentMode = AccentMode.NOTHING_RED,
+    val displayFontPreset: DisplayFontPreset = DisplayFontPreset.DOT_MATRIX,
+    val textureIntensity: TextureIntensity = TextureIntensity.SUBTLE,
+    val chatBackdropId: String = ChatBackdropIds.THEME_DEFAULT,
+    val customPhotoUri: String = "",
+    val customPhotoDim: Float = 0.55f,
+    val perChatBackdrops: Map<String, String> = emptyMap(),
+    val bubbleStyle: BubbleStyle = BubbleStyle.COMPACT_HARDWARE,
+    val glyphPattern: GlyphPatternPreset = GlyphPatternPreset.AUTO,
+    val glyphIntensity: Float = 0.85f
+) {
+    fun resolveBackdropForChat(chatId: String?): String =
+        chatId?.let { perChatBackdrops[it] }?.takeIf { it.isNotBlank() } ?: chatBackdropId
+}
+
 data class ThemeSettings(
     val themeMode: ThemeMode = ThemeMode.NOTHING,
     val chatTheme: MorganChatTheme = MorganChatTheme.NOTHING,
@@ -207,7 +339,8 @@ data class ThemeSettings(
     val chatWallpaper: ChatWallpaper = ChatWallpaper.CLEAN_MINIMAL,
     val headerArtworkMode: String = HeaderArtworkModes.AUTO,
     val showGlyphStrip: Boolean = true,
-    val glyphAutoCycle: Boolean = true
+    val glyphAutoCycle: Boolean = true,
+    val appearanceStudio: AppearanceStudioPrefs = AppearanceStudioPrefs()
 ) {
     /**
      * Resolves the active chat conversation theme. When Nothing OS Dark or Light is selected
@@ -224,7 +357,36 @@ data class ThemeSettings(
 
 private val Context.themeDataStore: DataStore<Preferences> by preferencesDataStore(name = "morgan_theme_prefs")
 
+internal fun encodeBackdropMap(map: Map<String, String>): String {
+    if (map.isEmpty()) return ""
+    fun esc(s: String): String = s.replace("%", "%25").replace("=", "%3D").replace("\n", "%0A")
+    return map.entries.joinToString("\n") { (k, v) -> "${esc(k)}=${esc(v)}" }
+}
+
+internal fun decodeBackdropMap(raw: String?): Map<String, String> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    fun unesc(s: String): String = s.replace("%0A", "\n").replace("%3D", "=").replace("%25", "%")
+    val out = LinkedHashMap<String, String>()
+    raw.split('\n').forEach { line ->
+        val idx = line.indexOf('=')
+        if (idx > 0) {
+            val k = unesc(line.substring(0, idx))
+            val v = unesc(line.substring(idx + 1))
+            if (k.isNotBlank() && v.isNotBlank()) {
+                out[k] = v
+            }
+        }
+    }
+    return out
+}
+
 class ThemePreferences(private val context: Context) {
+    companion object {
+        private val _liveAppearanceStudioFlow = MutableStateFlow(AppearanceStudioPrefs())
+        val liveAppearanceStudioFlow: StateFlow<AppearanceStudioPrefs> =
+            _liveAppearanceStudioFlow.asStateFlow()
+    }
+
     private val themeModeKey = stringPreferencesKey("theme_mode_v2")
     private val chatThemeKey = stringPreferencesKey("morgan_chat_theme")
     private val chatThemeOverridesGlobalKey = booleanPreferencesKey("chat_theme_overrides_global_v1")
@@ -236,6 +398,51 @@ class ThemePreferences(private val context: Context) {
     private val showGlyphStripKey = booleanPreferencesKey("show_glyph_strip_v1")
     private val glyphAutoCycleKey = booleanPreferencesKey("glyph_auto_cycle_v1")
 
+    // Appearance Studio keys
+    private val studioSurfaceStyleKey = stringPreferencesKey("studio_surface_style_v1")
+    private val studioAccentModeKey = stringPreferencesKey("studio_accent_mode_v1")
+    private val studioDisplayFontKey = stringPreferencesKey("studio_display_font_v1")
+    private val studioTextureIntensityKey = stringPreferencesKey("studio_texture_intensity_v1")
+    private val studioChatBackdropIdKey = stringPreferencesKey("studio_chat_backdrop_id_v1")
+    private val studioCustomPhotoUriKey = stringPreferencesKey("studio_custom_photo_uri_v1")
+    private val studioCustomPhotoDimKey = floatPreferencesKey("studio_custom_photo_dim_v1")
+    private val studioPerChatBackdropsKey = stringPreferencesKey("studio_per_chat_backdrops_v1")
+    private val studioBubbleStyleKey = stringPreferencesKey("studio_bubble_style_v1")
+    private val studioGlyphPatternKey = stringPreferencesKey("studio_glyph_pattern_v1")
+    private val studioGlyphIntensityKey = floatPreferencesKey("studio_glyph_intensity_v1")
+
+    private fun readAppearanceStudio(prefs: Preferences): AppearanceStudioPrefs = AppearanceStudioPrefs(
+        surfaceStyle = SurfaceStyle.fromStored(prefs[studioSurfaceStyleKey]),
+        accentMode = AccentMode.fromStored(prefs[studioAccentModeKey]),
+        displayFontPreset = DisplayFontPreset.fromStored(prefs[studioDisplayFontKey]),
+        textureIntensity = TextureIntensity.fromStored(prefs[studioTextureIntensityKey]),
+        chatBackdropId = prefs[studioChatBackdropIdKey]?.takeIf { it.isNotBlank() }
+            ?: ChatBackdropIds.THEME_DEFAULT,
+        customPhotoUri = prefs[studioCustomPhotoUriKey].orEmpty(),
+        customPhotoDim = (prefs[studioCustomPhotoDimKey] ?: 0.55f).coerceIn(0f, 1f),
+        perChatBackdrops = decodeBackdropMap(prefs[studioPerChatBackdropsKey]),
+        bubbleStyle = BubbleStyle.fromStored(prefs[studioBubbleStyleKey]),
+        glyphPattern = GlyphPatternPreset.fromStored(prefs[studioGlyphPatternKey]),
+        glyphIntensity = (prefs[studioGlyphIntensityKey] ?: 0.85f).coerceIn(0f, 1f)
+    )
+
+    private fun writeAppearanceStudio(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        studio: AppearanceStudioPrefs
+    ) {
+        prefs[studioSurfaceStyleKey] = studio.surfaceStyle.name
+        prefs[studioAccentModeKey] = studio.accentMode.name
+        prefs[studioDisplayFontKey] = studio.displayFontPreset.name
+        prefs[studioTextureIntensityKey] = studio.textureIntensity.name
+        prefs[studioChatBackdropIdKey] = studio.chatBackdropId.ifBlank { ChatBackdropIds.THEME_DEFAULT }
+        prefs[studioCustomPhotoUriKey] = studio.customPhotoUri
+        prefs[studioCustomPhotoDimKey] = studio.customPhotoDim.coerceIn(0f, 1f)
+        prefs[studioPerChatBackdropsKey] = encodeBackdropMap(studio.perChatBackdrops)
+        prefs[studioBubbleStyleKey] = studio.bubbleStyle.name
+        prefs[studioGlyphPatternKey] = studio.glyphPattern.name
+        prefs[studioGlyphIntensityKey] = studio.glyphIntensity.coerceIn(0f, 1f)
+    }
+
     val settingsFlow: Flow<ThemeSettings> = context.applicationContext.themeDataStore.data
         .catch { emit(emptyPreferences()) }
         .map { prefs ->
@@ -245,11 +452,13 @@ class ThemePreferences(private val context: Context) {
             val overridesGlobal = prefs[chatThemeOverridesGlobalKey] ?: false
             val accent = AccentPalette.entries.firstOrNull { it.name == prefs[accentPaletteKey] }
                 ?: AccentPalette.NOIR_GRADIENT
-            val oled = prefs[oledPureBlackKey] ?: false
+            val oled = prefs[oledPureBlackKey] ?: true
             val wallpaper = ChatWallpaper.CLEAN_MINIMAL
             val headerMode = prefs[headerArtworkModeKey]?.takeIf { it.isNotBlank() } ?: HeaderArtworkModes.AUTO
             val showGlyph = prefs[showGlyphStripKey] ?: true
             val autoCycleGlyph = prefs[glyphAutoCycleKey] ?: true
+            val studio = readAppearanceStudio(prefs)
+            _liveAppearanceStudioFlow.value = studio
             ThemeSettings(
                 themeMode = appMode,
                 chatTheme = chatMode,
@@ -259,12 +468,14 @@ class ThemePreferences(private val context: Context) {
                 chatWallpaper = wallpaper,
                 headerArtworkMode = headerMode,
                 showGlyphStrip = showGlyph,
-                glyphAutoCycle = autoCycleGlyph
+                glyphAutoCycle = autoCycleGlyph,
+                appearanceStudio = studio
             )
         }
 
     val themeModeFlow: Flow<ThemeMode> = settingsFlow.map { it.themeMode }
     val chatThemeFlow: Flow<MorganChatTheme> = settingsFlow.map { it.effectiveChatTheme }
+    val appearanceStudioFlow: Flow<AppearanceStudioPrefs> = settingsFlow.map { it.appearanceStudio }
 
     /**
      * One-time automatic migration: phones that previously saved "MIDNIGHT_CARNIVAL" or legacy
@@ -307,6 +518,52 @@ class ThemePreferences(private val context: Context) {
             prefs[chatThemeKey] = MorganChatTheme.NOTHING.name
             prefs[chatThemeOverridesGlobalKey] = false
             prefs[headerArtworkModeKey] = HeaderArtworkModes.AUTO
+        }
+    }
+
+    suspend fun updateAppearanceStudio(transform: (AppearanceStudioPrefs) -> AppearanceStudioPrefs) {
+        context.applicationContext.themeDataStore.edit { prefs ->
+            val updated = transform(readAppearanceStudio(prefs))
+            writeAppearanceStudio(prefs, updated)
+            _liveAppearanceStudioFlow.value = updated
+        }
+    }
+
+    suspend fun updateAppearanceStudio(prefs: AppearanceStudioPrefs) {
+        context.applicationContext.themeDataStore.edit { store ->
+            writeAppearanceStudio(store, prefs)
+            _liveAppearanceStudioFlow.value = prefs
+        }
+    }
+
+    suspend fun setPerChatBackdrop(chatId: String, backdropId: String?) {
+        if (chatId.isBlank()) return
+        context.applicationContext.themeDataStore.edit { prefs ->
+            val current = readAppearanceStudio(prefs)
+            val nextMap = current.perChatBackdrops.toMutableMap()
+            if (backdropId.isNullOrBlank()) {
+                nextMap.remove(chatId)
+            } else {
+                nextMap[chatId] = backdropId
+            }
+            val updated = current.copy(perChatBackdrops = nextMap.toMap())
+            writeAppearanceStudio(prefs, updated)
+            _liveAppearanceStudioFlow.value = updated
+        }
+    }
+
+    suspend fun resetAppearanceStudioToNothingDefault() {
+        val defaults = AppearanceStudioPrefs()
+        context.applicationContext.themeDataStore.edit { prefs ->
+            prefs[themeModeKey] = ThemeMode.NOTHING.name
+            prefs[chatThemeKey] = MorganChatTheme.NOTHING.name
+            prefs[chatThemeOverridesGlobalKey] = false
+            prefs[oledPureBlackKey] = true
+            prefs[headerArtworkModeKey] = HeaderArtworkModes.AUTO
+            prefs[showGlyphStripKey] = true
+            prefs[glyphAutoCycleKey] = true
+            writeAppearanceStudio(prefs, defaults)
+            _liveAppearanceStudioFlow.value = defaults
         }
     }
 

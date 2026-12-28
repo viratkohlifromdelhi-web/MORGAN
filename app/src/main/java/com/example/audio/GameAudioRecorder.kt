@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object GameAudioRecorder {
     private const val TAG = "GameAudioRecorder"
     private const val LOW_DISK_THRESHOLD_BYTES = 150L * 1024L * 1024L // 150 MB warning threshold
+    private const val WAV_JOIN_TIMEOUT_MS = 3_000L
     private const val RTDB_ROOMS = "rooms"
     private const val RTDB_ACTIVE_RECORDERS = "activeRecorders"
 
@@ -233,10 +234,12 @@ object GameAudioRecorder {
                 raf.write(ByteArray(44))
                 val buf = ByteArray(minBuf)
                 while (isActive && !wavStopping.get()) {
-                    val read = record.read(buf, 0, buf.size)
+                    val read = runCatching { record.read(buf, 0, buf.size) }.getOrDefault(-1)
                     if (read > 0 && !wavPaused.get()) {
                         raf.write(buf, 0, read)
                         totalDataBytes += read
+                    } else if (read < 0 && wavStopping.get()) {
+                        break
                     }
                 }
                 writeWavHeader(raf, totalDataBytes, sampleRateHz, 1, 16)
@@ -280,6 +283,61 @@ object GameAudioRecorder {
         val appCtx = context.applicationContext
         val current = _sessionState.value
         if (!current.isRecording) return null
+        val wavJobToJoin = if (current.mode != RecordingCaptureMode.CHANNEL_MIX &&
+            current.quality == RecordingQualityPreset.LOSSLESS_WAV
+        ) {
+            wavStopping.set(true)
+            val rec = audioRecord
+            runCatching { rec?.stop() }
+            wavWriterJob
+        } else null
+
+        if (wavJobToJoin != null) {
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeoutOrNull(WAV_JOIN_TIMEOUT_MS) {
+                    wavJobToJoin.join()
+                }
+            }
+            if (wavJobToJoin.isActive) {
+                Log.w(TAG, "WAV writer job did not complete within ${WAV_JOIN_TIMEOUT_MS}ms; cancelling.")
+                wavJobToJoin.cancel()
+            }
+        }
+        return finalizeStopAndStage(appCtx, current)
+    }
+
+    /**
+     * Non-blocking variant of [stopAndStage] for coroutine callers so WAV header finalization
+     * suspends cleanly off the calling thread before releasing [AudioRecord] and reading file size.
+     */
+    suspend fun stopAndStageAsync(context: Context): PendingSavedRecording? {
+        val appCtx = context.applicationContext
+        val current = _sessionState.value
+        if (!current.isRecording) return null
+        if (current.mode != RecordingCaptureMode.CHANNEL_MIX &&
+            current.quality == RecordingQualityPreset.LOSSLESS_WAV
+        ) {
+            wavStopping.set(true)
+            val rec = audioRecord
+            runCatching { rec?.stop() }
+            val job = wavWriterJob
+            if (job != null) {
+                kotlinx.coroutines.withTimeoutOrNull(WAV_JOIN_TIMEOUT_MS) {
+                    job.join()
+                }
+                if (job.isActive) {
+                    Log.w(TAG, "WAV writer job did not complete within ${WAV_JOIN_TIMEOUT_MS}ms; cancelling.")
+                    job.cancel()
+                }
+            }
+        }
+        return finalizeStopAndStage(appCtx, current)
+    }
+
+    private fun finalizeStopAndStage(
+        appCtx: Context,
+        current: ActiveRecordingSessionState
+    ): PendingSavedRecording {
         val nowMs = System.currentTimeMillis()
         val elapsedMs = current.accumulatedElapsedMs +
             if (!current.isPaused && current.startedAtMs > 0L) (nowMs - current.startedAtMs).coerceAtLeast(0L) else 0L
@@ -298,11 +356,9 @@ object GameAudioRecorder {
             clearActiveRecorderPresence()
         } else if (current.quality == RecordingQualityPreset.LOSSLESS_WAV) {
             wavStopping.set(true)
-            runCatching { audioRecord?.stop() }
+            wavWriterJob = null
             runCatching { audioRecord?.release() }
             audioRecord = null
-            runCatching { wavWriterJob?.cancel() }
-            wavWriterJob = null
         } else {
             runCatching { mediaRecorder?.stop() }
                 .onFailure { Log.w(TAG, "MediaRecorder stop warning: ${it.message}") }

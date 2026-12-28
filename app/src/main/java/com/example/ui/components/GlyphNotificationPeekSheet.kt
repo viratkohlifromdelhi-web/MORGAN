@@ -41,7 +41,10 @@ import com.example.ui.theme.NothingMotion
 import com.example.ui.theme.NothingPaletteTokens
 import com.example.ui.theme.NothingPillBadge
 import com.example.ui.theme.NothingTextStyles
+import com.example.ui.theme.morganMachinedBevel
+import com.example.ui.theme.morganSurfaceTexture
 import com.example.ui.theme.nothingTokensFor
+import com.example.ui.theme.resolveContrastForeground
 
 /**
  * Frosted Nothing OS quick-peek sheet opened on long-pressing the `52.dp` Glyph Matrix strip.
@@ -59,8 +62,12 @@ fun GlyphNotificationPeekSheet(
     onDismissAlert: (GlyphNotificationItem) -> Unit,
     onNextAlert: () -> Unit,
     onDismissSheet: () -> Unit,
-    tokens: NothingPaletteTokens = nothingTokensFor(MorganTheme.colors.isDark)
+    tokens: NothingPaletteTokens = nothingTokensFor(
+        isDark = MorganTheme.colors.isDark,
+        accentMode = MorganTheme.appearanceStudio.accentMode
+    )
 ) {
+    val studioPrefs = MorganTheme.appearanceStudio
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismissSheet,
@@ -80,6 +87,12 @@ fun GlyphNotificationPeekSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .morganSurfaceTexture(
+                    textureIntensity = studioPrefs.textureIntensity,
+                    surfaceStyle = studioPrefs.surfaceStyle,
+                    isDark = tokens.isDark,
+                    accentColor = tokens.signalAccent
+                )
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 14.dp)
                 .testTag("glyph_notification_peek_sheet"),
@@ -130,8 +143,8 @@ fun GlyphNotificationPeekSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(tokens.surfaceElevated.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
-                    .border(BorderStroke(1.dp, tokens.hairline), RoundedCornerShape(16.dp))
+                    .background(tokens.surfaceElevated.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+                    .morganMachinedBevel(cornerRadius = 16.dp, isDark = tokens.isDark, rimColor = tokens.hairline)
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
                 Row(
@@ -142,7 +155,7 @@ fun GlyphNotificationPeekSheet(
                         Icon(
                             imageVector = Icons.Rounded.Lock,
                             contentDescription = "Locked",
-                            tint = tokens.nothingRed,
+                            tint = tokens.nothingRedText,
                             modifier = Modifier.size(16.dp).padding(top = 2.dp)
                         )
                     }
@@ -242,9 +255,9 @@ private fun PeekActionButton(
     tokens: NothingPaletteTokens,
     modifier: Modifier = Modifier
 ) {
-    val bg = if (primary) tokens.nothingRed else tokens.surfaceElevated
-    val contentTint = if (primary) androidx.compose.ui.graphics.Color.White else tokens.inkPrimary
-    val rim = if (primary) tokens.nothingRed else tokens.hairlineStrong.copy(alpha = 0.7f)
+    val bg = if (primary) tokens.signalAccent else tokens.surfaceElevated
+    val contentTint = if (primary) resolveContrastForeground(tokens.signalAccent) else tokens.inkPrimary
+    val rim = if (primary) tokens.signalAccent else tokens.hairlineStrong.copy(alpha = 0.7f)
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),

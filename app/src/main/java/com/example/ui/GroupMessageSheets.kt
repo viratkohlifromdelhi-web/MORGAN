@@ -494,7 +494,7 @@ private fun InfoStageMetaStamp(
             Text(
                 text = stringResource(R.string.chats_edited_tag),
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = com.example.ui.theme.GeistSansFontFamily,
                     fontSize = 9.5.sp,
                     fontStyle = FontStyle.Italic
                 ),
@@ -1091,7 +1091,10 @@ fun PollVotesDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
         containerColor = colors.surface,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

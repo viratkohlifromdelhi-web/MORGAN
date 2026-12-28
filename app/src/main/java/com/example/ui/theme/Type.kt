@@ -72,14 +72,14 @@ val MorganTypography = Typography(
         fontSize = 38.sp,
         lineHeight = 44.sp,
         letterSpacing = (-0.6).sp
-    ),
+    ).withTabularDigits(),
     displaySmall = TextStyle(
         fontFamily = DisplayFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 32.sp,
         lineHeight = 38.sp,
         letterSpacing = (-0.5).sp
-    ),
+    ).withTabularDigits(),
     headlineLarge = TextStyle(
         fontFamily = DisplayFontFamily,
         fontWeight = FontWeight.Bold,
@@ -149,124 +149,25 @@ val MorganTypography = Typography(
         fontSize = 14.sp,
         lineHeight = 18.sp,
         letterSpacing = 0.05.sp
-    ),
+    ).withTabularDigits(),
     labelMedium = TextStyle(
         fontFamily = BodyFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
         letterSpacing = 0.15.sp
-    ),
+    ).withTabularDigits(),
     labelSmall = TextStyle(
         fontFamily = BodyFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.5.sp,
         letterSpacing = 0.2.sp
-    )
+    ).withTabularDigits()
 )
 
 /**
- * Nothing OS Typography: Dot-matrix DotGothic16 across titles, tabs, headers, buttons, and labels,
- * paired with crisp DM Sans body copy so dense chat messages stay effortlessly legible.
+ * Legacy alias preserved for backwards compatibility — delegates directly to
+ * [NothingFlagshipTypography] (Doto display + Geist body + Geist Mono `tnum`).
  */
-val NothingTypography = Typography(
-    displayLarge = TextStyle(
-        fontFamily = DotGothicFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 36.sp,
-        lineHeight = 42.sp,
-        letterSpacing = 0.4.sp
-    ),
-    displaySmall = TextStyle(
-        fontFamily = DotGothicFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 30.sp,
-        lineHeight = 36.sp,
-        letterSpacing = 0.4.sp
-    ),
-    headlineLarge = TextStyle(
-        fontFamily = DotGothicFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 27.sp,
-        lineHeight = 33.sp,
-        letterSpacing = 0.5.sp
-    ),
-    headlineMedium = TextStyle(
-        fontFamily = DotGothicFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 23.sp,
-        lineHeight = 29.sp,
-        letterSpacing = 0.45.sp
-    ),
-    headlineSmall = TextStyle(
-        fontFamily = DotGothicFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = 0.4.sp
-    ),
-    titleLarge = TextStyle(
-        fontFamily = DotGothicFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 18.5.sp,
-        lineHeight = 24.sp,
-        letterSpacing = 0.35.sp
-    ),
-    titleMedium = TextStyle(
-        fontFamily = DotGothicFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        letterSpacing = 0.3.sp
-    ),
-    titleSmall = TextStyle(
-        fontFamily = DotGothicFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.5.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.3.sp
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = BodyFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.5.sp,
-        lineHeight = 21.sp,
-        letterSpacing = 0.05.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = BodyFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 19.sp,
-        letterSpacing = 0.1.sp
-    ),
-    bodySmall = TextStyle(
-        fontFamily = BodyFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.5.sp,
-        lineHeight = 17.sp,
-        letterSpacing = 0.15.sp
-    ),
-    labelLarge = TextStyle(
-        fontFamily = DotGothicFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 13.5.sp,
-        lineHeight = 18.sp,
-        letterSpacing = 0.6.sp
-    ),
-    labelMedium = TextStyle(
-        fontFamily = DotGothicFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.65.sp
-    ),
-    labelSmall = TextStyle(
-        fontFamily = DotGothicFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 11.sp,
-        lineHeight = 14.5.sp,
-        letterSpacing = 0.7.sp
-    )
-)
+val NothingTypography: Typography = NothingFlagshipTypography

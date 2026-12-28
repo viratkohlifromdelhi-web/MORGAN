@@ -176,6 +176,7 @@ import com.example.ui.components.UserAvatar
 import com.example.ui.components.VoiceAvatarMuteBadge
 import com.example.ui.components.rememberIsPlayerSpeaking
 import com.example.ui.theme.CandyOrange
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
@@ -2092,8 +2093,8 @@ private fun LudoRoomStatusPlaceholder(
                 ) {
                     Text(
                         text = roomCode,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelMedium.withTabularDigits().copy(
+                            fontFamily = GeistMonoFontFamily,
                             fontWeight = FontWeight.Bold
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
@@ -2617,37 +2618,54 @@ private fun LudoOutOfBoardStatusTicker(
     val isMineNow = mySeat != null && shownSeat == mySeat
     val showRetryPill = boardState.showRetryDicePill && isMyRollPhase
 
+    val morganColors = MorganTheme.colors
+    val isDarkSurface = morganColors.isDark || !morganColors.isNothing
+    val isLightNothing = morganColors.isNothing && !morganColors.isDark
+    val errorBg = if (isLightNothing) Color(0xFFFFEBEE) else Color(0xFF3A141A)
+    val errorFg = if (isLightNothing) Color(0xFFB91C1C) else Color(0xFFFF6B7A)
+    val homeBg = if (isLightNothing) Color(0xFFECFDF5) else Color(0xFF142A1E)
+    val homeBorder = if (isLightNothing) Color(0xFFD97706) else Color(0xFFF4D06F)
+    val homeFg = if (isLightNothing) Color(0xFF92400E) else Color(0xFFFFE58F)
+    val captureBg = if (isLightNothing) Color(0xFFFFF7ED) else Color(0xFF2B1710)
+    val captureFg = if (isLightNothing) Color(0xFFC2410C) else Color(0xFFFFCC80)
+    val neutralBg = if (isLightNothing) morganColors.surfaceElevated else if (morganColors.isNothing) morganColors.surface else Color(0xFF161B2B)
+    val neutralBorder = if (isLightNothing || morganColors.isNothing) morganColors.hairline else Color(0xFF2B3148)
+    val neutralFg = if (isLightNothing || morganColors.isNothing) morganColors.textPrimary else Color(0xFFF1F5F9)
+    val subtleFg = if (isLightNothing || morganColors.isNothing) morganColors.textSecondary else Color(0xFFCBD5E1)
+    val sixBg = if (isLightNothing) Color(0xFFFFFBEB) else Color(0xFF2B2108)
+    val turnBg = if (isLightNothing) morganColors.surface else Color(0xFF17130D)
+
     val bannerMsg = boardState.bannerMessage
     val ticker = when {
         !bannerMsg.isNullOrBlank() -> {
             when (boardState.bannerKind) {
                 LudoBannerKind.ERROR -> LudoTickerDisplayState(
                     text = bannerMsg,
-                    bgColor = Color(0xFF3A141A),
-                    borderColor = Color(0xFFFF6B7A),
-                    textColor = Color(0xFFFF6B7A),
-                    dotColor = Color(0xFFFF4D6D)
+                    bgColor = errorBg,
+                    borderColor = errorFg,
+                    textColor = errorFg,
+                    dotColor = if (isLightNothing) morganColors.danger else Color(0xFFFF4D6D)
                 )
                 LudoBannerKind.HOME -> LudoTickerDisplayState(
                     text = bannerMsg,
-                    bgColor = Color(0xFF142A1E),
-                    borderColor = Color(0xFFFFD54F),
-                    textColor = Color(0xFFFFE58F),
-                    dotColor = Color(0xFFFFD54F)
+                    bgColor = homeBg,
+                    borderColor = homeBorder,
+                    textColor = homeFg,
+                    dotColor = homeBorder
                 )
                 LudoBannerKind.CAPTURE -> LudoTickerDisplayState(
                     text = bannerMsg,
-                    bgColor = Color(0xFF2B1710),
-                    borderColor = Color(0xFFFFA726),
-                    textColor = Color(0xFFFFCC80),
-                    dotColor = Color(0xFFFF5252)
+                    bgColor = captureBg,
+                    borderColor = if (isLightNothing) Color(0xFFEA580C) else Color(0xFFFFA726),
+                    textColor = captureFg,
+                    dotColor = if (isLightNothing) morganColors.danger else Color(0xFFFF5252)
                 )
                 LudoBannerKind.EVENT -> LudoTickerDisplayState(
                     text = bannerMsg,
-                    bgColor = Color(0xFF161B2B),
-                    borderColor = Color(0xFFFFD54F).copy(alpha = 0.78f),
-                    textColor = Color(0xFFF8FAFC),
-                    dotColor = Color(0xFFFFD54F)
+                    bgColor = neutralBg,
+                    borderColor = if (isDarkSurface) Color(0xFFF4D06F).copy(alpha = 0.78f) else morganColors.accentGold,
+                    textColor = neutralFg,
+                    dotColor = homeBorder
                 )
             }
         }
@@ -2655,80 +2673,78 @@ private fun LudoOutOfBoardStatusTicker(
             when {
                 latestRollCallout.isBurn -> LudoTickerDisplayState(
                     text = latestRollCallout.text,
-                    bgColor = Color(0xFF3A141A),
-                    borderColor = Color(0xFFFF6B7A),
-                    textColor = Color(0xFFFF6B7A),
-                    dotColor = Color(0xFFFF4D6D)
+                    bgColor = errorBg,
+                    borderColor = errorFg,
+                    textColor = errorFg,
+                    dotColor = if (isLightNothing) morganColors.danger else Color(0xFFFF4D6D)
                 )
                 latestRollCallout.isSix -> LudoTickerDisplayState(
                     text = latestRollCallout.text,
-                    bgColor = Color(0xFF2B2108),
-                    borderColor = Color(0xFFFFD54F),
-                    textColor = Color(0xFFFFE58F),
-                    dotColor = Color(0xFFFFD54F),
+                    bgColor = sixBg,
+                    borderColor = homeBorder,
+                    textColor = homeFg,
+                    dotColor = homeBorder,
                     unlockTokenIdx = firstBaseUnlockIdx,
-                    unlockAccent = mySeat?.let { boardTheme.seatPalette(it).primary } ?: Color(0xFF22C55E)
+                    unlockAccent = mySeat?.let { boardTheme.seatPalette(it).primary } ?: morganColors.success
                 )
                 else -> LudoTickerDisplayState(
                     text = latestRollCallout.text,
-                    bgColor = Color(0xFF161926),
+                    bgColor = neutralBg,
                     borderColor = activeSeatColor.copy(alpha = 0.72f),
-                    textColor = Color(0xFFF1F5F9),
+                    textColor = neutralFg,
                     dotColor = activeSeatColor
                 )
             }
         }
         isMatchFinished -> LudoTickerDisplayState(
             text = "🏆 Match Complete",
-            bgColor = Color(0xFF2A2008),
-            borderColor = Color(0xFFFFD54F),
-            textColor = Color(0xFFFFE58F),
-            dotColor = Color(0xFFFFD54F)
+            bgColor = sixBg,
+            borderColor = homeBorder,
+            textColor = homeFg,
+            dotColor = homeBorder
         )
         showRetryPill -> LudoTickerDisplayState(
             text = "Tap dice to retry roll",
-            bgColor = Color(0xFF3A2008),
-            borderColor = Color(0xFFFF9800),
-            textColor = Color(0xFFFFCC80),
-            dotColor = Color(0xFFFFB74D),
+            bgColor = captureBg,
+            borderColor = if (isLightNothing) Color(0xFFEA580C) else Color(0xFFFF9800),
+            textColor = captureFg,
+            dotColor = if (isLightNothing) Color(0xFFEA580C) else Color(0xFFFFB74D),
             isRetryTap = true
         )
         boardState.isDiceRollingOptimistic && isMineNow -> LudoTickerDisplayState(
             text = "Rolling dice…",
-            bgColor = Color(0xFF161926),
+            bgColor = neutralBg,
             borderColor = activeSeatColor.copy(alpha = 0.7f),
-            textColor = Color.White,
+            textColor = neutralFg,
             dotColor = activeSeatColor
         )
         boardState.isSubmitting && isMineNow && game.phase == LudoGamePhase.MOVE -> LudoTickerDisplayState(
             text = "Moving piece…",
-            bgColor = Color(0xFF161926),
+            bgColor = neutralBg,
             borderColor = activeSeatColor.copy(alpha = 0.55f),
-            textColor = Color(0xFFE2E8F0),
+            textColor = neutralFg,
             dotColor = activeSeatColor
         )
         tumblingSeat != null && tumblingSeat == game.turnSeat -> LudoTickerDisplayState(
             text = if (isMineNow) "Rolling dice…" else "$activePlayerName is rolling…",
-            bgColor = Color(0xFF161926),
+            bgColor = neutralBg,
             borderColor = activeSeatColor.copy(alpha = 0.7f),
-            textColor = Color.White,
+            textColor = neutralFg,
             dotColor = activeSeatColor
         )
         isMyRollPhase -> LudoTickerDisplayState(
             text = "Your Turn • Tap Dice",
-            // Keep the acting team's color as the turn marker, with the ink-and-gold
-            // treatment used by the board's high priority game feedback.
-            bgColor = Color(0xFF17130D),
-            borderColor = Color(0xFFFFD54F),
-            textColor = Color(0xFFFFF3CC),
+            bgColor = turnBg,
+            borderColor = homeBorder,
+            textColor = if (isLightNothing) morganColors.textPrimary else Color(0xFFFFF3CC),
             dotColor = activeSeatColor
         )
         isMyMovePhase && validTokenIndices.isEmpty() -> LudoTickerDisplayState(
             text = "No valid moves",
-            bgColor = Color(0xFF161926),
-            borderColor = Color(0xFF3B445B),
-            textColor = Color(0xFFCBD5E1),
-            dotColor = Color(0xFF94A3B8)
+            bgColor = neutralBg,
+            borderColor = neutralBorder,
+            textColor = subtleFg,
+            dotColor = subtleFg
         )
         isMyMovePhase && game.diceValue in 1..6 -> {
             val promptText = when {
@@ -2739,9 +2755,9 @@ private fun LudoOutOfBoardStatusTicker(
             }
             LudoTickerDisplayState(
                 text = promptText,
-                bgColor = Color(0xFF17130D),
-                borderColor = Color(0xFFFFD54F),
-                textColor = Color(0xFFFFF3CC),
+                bgColor = turnBg,
+                borderColor = homeBorder,
+                textColor = if (isLightNothing) morganColors.textPrimary else Color(0xFFFFF3CC),
                 dotColor = activeSeatColor,
                 unlockTokenIdx = firstBaseUnlockIdx,
                 unlockAccent = activeSeatColor
@@ -2749,9 +2765,9 @@ private fun LudoOutOfBoardStatusTicker(
         }
         else -> LudoTickerDisplayState(
             text = "$activePlayerName's Turn",
-            bgColor = Color(0xFF161926).copy(alpha = 0.92f),
-            borderColor = Color(0xFF2B3148),
-            textColor = Color(0xFFE2E8F0),
+            bgColor = neutralBg.copy(alpha = 0.94f),
+            borderColor = neutralBorder,
+            textColor = neutralFg,
             dotColor = activeSeatColor
         )
     }
@@ -2799,7 +2815,7 @@ private fun LudoOutOfBoardStatusTicker(
                     )
                     Text(
                         text = state.text,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        style = MaterialTheme.typography.labelMedium.withTabularDigits().copy(fontWeight = FontWeight.ExtraBold),
                         color = state.textColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2926,10 +2942,10 @@ private fun PlayerCornerHudCard(
 
     val cardShape = RoundedCornerShape(16.dp)
     val cardBg = when {
-        player.isLeft -> Color(0xCC1E293B)
-        isChampion -> Color(0xFF332609)
+        player.isLeft -> morganColors.surfaceSubtle.copy(alpha = 0.88f)
+        isChampion -> if (morganColors.isNothing && !morganColors.isDark) Color(0xFFFFFBEB) else Color(0xFF332609)
         isActiveTurn -> seatPal.dark.copy(alpha = 0.55f)
-        else -> boardTheme.hudCardBg.copy(alpha = 0.94f)
+        else -> if (morganColors.isNothing && !morganColors.isDark) morganColors.surface.copy(alpha = 0.96f) else boardTheme.hudCardBg.copy(alpha = 0.94f)
     }
     val cardBorderWidth = when {
         player.isLeft -> 1.dp
@@ -2938,8 +2954,8 @@ private fun PlayerCornerHudCard(
         else -> 1.dp
     }
     val cardBorderColor = when {
-        player.isLeft -> Color(0xFF64748B).copy(alpha = 0.6f)
-        isChampion -> Color(0xFFFFD54F)
+        player.isLeft -> morganColors.hairline.copy(alpha = 0.72f)
+        isChampion -> Color(0xFFF4D06F)
         isActiveTurn -> seatPal.primary
         else -> boardTheme.hudBorder.copy(alpha = 0.72f)
     }
@@ -3451,6 +3467,7 @@ private fun PlayerHudMetaText(
     isInChat: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val colors = MorganTheme.colors
     Column(
         modifier = modifier,
         horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
@@ -3459,7 +3476,7 @@ private fun PlayerHudMetaText(
         Text(
             text = player.handle,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = Color.White,
+            color = if (colors.isNothing && !colors.isDark) colors.textPrimary else Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -3472,15 +3489,15 @@ private fun PlayerHudMetaText(
                 HomeTokenProgressDots(
                     homeCount = homeCount,
                     total = tokensToWin,
-                    activeColor = if (finishRank == 1) Color(0xFFFFD54F) else seatColor
+                    activeColor = if (finishRank == 1) Color(0xFFF4D06F) else seatColor
                 )
             }
             when {
                 isTypingInChat -> {
                     Surface(
                         shape = CircleShape,
-                        color = Color(0xFF34D399).copy(alpha = 0.2f),
-                        border = BorderStroke(0.7.dp, Color(0xFF34D399).copy(alpha = 0.65f))
+                        color = colors.success.copy(alpha = 0.2f),
+                        border = BorderStroke(0.7.dp, colors.success.copy(alpha = 0.65f))
                     ) {
                         Text(
                             text = "Typing...",
@@ -3488,7 +3505,7 @@ private fun PlayerHudMetaText(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 8.5.sp
                             ),
-                            color = Color(0xFF34D399),
+                            color = colors.success,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
@@ -3497,8 +3514,8 @@ private fun PlayerHudMetaText(
                 isInChat -> {
                     Surface(
                         shape = CircleShape,
-                        color = Color(0xFF34D399).copy(alpha = 0.14f),
-                        border = BorderStroke(0.7.dp, Color(0xFF34D399).copy(alpha = 0.45f))
+                        color = colors.success.copy(alpha = 0.14f),
+                        border = BorderStroke(0.7.dp, colors.success.copy(alpha = 0.45f))
                     ) {
                         Text(
                             text = "In chat",
@@ -3506,7 +3523,7 @@ private fun PlayerHudMetaText(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 8.5.sp
                             ),
-                            color = Color(0xFF34D399),
+                            color = colors.success,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
@@ -3515,12 +3532,12 @@ private fun PlayerHudMetaText(
                 player.isLeft -> {
                     Surface(
                         shape = CircleShape,
-                        color = Color(0xFF334155)
+                        color = colors.surfaceSubtle
                     ) {
                         Text(
                             text = "Left",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFFCBD5E1),
+                            color = colors.textSecondary,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                         )
@@ -3552,8 +3569,8 @@ private fun PlayerHudMetaText(
                     }
                     Text(
                         text = medal,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black),
-                        color = if (finishRank == 1) Color(0xFFFFD54F) else Color(0xFFE2E8F0),
+                        style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(fontWeight = FontWeight.Black),
+                        color = if (finishRank == 1) Color(0xFFF4D06F) else colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

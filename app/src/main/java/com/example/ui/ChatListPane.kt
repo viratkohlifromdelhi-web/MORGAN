@@ -221,13 +221,14 @@ fun ChatListPane(
     }
     val homeLists = precomputedHomeLists ?: fallbackHomeLists ?: HomeFilteredLists()
     val showLockedFilter = homeLists.lockedCount >= 1
-    val filterPageCount = if (showLockedFilter) 4 else 3
+    val filterPageCount = if (showLockedFilter) 6 else 5
     val selectedFilterIndex = when (resolvedFilter) {
         ChatHubFilter.ALL -> 0
         ChatHubFilter.UNREAD -> 1
-        ChatHubFilter.VOICE_LIVE -> 2
-        ChatHubFilter.LOCKED -> if (showLockedFilter) 3 else 0
-        ChatHubFilter.GROUPS, ChatHubFilter.PERSONAL -> 0
+        ChatHubFilter.PERSONAL -> 2
+        ChatHubFilter.GROUPS -> 3
+        ChatHubFilter.VOICE_LIVE -> 4
+        ChatHubFilter.LOCKED -> if (showLockedFilter) 5 else 0
     }
     val filterPagerState = rememberPagerState(
         initialPage = selectedFilterIndex,
@@ -259,7 +260,7 @@ fun ChatListPane(
             .distinctUntilChanged()
             .collect { settled ->
                 val targetFilter = chatHubFilterForPage(settled, latestShowLocked)
-                if (targetFilter != latestFilter && !(latestFilter == ChatHubFilter.PERSONAL && settled == 0)) {
+                if (targetFilter != latestFilter) {
                     onSelectFilter(targetFilter)
                 }
             }
@@ -326,7 +327,7 @@ fun ChatListPane(
                             style = MaterialTheme.typography.headlineLarge.copy(
                                 fontFamily = when {
                                     colors.isNothing -> com.example.ui.theme.DotoDisplayFontFamily
-                                    colors.isCinematicTheme -> androidx.compose.ui.text.font.FontFamily.SansSerif
+                                    colors.isCinematicTheme -> com.example.ui.theme.morganDisplayFont()
                                     else -> com.example.ui.theme.MorganEditorial
                                 },
                                 fontSize = if (colors.isCinematicTheme || colors.isNothing) 34.sp else 42.sp,
@@ -393,10 +394,20 @@ fun ChatListPane(
                 } else {
                     homeLists.unreadCount
                 }
+                val personalChatsCount = homeLists.personal.size
+                val groupsChatsCount = homeLists.groups.size
                 val liveVoiceChatsCount = homeLists.voiceLiveCount
                 val lockedChatsCount = homeLists.lockedCount
                 val allFilterLabel = stringResource(R.string.chats_filter_all)
-                val filterItems = remember(allFilterLabel, unreadChatsCount, liveVoiceChatsCount, lockedChatsCount, colors.secondary) {
+                val filterItems = remember(
+                    allFilterLabel,
+                    unreadChatsCount,
+                    personalChatsCount,
+                    groupsChatsCount,
+                    liveVoiceChatsCount,
+                    lockedChatsCount,
+                    colors.secondary
+                ) {
                     buildList {
                         add(
                             SlidingFilterPillItem(
@@ -412,6 +423,24 @@ fun ChatListPane(
                                 badgeCount = unreadChatsCount,
                                 reserveBadgeSlot = true,
                                 testTag = "chat_filter_unread"
+                            )
+                        )
+                        add(
+                            SlidingFilterPillItem(
+                                key = "filter_personal",
+                                label = "Personal",
+                                badgeCount = personalChatsCount,
+                                reserveBadgeSlot = false,
+                                testTag = "chat_filter_personal"
+                            )
+                        )
+                        add(
+                            SlidingFilterPillItem(
+                                key = "filter_groups",
+                                label = "Groups",
+                                badgeCount = groupsChatsCount,
+                                reserveBadgeSlot = false,
+                                testTag = "chat_filter_groups"
                             )
                         )
                         add(
@@ -584,8 +613,10 @@ fun ChatListPane(
 
 private fun chatHubFilterForPage(pageIndex: Int, showLocked: Boolean = false): ChatHubFilter = when (pageIndex) {
     1 -> ChatHubFilter.UNREAD
-    2 -> ChatHubFilter.VOICE_LIVE
-    3 -> if (showLocked) ChatHubFilter.LOCKED else ChatHubFilter.ALL
+    2 -> ChatHubFilter.PERSONAL
+    3 -> ChatHubFilter.GROUPS
+    4 -> ChatHubFilter.VOICE_LIVE
+    5 -> if (showLocked) ChatHubFilter.LOCKED else ChatHubFilter.ALL
     else -> ChatHubFilter.ALL
 }
 
@@ -728,6 +759,13 @@ private fun FilterChatListPage(
         if (rows.isEmpty()) {
             item(key = "empty_filter_state_${pageFilter.name}", contentType = "empty_filter") {
                 val (icon, title, subtitle, actionLabel, action) = when (pageFilter) {
+                    ChatHubFilter.PERSONAL -> FilterEmptySpec(
+                        Icons.Rounded.Public,
+                        "No direct chats yet",
+                        "Start a one-on-one chat with someone in the World tab.",
+                        stringResource(R.string.world_explore_cta),
+                        onOpenWorld
+                    )
                     ChatHubFilter.GROUPS -> FilterEmptySpec(
                         Icons.Rounded.Groups,
                         "No group chats yet",

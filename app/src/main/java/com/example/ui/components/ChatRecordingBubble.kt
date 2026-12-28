@@ -19,11 +19,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +42,7 @@ import com.example.audio.formatRecordingDuration
 import com.example.data.ChatMessage
 import com.example.data.FeedbackManager
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
 
 /**
  * Flagship in-chat HQ Game Recording bubble (`MessageType.VAULT_RECORDING`) adaptive to
@@ -61,6 +58,7 @@ fun ChatRecordingBubble(
 ) {
     val context = LocalContext.current
     val colors = MorganTheme.colors
+    val tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
     val playback by VaultRecordingPlayer.state.collectAsStateWithLifecycle()
 
     val item = remember(message.id, message.mediaUrl, message.fileName, message.mediaDurationMs, message.fileSize) {
@@ -91,7 +89,22 @@ fun ChatRecordingBubble(
     val positionMs = if (isActive) playback.positionMs.coerceIn(0L, durationMs) else 0L
 
     val accent = if (isOutgoing) colors.accentGold else colors.primary
+    val qualityTint = if (colors.isDark) tokens.sageGreenTint else tokens.inkSecondary
     val bgColor = if (isOutgoing) colors.primary.copy(alpha = 0.16f) else colors.surface
+    val controlTokens = remember(tokens, accent, colors.onPrimary, colors.hairline) {
+        tokens.copy(
+            nothingRed = accent,
+            dotMatrixActive = colors.onPrimary,
+            dotMatrixInactive = colors.onPrimary.copy(alpha = 0.25f)
+        )
+    }
+    val sliderTokens = remember(tokens, accent, colors.textPrimary, colors.hairline) {
+        tokens.copy(
+            nothingRed = accent,
+            dotMatrixActive = accent,
+            hairlineStrong = colors.hairline.copy(alpha = 0.7f)
+        )
+    }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -126,12 +139,16 @@ fun ChatRecordingBubble(
                 )
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFF10B981).copy(alpha = 0.16f)
+                    color = qualityTint.copy(alpha = 0.16f)
                 ) {
                     Text(
                         text = item.qualityBadge,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, fontSize = 9.sp),
-                        color = Color(0xFF10B981),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 9.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = qualityTint,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -154,10 +171,9 @@ fun ChatRecordingBubble(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (isBuffering) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = colors.onPrimary,
-                                modifier = Modifier.size(20.dp)
+                            NothingMatrixLoader(
+                                sizeDp = 22.dp,
+                                tokens = controlTokens
                             )
                         } else {
                             Icon(
@@ -178,7 +194,7 @@ fun ChatRecordingBubble(
                     )
                     Text(
                         text = "by @${item.recordedByUsername} • ${formatRecordingBytes(item.fileSizeBytes)}",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.textSecondary,
                         maxLines = 1
                     )
@@ -192,21 +208,20 @@ fun ChatRecordingBubble(
             ) {
                 Text(
                     text = formatRecordingDuration(if (isActive) positionMs else item.durationMs),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
                     color = colors.textSecondary
                 )
-                Slider(
-                    value = positionMs.toFloat(),
-                    onValueChange = { VaultRecordingPlayer.seekTo(item.id, it.toLong()) },
-                    valueRange = 0f..durationMs.toFloat(),
+                NothingSeekSlider(
+                    progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                    onSeek = { frac -> VaultRecordingPlayer.seekTo(item.id, (frac * durationMs).toLong()) },
                     enabled = isActive,
-                    colors = SliderDefaults.colors(
-                        thumbColor = accent,
-                        activeTrackColor = accent
-                    ),
+                    tokens = sliderTokens,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 4.dp)
+                        .padding(horizontal = 6.dp)
                 )
                 Surface(
                     onClick = { VaultRecordingPlayer.cycleSpeed() },
@@ -220,7 +235,11 @@ fun ChatRecordingBubble(
                     ) {
                         Text(
                             text = if (playback.speed == 1f) "1×" else if (playback.speed == 1.5f) "1.5×" else "2×",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                fontFeatureSettings = "tnum"
+                            ),
                             color = colors.textPrimary
                         )
                     }

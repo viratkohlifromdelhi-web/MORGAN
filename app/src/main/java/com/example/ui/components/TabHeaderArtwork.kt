@@ -87,9 +87,10 @@ val HeaderTitleInk = Color(0xFFF5F0E6)
 val HeaderSubtitleInk = Color(0xFFD6CEC2)
 
 /**
- * Exact 6 original built-in header themes restored from the ARCANE-2.O and infine branches:
+ * Exact 7 built-in header themes:
  * - [CRESCENT_SKY]: Original animated Moonlit/Sunlit Ridge Canvas (`homeSky` from ARCANE-2.O)
  * - [DOOMSDAY], [NARUTO], [DUNE], [LOTR], [INCEPTION]: Original 5 cinematic themes + wind motes (`infine`)
+ * - [NOTHING]: Nothing OS dot-matrix & live glyph header
  */
 enum class BuiltInHeaderTheme(
     val displayName: String,
@@ -176,7 +177,7 @@ fun computeNextLaunchHeaderIndex(lastIndex: Int, totalCount: Int): Int {
 
 /**
  * Process-scoped header coordinator backed by `morgan_header_prefs` (`lastLaunchThemeIndex`).
- * Rotates once per cold app open across ONLY the 6 original built-in themes (zero 3-hour timer
+ * Rotates once per cold app open across the 7 built-in themes (zero 3-hour timer
  * and zero `.jpeg` `assets/headers/` folder loading).
  */
 object SessionHeaderManager {
@@ -284,7 +285,8 @@ private class HeaderTapRipple(
 private const val TAP_RIPPLE_DURATION_NS = 460_000_000L
 
 /**
- * Shared Tab Header Artwork wired to the 6 original pre-existing themes from ARCANE-2.O and infine:
+ * Shared Tab Header Artwork wired to the 7 built-in themes (Crescent Sky, Doomsday, Naruto, Dune,
+ * LOTR, Inception, and Nothing OS):
  * - Auto-rotates once per cold app open via [SessionHeaderManager] (zero 3-hour timers)
  * - Smooth tab-switch `graphicsLayer` horizontal parallax + brightness/shimmer pulse (`spring(0.82f, 220f)`)
  * - Touch-reactive via `pointerInput`: drag parallax (`±10.dp` spring back), tap ripple/glow pulse

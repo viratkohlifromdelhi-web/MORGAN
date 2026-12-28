@@ -98,6 +98,7 @@ import com.example.ui.components.rememberMorganGifImageLoader
 import com.example.ui.components.rememberShimmerModifier
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.launch
 
 /**
@@ -314,10 +315,26 @@ internal fun LudoClassicArenaPanel(
             exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.90f)
         ) {
             var lastStingSentMs by remember { mutableStateOf(0L) }
+            val colors = MorganTheme.colors
+            val popoverBg = if (colors.isNothing && !colors.isDark) {
+                colors.surface.copy(alpha = 0.96f)
+            } else {
+                Color(0xEE0D2247)
+            }
+            val popoverChipBg = if (colors.isNothing && !colors.isDark) {
+                colors.surfaceElevated
+            } else {
+                Color(0xFF1B3A75)
+            }
+            val popoverTextColor = if (colors.isNothing && !colors.isDark) {
+                colors.textPrimary
+            } else {
+                Color(0xFFFFF8E1)
+            }
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = Color(0xEE0D2247),
-                border = BorderStroke(1.2.dp, Color(0xFFE5C158)),
+                color = popoverBg,
+                border = BorderStroke(1.2.dp, Color(0xFFF4D06F)),
                 shadowElevation = 10.dp,
                 modifier = Modifier
                     .padding(horizontal = 10.dp, vertical = 3.dp)
@@ -336,7 +353,7 @@ internal fun LudoClassicArenaPanel(
                         gameEmojis.forEach { emoji ->
                             LudoEmojiReactionButton(
                                 emoji = emoji,
-                                isDarkSurface = true,
+                                isDarkSurface = !(colors.isNothing && !colors.isDark),
                                 onClick = {
                                     val now = SystemClock.elapsedRealtime()
                                     if (now - lastEmojiSentMs >= 800L) {
@@ -355,8 +372,8 @@ internal fun LudoClassicArenaPanel(
                                 onToggleChatExpanded()
                             },
                             shape = CircleShape,
-                            color = Color(0xFF1F4FA3),
-                            border = BorderStroke(1.dp, Color(0xFFE5C158)),
+                            color = if (colors.isNothing && !colors.isDark) colors.primary else Color(0xFF1F4FA3),
+                            border = BorderStroke(1.dp, Color(0xFFF4D06F)),
                             modifier = Modifier
                                 .size(38.dp)
                                 .testTag("classic_arena_open_chat_btn")
@@ -378,7 +395,7 @@ internal fun LudoClassicArenaPanel(
                         contentPadding = PaddingValues(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(LudoSoundboardSting.entries, key = { it.key }) { sting ->
+                        items(LudoSoundboardSting.entries, key = { it.key }, contentType = { "classic_sound_sting" }) { sting ->
                             Surface(
                                 onClick = {
                                     val now = SystemClock.elapsedRealtime()
@@ -388,8 +405,8 @@ internal fun LudoClassicArenaPanel(
                                     }
                                 },
                                 shape = RoundedCornerShape(17.dp),
-                                color = Color(0xFF1B3A75),
-                                border = BorderStroke(1.dp, Color(0xFFE5C158).copy(alpha = 0.72f)),
+                                color = popoverChipBg,
+                                border = BorderStroke(1.dp, Color(0xFFF4D06F).copy(alpha = 0.72f)),
                                 modifier = Modifier
                                     .height(34.dp)
                                     .testTag("classic_arena_soundboard_${sting.key}")
@@ -402,7 +419,7 @@ internal fun LudoClassicArenaPanel(
                                     Text(text = sting.emoji, fontSize = 14.sp)
                                     Text(
                                         text = sting.label,
-                                        color = Color(0xFFFFF8E1),
+                                        color = popoverTextColor,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
@@ -493,7 +510,7 @@ internal fun LudoClassicArenaPanel(
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
-            // Royal-Blue & Metallic Gold Dock Bar
+            // Royal-Blue & Warm Champagne-Brass Dock Bar
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = Color.Transparent,
@@ -501,11 +518,11 @@ internal fun LudoClassicArenaPanel(
                     width = 2.dp,
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            Color(0xFFB98B2A),
-                            Color(0xFFFFF0A8),
-                            Color(0xFFE5C158),
-                            Color(0xFFFFF0A8),
-                            Color(0xFFB98B2A)
+                            Color(0xFF9C7624),
+                            Color(0xFFFBE9A4),
+                            Color(0xFFF4D06F),
+                            Color(0xFFFBE9A4),
+                            Color(0xFF9C7624)
                         )
                     )
                 ),
@@ -519,7 +536,7 @@ internal fun LudoClassicArenaPanel(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color(0xFF1E56B0), Color(0xFF0E2C66))
+                                colors = listOf(Color(0xFF1D4F9E), Color(0xFF0E295E))
                             )
                         )
                         .padding(horizontal = 8.dp),
@@ -574,6 +591,26 @@ internal fun LudoClassicArenaPanel(
     }
 }
 
+private val CHAMPAGNE_GOLD_ACTIVE = Color(0xFFF4D06F)
+private val CHAMPAGNE_GOLD_SOFT = Color(0xFFFFEAB0)
+private val SPEAKING_EMERALD_SOFT = Color(0xFF6EE7B7)
+
+@Composable
+private fun rememberBreathingChampagneAlpha(active: Boolean): Float {
+    val reducedMotion = LocalReducedMotion.current
+    if (!active || reducedMotion) return 1f
+    val transition = rememberInfiniteTransition(label = "classic_champagne_glow")
+    return transition.animateFloat(
+        initialValue = 0.68f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "champagne_alpha"
+    ).value
+}
+
 @Composable
 private fun ClassicArenaTopMiniCard(
     seat: Int,
@@ -590,6 +627,7 @@ private fun ClassicArenaTopMiniCard(
 ) {
     val pal = LudoBoardTheme.CLASSIC_ARENA.seatPalette(seat)
     val isSpeaking = rememberIsPlayerSpeaking(player.uid, isInVoice && !player.isLeft)
+    val champagneAlpha = rememberBreathingChampagneAlpha(isActiveTurn && !player.isLeft)
     Box(modifier = modifier) {
         Surface(
             shape = RoundedCornerShape(12.dp),
@@ -598,8 +636,8 @@ private fun ClassicArenaTopMiniCard(
                 width = if (isActiveTurn && !player.isLeft) 2.dp else 1.dp,
                 color = when {
                     player.isLeft -> Color(0xFF64748B).copy(alpha = 0.65f)
-                    isActiveTurn -> Color(0xFF39FF14)
-                    else -> Color(0xFFE5C158).copy(alpha = 0.7f)
+                    isActiveTurn -> CHAMPAGNE_GOLD_ACTIVE.copy(alpha = champagneAlpha)
+                    else -> Color(0xFFE5C158).copy(alpha = 0.56f)
                 }
             ),
             modifier = Modifier
@@ -626,7 +664,7 @@ private fun ClassicArenaTopMiniCard(
                             .background(pal.primary.copy(alpha = 0.35f))
                             .border(
                                 width = if (isSpeaking) 2.dp else 1.dp,
-                                color = if (isSpeaking) Color(0xFF39FF14) else Color.White.copy(alpha = 0.6f),
+                                color = if (isSpeaking) SPEAKING_EMERALD_SOFT else Color.White.copy(alpha = 0.6f),
                                 shape = RoundedCornerShape(6.dp)
                             ),
                         contentAlignment = Alignment.Center
@@ -671,11 +709,11 @@ private fun ClassicArenaTopMiniCard(
                     }
                     Text(
                         text = subtitleText,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                         color = when {
                             player.isLeft -> Color(0xFF94A3B8)
                             !player.isEffectivelyOnline -> Color(0xFFFBBF24)
-                            else -> Color(0xFFFFE57F)
+                            else -> CHAMPAGNE_GOLD_SOFT
                         },
                         maxLines = 1
                     )
@@ -897,11 +935,12 @@ private fun ClassicArenaAvatarSlot(
 ) {
     val pal = LudoBoardTheme.CLASSIC_ARENA.seatPalette(seat)
     val isSpeaking = rememberIsPlayerSpeaking(player?.uid.orEmpty(), isInVoice && player?.isLeft != true)
+    val champagneAlpha = rememberBreathingChampagneAlpha(isActiveTurn && player?.isLeft != true)
     val borderColor = when {
         player?.isLeft == true -> Color(0xFF64748B)
-        isSpeaking -> Color(0xFF00FF87)
-        isActiveTurn -> Color(0xFF39FF14)
-        else -> Color(0xFFE5C158).copy(alpha = 0.85f)
+        isSpeaking -> SPEAKING_EMERALD_SOFT
+        isActiveTurn -> CHAMPAGNE_GOLD_ACTIVE.copy(alpha = champagneAlpha)
+        else -> Color(0xFFE5C158).copy(alpha = 0.72f)
     }
 
     Box(
@@ -1071,7 +1110,7 @@ private fun ClassicArenaSpeechPillButton(
                 ) {
                     Text(
                         text = if (unreadChatCount > 9) "9" else unreadChatCount.toString(),
-                        style = MaterialTheme.typography.labelSmall.copy(
+                        style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Black
                         ),
@@ -1235,11 +1274,11 @@ private fun ClassicArenaDockWing(
                         )
                         Text(
                             text = "$homeCount/$tokensToWin Home",
-                            style = MaterialTheme.typography.labelSmall.copy(
+                            style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp
                             ),
-                            color = Color(0xFFFFE57F),
+                            color = CHAMPAGNE_GOLD_SOFT,
                             maxLines = 1
                         )
                     }

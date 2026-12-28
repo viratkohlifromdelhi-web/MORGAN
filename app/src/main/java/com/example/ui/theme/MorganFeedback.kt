@@ -9,8 +9,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -111,7 +111,7 @@ fun ProvideMorganFeedback(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val prefsFlowState by FeedbackManager.preferencesState.collectAsState()
+    val prefsFlowState by FeedbackManager.preferencesState.collectAsStateWithLifecycle()
     val effectivePrefs = preferencesState ?: prefsFlowState
     var systemOff by remember(context) { mutableStateOf(isSystemAnimatorDisabled(context)) }
     DisposableEffect(context) {

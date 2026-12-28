@@ -17,12 +17,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -34,6 +38,7 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Lock
@@ -52,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -68,13 +74,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.data.ChatRoom
 import com.example.data.MorganChatTheme
-import com.example.ui.theme.NothingSignalRed
+import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.buildChatColors
 import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.morganDisplayFont
-
-private val PopoverCrimsonDark = Color(0xFFFF6B7D)
-private val PopoverCrimsonLight = Color(0xFFC92E42)
+import com.example.ui.theme.nothingTokensFor
 
 /**
  * Compact, theme-harmonized floating glass overflow menu for the chat header (`⋮`) button.
@@ -101,6 +105,8 @@ internal fun ChatOverflowGlassPopover(
     onPinnedMessages: () -> Unit,
     onToggleLock: () -> Unit,
     onOpenChatTheme: () -> Unit,
+    onOpenBackdropPicker: (() -> Unit)? = null,
+    activeBackdropLabel: String? = null,
     onOpenRoomDj: (() -> Unit)? = null,
     onDeleteChat: () -> Unit
 ) {
@@ -114,99 +120,89 @@ internal fun ChatOverflowGlassPopover(
         )
     }
 
+    val themeColors = MorganTheme.colors
+    val studioPrefs = MorganTheme.appearanceStudio
     val palette = remember(chatTheme) { buildChatColors(chatTheme) }
     val isLight = chatTheme.isLight
     val isNothing = palette.isNothing
-    val themeAccent = palette.displayAccent
+    val nothingTokens = remember(isLight, studioPrefs.accentMode) {
+        nothingTokensFor(isDark = !isLight, accentMode = studioPrefs.accentMode)
+    }
+    val themeAccent = if (isNothing) nothingTokens.signalAccent else palette.displayAccent
 
-    val topSurface = remember(chatTheme, isLight, isNothing) {
+    val topSurface = remember(chatTheme, isLight, isNothing, nothingTokens) {
         when {
-            isNothing -> Color(0xFF0C0C0E)
+            isNothing -> nothingTokens.surfaceCard
             isLight -> lerp(palette.opaqueBarBg, themeAccent, 0.06f)
             else -> lerp(palette.opaqueBarBg, themeAccent, 0.14f)
         }
     }
-    val bottomSurface = remember(chatTheme, isLight, isNothing) {
+    val bottomSurface = remember(chatTheme, isLight, isNothing, nothingTokens) {
         when {
-            isNothing -> Color(0xFF040405)
-            isLight -> lerp(palette.chatFeedCanvas, Color.White, 0.72f)
+            isNothing -> nothingTokens.bgBase
+            isLight -> lerp(palette.chatFeedCanvas, themeColors.surface, 0.72f)
             else -> lerp(palette.chatFeedCanvas, palette.opaqueBarBg, 0.52f)
         }
     }
-    val popoverBaseColor = bottomSurface.copy(alpha = 1f)
-    val containerBrush = Brush.verticalGradient(
-        colors = listOf(
-            topSurface.copy(alpha = if (isLight || isNothing) 0.99f else 0.97f),
-            bottomSurface.copy(alpha = if (isLight || isNothing) 0.99f else 0.98f)
-        )
-    )
-    val rimBrush = if (isNothing) {
-        Brush.verticalGradient(listOf(Color(0xFF3E3E44), Color(0xFF26262A)))
-    } else {
+    val popoverBaseColor = remember(bottomSurface) { bottomSurface.copy(alpha = 1f) }
+    val containerBrush = remember(topSurface, bottomSurface, isLight, isNothing) {
         Brush.verticalGradient(
             colors = listOf(
-                themeAccent.copy(alpha = if (isLight) 0.34f else 0.44f),
-                if (isLight) Color.Black.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.12f)
+                topSurface.copy(alpha = if (isLight || isNothing) 0.99f else 0.97f),
+                bottomSurface.copy(alpha = if (isLight || isNothing) 0.99f else 0.98f)
             )
         )
     }
-    val textPrimary = if (isLight) Color(0xFF1A1614) else Color(0xFFF6F7FA)
-    val textMuted = when {
-        isLight -> Color(0xFF635A52)
-        isNothing -> Color(0xFF9A9AA0)
-        else -> Color(0xFFA6B0C2)
+    val rimBrush = remember(isNothing, isLight, themeAccent, nothingTokens) {
+        if (isNothing) {
+            Brush.verticalGradient(listOf(nothingTokens.hairlineStrong, nothingTokens.hairline))
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    themeAccent.copy(alpha = if (isLight) 0.34f else 0.44f),
+                    if (isLight) themeColors.hairline.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.12f)
+                )
+            )
+        }
     }
+    val textPrimary = if (isNothing) nothingTokens.inkPrimary else themeColors.textPrimary
+    val textMuted = if (isNothing) nothingTokens.inkSecondary else themeColors.textSecondary
     val dividerColor = when {
-        isNothing -> Color(0xFF222226)
+        isNothing -> nothingTokens.hairline
         isLight -> themeAccent.copy(alpha = 0.12f)
-        else -> Color.White.copy(alpha = 0.08f)
+        else -> themeColors.hairline.copy(alpha = 0.65f)
     }
     val wellBg = when {
-        isNothing -> Color(0xFF131316)
-        isLight -> Color.Black.copy(alpha = 0.045f)
-        else -> Color.White.copy(alpha = 0.055f)
+        isNothing -> nothingTokens.surfaceElevated
+        isLight -> themeColors.textPrimary.copy(alpha = 0.045f)
+        else -> Color.White.copy(alpha = 0.06f)
     }
     val wellBorder = when {
-        isNothing -> Color(0xFF2B2B30)
-        isLight -> Color.Black.copy(alpha = 0.09f)
-        else -> Color.White.copy(alpha = 0.09f)
+        isNothing -> nothingTokens.hairline
+        isLight -> themeColors.textPrimary.copy(alpha = 0.09f)
+        else -> Color.White.copy(alpha = 0.10f)
     }
 
-    // Distinct color-coded icon accents per action (monochrome + Signal Red in Nothing OS)
-    val searchTint = when {
-        isNothing -> Color(0xFFF5F5F7)
-        isLight -> Color(0xFF1B6EA5)
-        else -> Color(0xFF5CC8FF)
-    }
+    // Uniform theme-harmonized tinted circular icon badges (monochrome + signal accent in Nothing OS)
+    val searchTint = if (isNothing) nothingTokens.inkPrimary else nothingTokens.frostedBlueTint
     val muteTint = when {
-        isNothing -> if (isChatMuted) NothingSignalRed else Color(0xFFF5F5F7)
-        isLight -> Color(0xFFA4660E)
-        else -> Color(0xFFF5B65A)
+        isNothing -> if (isChatMuted) nothingTokens.signalAccent else nothingTokens.inkPrimary
+        else -> nothingTokens.nothingYellow
     }
-    val profileTint = when {
-        isNothing -> Color(0xFFF5F5F7)
-        isLight -> Color(0xFF1A7A54)
-        else -> Color(0xFF58D6A3)
-    }
-    val djTint = when {
-        isNothing -> Color(0xFFF5F5F7)
-        isLight -> Color(0xFFC25617)
-        else -> Color(0xFFFF9E64)
-    }
+    val profileTint = if (isNothing) nothingTokens.inkPrimary else nothingTokens.sageGreenTint
+    val djTint = if (isNothing) nothingTokens.inkPrimary else themeColors.secondary
     val pinTint = when {
-        isNothing -> if (hasPinnedMessage) NothingSignalRed else Color(0xFFF5F5F7)
-        isLight -> Color(0xFFA26D0A)
-        else -> Color(0xFFF7C968)
+        isNothing -> if (hasPinnedMessage) nothingTokens.signalAccent else nothingTokens.inkPrimary
+        else -> themeColors.accentGold
     }
     val lockTint = when {
-        isNothing -> if (isChatLocked) NothingSignalRed else Color(0xFFF5F5F7)
-        isLight -> Color(0xFF5848C4)
-        else -> Color(0xFF9FA0FF)
+        isNothing -> if (isChatLocked) nothingTokens.signalAccent else nothingTokens.inkPrimary
+        else -> lerp(themeAccent, nothingTokens.frostedBlueTint, 0.45f)
     }
-    val themeIconTint = if (isNothing) NothingSignalRed else themeAccent
-    val destructiveTint = if (isLight) PopoverCrimsonLight else PopoverCrimsonDark
+    val themeIconTint = if (isNothing) nothingTokens.signalAccent else themeAccent
+    val destructiveTint = themeColors.danger
     val destructiveBg = destructiveTint.copy(alpha = if (isNothing) 0.12f else if (isLight) 0.08f else 0.11f)
-    val destructiveBorder = destructiveTint.copy(alpha = if (isLight) 0.22f else 0.26f)
+    val destructiveBorder = destructiveTint.copy(alpha = if (isLight) 0.22f else 0.28f)
 
     val themeShortName = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> "Valley"
@@ -225,14 +221,20 @@ internal fun ChatOverflowGlassPopover(
         if (isChatLocked) append(" · Locked")
     }
 
-    val popoverShape = RoundedCornerShape(if (isNothing) 16.dp else 20.dp)
-    val scrimAlpha = (if (isLight) 0.16f else 0.28f) * entrance.value
+    val outerRadius = if (isNothing) 16.dp else 20.dp
+    val popoverShape = remember(outerRadius) { RoundedCornerShape(outerRadius) }
+    val innerRadius = 16.dp
+    val scrimPeakAlpha = if (isLight) 0.16f else 0.28f
+    val radialGlowAlpha = if (isNothing) 0.14f else if (isLight) 0.12f else 0.20f
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(40f)
-            .background(Color.Black.copy(alpha = scrimAlpha))
+            .drawBehind {
+                // Read entrance.value strictly in the draw phase to avoid per-frame recomposition.
+                drawRect(color = Color.Black.copy(alpha = scrimPeakAlpha * entrance.value))
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -244,7 +246,10 @@ internal fun ChatOverflowGlassPopover(
                 .align(Alignment.TopEnd)
                 .offset { IntOffset(x = 0, y = anchorTopPx) }
                 .padding(end = 10.dp)
-                .width(232.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp)
+                .width(236.dp)
+                .heightIn(max = 520.dp)
                 .graphicsLayer {
                     val progress = entrance.value
                     val scale = 0.90f + (0.10f * progress)
@@ -257,19 +262,24 @@ internal fun ChatOverflowGlassPopover(
                 }
                 .background(popoverBaseColor)
                 .background(containerBrush)
-                .drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                themeAccent.copy(alpha = if (isNothing) 0.14f else if (isLight) 0.12f else 0.20f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.88f, size.height * 0.04f),
-                            radius = size.width * 0.78f
+                .drawWithCache {
+                    val center = Offset(size.width * 0.88f, size.height * 0.04f)
+                    val radius = size.width * 0.78f
+                    val glowBrush = Brush.radialGradient(
+                        colors = listOf(
+                            themeAccent.copy(alpha = radialGlowAlpha),
+                            Color.Transparent
                         ),
-                        center = Offset(size.width * 0.88f, size.height * 0.04f),
-                        radius = size.width * 0.78f
+                        center = center,
+                        radius = radius
                     )
+                    onDrawBehind {
+                        drawCircle(
+                            brush = glowBrush,
+                            center = center,
+                            radius = radius
+                        )
+                    }
                 }
                 .border(1.dp, rimBrush, popoverShape)
                 .clickable(
@@ -282,6 +292,7 @@ internal fun ChatOverflowGlassPopover(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 7.dp),
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
@@ -371,7 +382,9 @@ internal fun ChatOverflowGlassPopover(
                         iconTint = searchTint,
                         wellBg = wellBg,
                         wellBorder = wellBorder,
+                        chipSurface = nothingTokens.surfaceElevated,
                         textColor = textPrimary,
+                        cornerRadius = innerRadius,
                         onClick = onToggleSearch,
                         modifier = Modifier
                             .weight(1f)
@@ -385,7 +398,9 @@ internal fun ChatOverflowGlassPopover(
                         iconTint = muteTint,
                         wellBg = wellBg,
                         wellBorder = wellBorder,
+                        chipSurface = nothingTokens.surfaceElevated,
                         textColor = textPrimary,
+                        cornerRadius = innerRadius,
                         onClick = onToggleMute,
                         modifier = Modifier
                             .weight(1f)
@@ -407,7 +422,10 @@ internal fun ChatOverflowGlassPopover(
                         iconTint = profileTint,
                         isNothing = isNothing,
                         isLight = isLight,
+                        chipSurface = nothingTokens.surfaceElevated,
+                        chipBorderColor = nothingTokens.hairline,
                         textColor = textPrimary,
+                        rowRadius = innerRadius,
                         trailing = {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -431,7 +449,10 @@ internal fun ChatOverflowGlassPopover(
                         iconTint = djTint,
                         isNothing = isNothing,
                         isLight = isLight,
+                        chipSurface = nothingTokens.surfaceElevated,
+                        chipBorderColor = nothingTokens.hairline,
                         textColor = textPrimary,
+                        rowRadius = innerRadius,
                         trailing = {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -452,7 +473,10 @@ internal fun ChatOverflowGlassPopover(
                     iconTint = pinTint,
                     isNothing = isNothing,
                     isLight = isLight,
+                    chipSurface = nothingTokens.surfaceElevated,
+                    chipBorderColor = nothingTokens.hairline,
                     textColor = textPrimary,
+                    rowRadius = innerRadius,
                     trailing = if (hasPinnedMessage) {
                         {
                             Surface(
@@ -483,7 +507,10 @@ internal fun ChatOverflowGlassPopover(
                     iconTint = lockTint,
                     isNothing = isNothing,
                     isLight = isLight,
+                    chipSurface = nothingTokens.surfaceElevated,
+                    chipBorderColor = nothingTokens.hairline,
                     textColor = textPrimary,
+                    rowRadius = innerRadius,
                     trailing = {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
@@ -515,7 +542,10 @@ internal fun ChatOverflowGlassPopover(
                     iconTint = themeIconTint,
                     isNothing = isNothing,
                     isLight = isLight,
+                    chipSurface = nothingTokens.surfaceElevated,
+                    chipBorderColor = nothingTokens.hairline,
                     textColor = textPrimary,
+                    rowRadius = innerRadius,
                     trailing = {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
@@ -550,9 +580,47 @@ internal fun ChatOverflowGlassPopover(
                     modifier = Modifier.testTag("chat_theme_switch_button")
                 )
 
+                // Per-chat Backdrop Studio shortcut
+                if (onOpenBackdropPicker != null) {
+                    OverflowMenuRow(
+                        icon = Icons.Outlined.Wallpaper,
+                        label = "Backdrop",
+                        iconTint = themeIconTint,
+                        isNothing = isNothing,
+                        isLight = isLight,
+                        chipSurface = nothingTokens.surfaceElevated,
+                        chipBorderColor = nothingTokens.hairline,
+                        textColor = textPrimary,
+                        rowRadius = innerRadius,
+                        trailing = activeBackdropLabel?.takeIf { it.isNotBlank() }?.let { label ->
+                            {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = wellBg,
+                                    border = BorderStroke(0.6.dp, wellBorder)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = textMuted,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp)
+                                    )
+                                }
+                            }
+                        },
+                        onClick = onOpenBackdropPicker,
+                        modifier = Modifier.testTag("chat_backdrop_picker_button")
+                    )
+                }
+
                 // Destructive action footer with full 48.dp touch target
                 if (!isAdminSpectating) {
                     Spacer(modifier = Modifier.height(2.dp))
+                    val deleteShape = remember(innerRadius) { RoundedCornerShape(innerRadius) }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -573,13 +641,9 @@ internal fun ChatOverflowGlassPopover(
                                 .fillMaxWidth()
                                 .height(38.dp)
                                 .padding(horizontal = 2.dp)
-                                .clip(RoundedCornerShape(if (isNothing) 10.dp else 12.dp))
+                                .clip(deleteShape)
                                 .background(destructiveBg)
-                                .border(
-                                    0.7.dp,
-                                    destructiveBorder,
-                                    RoundedCornerShape(if (isNothing) 10.dp else 12.dp)
-                                )
+                                .border(0.7.dp, destructiveBorder, deleteShape)
                                 .padding(horizontal = 10.dp)
                         ) {
                             Icon(
@@ -616,21 +680,25 @@ private fun OverflowQuickTile(
     iconTint: Color,
     wellBg: Color,
     wellBorder: Color,
+    chipSurface: Color,
     textColor: Color,
+    cornerRadius: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val tileShape = RoundedCornerShape(if (isNothing) 10.dp else 13.dp)
-    val bgBrush = if (isActive) {
-        Brush.verticalGradient(
-            listOf(iconTint.copy(alpha = 0.24f), iconTint.copy(alpha = 0.12f))
-        )
-    } else {
-        Brush.verticalGradient(listOf(wellBg, wellBg.copy(alpha = wellBg.alpha * 0.75f)))
+    val tileShape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val bgBrush = remember(isActive, iconTint, wellBg) {
+        if (isActive) {
+            Brush.verticalGradient(
+                listOf(iconTint.copy(alpha = 0.24f), iconTint.copy(alpha = 0.12f))
+            )
+        } else {
+            Brush.verticalGradient(listOf(wellBg, wellBg.copy(alpha = wellBg.alpha * 0.75f)))
+        }
     }
     val borderColor = if (isActive) iconTint.copy(alpha = 0.55f) else wellBorder
     val badgeBg = if (isNothing) {
-        if (isActive) NothingSignalRed.copy(alpha = 0.18f) else Color(0xFF1D1D22)
+        if (isActive) iconTint.copy(alpha = 0.18f) else chipSurface
     } else {
         iconTint.copy(alpha = if (isActive) 0.24f else 0.15f)
     }
@@ -686,24 +754,28 @@ private fun OverflowMenuRow(
     iconTint: Color,
     isNothing: Boolean,
     isLight: Boolean,
+    chipSurface: Color,
+    chipBorderColor: Color,
     textColor: Color,
+    rowRadius: androidx.compose.ui.unit.Dp,
     trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val chipBg = when {
-        isNothing -> Color(0xFF18181C)
+        isNothing -> chipSurface
         isLight -> iconTint.copy(alpha = 0.13f)
         else -> iconTint.copy(alpha = 0.17f)
     }
-    val chipBorder = if (isNothing) Color(0xFF2E2E34) else iconTint.copy(alpha = if (isLight) 0.18f else 0.24f)
+    val chipBorder = if (isNothing) chipBorderColor else iconTint.copy(alpha = if (isLight) 0.18f else 0.24f)
+    val rowShape = remember(rowRadius) { RoundedCornerShape(rowRadius) }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
-            .clip(RoundedCornerShape(if (isNothing) 10.dp else 12.dp))
+            .clip(rowShape)
             .morganBounceClick(pressedScale = 0.97f, haptic = true, playSound = false, onClick = onClick)
             .padding(horizontal = 6.dp)
     ) {

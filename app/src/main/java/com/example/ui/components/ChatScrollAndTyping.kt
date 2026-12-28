@@ -188,7 +188,7 @@ fun DockedTypingIndicatorPill(
         return
     }
     val isDark = colors.isDark
-    val containerColor = if (isDark) Color(0xE80E0D0D) else Color(0xF2F6EFE4)
+    val containerColor = colors.surface.copy(alpha = if (isDark) 0.92f else 0.95f)
     val borderColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
     val displayLabel = labelOverride?.takeIf { it.isNotBlank() } ?: formatDockedTypingLabel(members)
 
@@ -251,7 +251,7 @@ fun DockedTypingIndicatorPill(
                 Text(
                     text = displayLabel,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = com.example.ui.theme.GeistSansFontFamily,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium
                     ),

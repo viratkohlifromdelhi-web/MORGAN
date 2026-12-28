@@ -110,7 +110,6 @@ import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -148,7 +147,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -477,6 +475,7 @@ fun ConversationPane(
     var paneTopInWindowPx by remember { mutableFloatStateOf(0f) }
     var overflowAnchorBottomInWindowPx by remember { mutableFloatStateOf(0f) }
     var isChatThemeDialogOpen by remember(chat.id) { mutableStateOf(false) }
+    var isBackdropPickerOpen by remember(chat.id) { mutableStateOf(false) }
     var highlightedMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
 
     // --- Live Group Chat–Only Truth & Dare Mode (1-icon docked stage right inside ConversationPane) ---
@@ -1372,13 +1371,7 @@ fun ConversationPane(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    if (actionTargetMessage != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        Modifier.blur(12.dp)
-                    } else {
-                        Modifier
-                    }
-                )
+
         ) {
             // 1. Elevated Single-Row Opaque Top Header harmonized with the active chat & app theme
             val isCinematicGlobal = MorganTheme.colors.isCinematicTheme
@@ -1404,49 +1397,37 @@ fun ConversationPane(
                     Color.Transparent
                 )
             )
+            val headerNothingTokens = com.example.ui.theme.nothingTokensFor(
+                isDark = !chatTheme.isLight,
+                accentMode = MorganTheme.appearanceStudio.accentMode
+            )
             val topBarHairlineColor = when {
-                chatColors.isNothing -> Color(0xFF2A2A2E)
+                chatColors.isNothing -> headerNothingTokens.hairlineStrong
                 chatTheme.isLight -> headerAccentColor.copy(alpha = 0.22f)
                 else -> headerAccentColor.copy(alpha = 0.26f)
             }
             val actionPillBg = when {
-                chatColors.isNothing -> Color(0xFF141416)
+                chatColors.isNothing -> headerNothingTokens.surfaceElevated
                 chatTheme.isLight -> headerAccentColor.copy(alpha = 0.09f)
                 else -> headerAccentColor.copy(alpha = 0.12f)
             }
-            val chatThemeAccentTint = if (isCinematicGlobal) {
-                headerAccentColor
-            } else {
-                when (chatTheme) {
-                    MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF34D399)
-                    MorganChatTheme.ESPRESSO_DARK -> Color(0xFFF2734E)
-                    MorganChatTheme.OAT_LIGHT -> Color(0xFF9E2A22)
-                    MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
-                    MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
-                    MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
-                    MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
-                    MorganChatTheme.NOTHING,
-                    MorganChatTheme.NOTHING_LIGHT -> Color(0xFFD71921)
-                }
+            val chatThemeAccentTint = when {
+                isCinematicGlobal -> headerAccentColor
+                chatColors.isNothing -> headerNothingTokens.signalAccent
+                else -> chatColors.displayAccent
             }
             val headerOnlineMint = when {
                 isCinematicGlobal -> headerAccentColor
-                chatTheme == MorganChatTheme.OAT_LIGHT -> Color(0xFF1F8A5B)
-                chatTheme == MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
-                chatTheme == MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
-                chatTheme == MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
-                chatTheme == MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
-                chatTheme == MorganChatTheme.NOTHING || chatTheme == MorganChatTheme.NOTHING_LIGHT -> Color(0xFFD71921)
-                else -> Color(0xFF34D399)
+                chatColors.isNothing -> headerNothingTokens.signalAccent
+                chatTheme == MorganChatTheme.OAT_LIGHT -> MorganTheme.colors.success
+                chatTheme == MorganChatTheme.MIDNIGHT_CARNIVAL -> MorganTheme.colors.secondary
+                else -> chatColors.displayAccent
             }
             val onlineDotColor = when {
                 isCinematicGlobal -> headerAccentColor
-                chatTheme == MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
-                chatTheme == MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
-                chatTheme == MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
-                chatTheme == MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
-                chatTheme == MorganChatTheme.NOTHING || chatTheme == MorganChatTheme.NOTHING_LIGHT -> Color(0xFFD71921)
-                else -> Color(0xFF34D399)
+                chatColors.isNothing -> headerNothingTokens.signalAccent
+                chatTheme == MorganChatTheme.MIDNIGHT_CARNIVAL -> MorganTheme.colors.secondary
+                else -> chatColors.displayAccent
             }
             val headerSecondaryTextColor = if (chatTheme.isLight) {
                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -2024,8 +2005,16 @@ fun ConversationPane(
                 if (MorganTheme.colors.isCinematicTheme) {
                     com.example.ui.theme.GraphiteBackdrop(MorganTheme.colors)
                 } else {
+                    val wallpaperStudioPrefs = MorganTheme.appearanceStudio
+                    val activeChatBackdropId = wallpaperStudioPrefs.resolveBackdropForChat(chat.id)
                     com.example.ui.components.ChatThemeWallpaper(
                         chatTheme = chatTheme,
+                        backdropId = activeChatBackdropId,
+                        customPhotoUri = wallpaperStudioPrefs.customPhotoUri,
+                        customPhotoDim = wallpaperStudioPrefs.customPhotoDim,
+                        scrollOffsetProvider = {
+                            (listState.firstVisibleItemIndex * 180f) + listState.firstVisibleItemScrollOffset.toFloat()
+                        },
                         isPaused = { listState.isScrollInProgress },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -2229,12 +2218,7 @@ fun ConversationPane(
                                         }
                                     }
                                 }
-                                .then(
-                                    when {
-                                        (actionTargetMessage != null || infoTargetMessage != null) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> Modifier.blur(10.dp)
-                                        else -> Modifier
-                                    }
-                                )
+
                         )
                     }
                 }
@@ -2537,6 +2521,18 @@ fun ConversationPane(
                 MessageDeliveryStatus.SENT
             }
         }
+        // Budget-GPU-friendly frosted scrim replacing live RenderEffect blur loops (B-02)
+        if (actionTargetMessage != null || infoTargetMessage != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(28f)
+                    .background(
+                        if (chatTheme.isLight) Color.White.copy(alpha = 0.56f)
+                        else Color.Black.copy(alpha = 0.54f)
+                    )
+            )
+        }
         ConversationOverflowAndThemeHost(
             isOverflowMenuOpen = isOverflowMenuOpen,
             isChatThemeDialogOpen = isChatThemeDialogOpen,
@@ -2597,6 +2593,13 @@ fun ConversationPane(
                 FeedbackManager.playUiTap()
                 isChatThemeDialogOpen = true
             },
+            isBackdropPickerOpen = isBackdropPickerOpen,
+            onOpenBackdropPicker = {
+                isOverflowMenuOpen = false
+                FeedbackManager.playUiTap()
+                isBackdropPickerOpen = true
+            },
+            onDismissBackdropPicker = { isBackdropPickerOpen = false },
             onOpenRoomDj = if (canUseLiveVoice) {
                 {
                     isOverflowMenuOpen = false
@@ -2722,11 +2725,19 @@ private fun ConversationOverflowAndThemeHost(
     onPinnedMessages: () -> Unit,
     onToggleLock: () -> Unit,
     onOpenChatTheme: () -> Unit,
+    isBackdropPickerOpen: Boolean,
+    onOpenBackdropPicker: () -> Unit,
+    onDismissBackdropPicker: () -> Unit,
     onOpenRoomDj: (() -> Unit)?,
     onDeleteChat: () -> Unit,
     onSelectChatTheme: (MorganChatTheme) -> Unit,
     onDismissChatTheme: () -> Unit
 ) {
+    val hostStudioPrefs = MorganTheme.appearanceStudio
+    val activeBackdropId = hostStudioPrefs.resolveBackdropForChat(chat.id)
+    val activeBackdropLabel = remember(activeBackdropId) {
+        backdropShortLabel(activeBackdropId)
+    }
     if (isOverflowMenuOpen) {
         ChatOverflowGlassPopover(
             chat = chat,
@@ -2745,6 +2756,8 @@ private fun ConversationOverflowAndThemeHost(
             onPinnedMessages = onPinnedMessages,
             onToggleLock = onToggleLock,
             onOpenChatTheme = onOpenChatTheme,
+            onOpenBackdropPicker = onOpenBackdropPicker,
+            activeBackdropLabel = activeBackdropLabel,
             onOpenRoomDj = if (canUseLiveVoice) onOpenRoomDj else null,
             onDeleteChat = onDeleteChat
         )
@@ -2755,6 +2768,14 @@ private fun ConversationOverflowAndThemeHost(
             currentTheme = chatTheme,
             onSelectTheme = onSelectChatTheme,
             onDismiss = onDismissChatTheme
+        )
+    }
+
+    if (isBackdropPickerOpen) {
+        PerChatBackdropPickerSheet(
+            chatId = chat.id,
+            chatTheme = chatTheme,
+            onDismiss = onDismissBackdropPicker
         )
     }
 }
@@ -2792,7 +2813,7 @@ private fun ConversationHeaderSubtitle(
                 Text(
                     text = "Blocked",
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = com.example.ui.theme.GeistSansFontFamily,
                         fontSize = 12.sp,
                         lineHeight = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -2806,7 +2827,7 @@ private fun ConversationHeaderSubtitle(
                 Text(
                     text = "Morgan Chat",
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = com.example.ui.theme.GeistSansFontFamily,
                         fontSize = 12.sp,
                         lineHeight = 15.sp,
                         letterSpacing = 0.sp
@@ -2819,7 +2840,7 @@ private fun ConversationHeaderSubtitle(
                 Text(
                     text = mode.removePrefix("typing:"),
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = com.example.ui.theme.GeistSansFontFamily,
                         fontSize = 12.sp,
                         lineHeight = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -2847,7 +2868,7 @@ private fun ConversationHeaderSubtitle(
                     Text(
                         text = mode.removePrefix("in_chat:"),
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.SansSerif,
+                            fontFamily = com.example.ui.theme.GeistSansFontFamily,
                             fontSize = 12.sp,
                             lineHeight = 15.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -2863,7 +2884,7 @@ private fun ConversationHeaderSubtitle(
                 Text(
                     text = "Online",
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = com.example.ui.theme.GeistSansFontFamily,
                         fontSize = 12.sp,
                         lineHeight = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -2884,7 +2905,7 @@ private fun ConversationHeaderSubtitle(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = com.example.ui.theme.GeistSansFontFamily,
                         fontSize = 12.sp,
                         lineHeight = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -3012,11 +3033,7 @@ private fun ConversationDmConnectionLockBar(
                                 .testTag("dm_lock_send_request_button")
                         ) {
                             if (isConnectionActionBusy) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MorganTheme.colors.onPrimary
-                                )
+                                com.example.ui.components.NothingMatrixLoader(sizeDp = 16.dp)
                             } else {
                                 Text(
                                     text = "Send Request",
@@ -3501,7 +3518,7 @@ private fun DayDividerPill(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = com.example.ui.theme.GeistSansFontFamily,
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
                     fontWeight = FontWeight.Medium,
@@ -3538,7 +3555,7 @@ private fun SystemEventPill(
             Text(
                 text = text.ifBlank { "Group updated" },
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = com.example.ui.theme.GeistSansFontFamily,
                     fontSize = 11.5.sp,
                     lineHeight = 15.sp,
                     fontWeight = FontWeight.Medium
@@ -3720,11 +3737,7 @@ private fun ChatMessageList(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (isLoadingOlder) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(13.dp),
-                                    strokeWidth = 1.8.dp,
-                                    color = chatColors.datePillText
-                                )
+                                com.example.ui.components.NothingMatrixLoader(sizeDp = 14.dp)
                                 Text(
                                     text = stringResource(R.string.chats_loading_older),
                                     style = MaterialTheme.typography.labelSmall.copy(
@@ -3939,6 +3952,22 @@ private val BUBBLE_SHAPE_OTHER_SINGLE = RoundedCornerShape(22.dp)
 private val BUBBLE_SHAPE_OTHER_FIRST = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 5.dp, bottomEnd = 22.dp)
 private val BUBBLE_SHAPE_OTHER_MIDDLE = RoundedCornerShape(topStart = 5.dp, topEnd = 22.dp, bottomStart = 5.dp, bottomEnd = 22.dp)
 private val BUBBLE_SHAPE_OTHER_LAST = RoundedCornerShape(topStart = 5.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
+private val BUBBLE_SHAPE_HW_OWN_SINGLE = RoundedCornerShape(12.dp)
+private val BUBBLE_SHAPE_HW_OWN_FIRST = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomStart = 12.dp, bottomEnd = 3.dp)
+private val BUBBLE_SHAPE_HW_OWN_MIDDLE = RoundedCornerShape(topStart = 12.dp, topEnd = 3.dp, bottomStart = 12.dp, bottomEnd = 3.dp)
+private val BUBBLE_SHAPE_HW_OWN_LAST = RoundedCornerShape(topStart = 12.dp, topEnd = 3.dp, bottomStart = 12.dp, bottomEnd = 12.dp)
+private val BUBBLE_SHAPE_HW_OTHER_SINGLE = RoundedCornerShape(12.dp)
+private val BUBBLE_SHAPE_HW_OTHER_FIRST = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomStart = 3.dp, bottomEnd = 12.dp)
+private val BUBBLE_SHAPE_HW_OTHER_MIDDLE = RoundedCornerShape(topStart = 3.dp, topEnd = 12.dp, bottomStart = 3.dp, bottomEnd = 12.dp)
+private val BUBBLE_SHAPE_HW_OTHER_LAST = RoundedCornerShape(topStart = 3.dp, topEnd = 12.dp, bottomStart = 12.dp, bottomEnd = 12.dp)
+private val BUBBLE_SHAPE_ED_OWN_SINGLE = RoundedCornerShape(16.dp)
+private val BUBBLE_SHAPE_ED_OWN_FIRST = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 6.dp)
+private val BUBBLE_SHAPE_ED_OWN_MIDDLE = RoundedCornerShape(topStart = 16.dp, topEnd = 6.dp, bottomStart = 16.dp, bottomEnd = 6.dp)
+private val BUBBLE_SHAPE_ED_OWN_LAST = RoundedCornerShape(topStart = 16.dp, topEnd = 6.dp, bottomStart = 16.dp, bottomEnd = 16.dp)
+private val BUBBLE_SHAPE_ED_OTHER_SINGLE = RoundedCornerShape(16.dp)
+private val BUBBLE_SHAPE_ED_OTHER_FIRST = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 6.dp, bottomEnd = 16.dp)
+private val BUBBLE_SHAPE_ED_OTHER_MIDDLE = RoundedCornerShape(topStart = 6.dp, topEnd = 16.dp, bottomStart = 6.dp, bottomEnd = 16.dp)
+private val BUBBLE_SHAPE_ED_OTHER_LAST = RoundedCornerShape(topStart = 6.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp)
 private val BUBBLE_SHAPE_FRAMELESS_GIF = RoundedCornerShape(18.dp)
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -4046,19 +4075,52 @@ private fun SwipeableMessageBubbleRow(
     }
 
     // Pre-allocated Instagram-inspired clustered pill corners (zero allocations during scroll)
-    val bubbleShape = if (isOwnMessage) {
-        when {
-            isFirstInGroup && isLastInGroup -> BUBBLE_SHAPE_OWN_SINGLE
-            isFirstInGroup -> BUBBLE_SHAPE_OWN_FIRST
-            isLastInGroup -> BUBBLE_SHAPE_OWN_LAST
-            else -> BUBBLE_SHAPE_OWN_MIDDLE
+    val bubbleStyle = MorganTheme.appearanceStudio.bubbleStyle
+    val bubbleShape = when (bubbleStyle) {
+        com.example.data.BubbleStyle.COMPACT_HARDWARE -> if (isOwnMessage) {
+            when {
+                isFirstInGroup && isLastInGroup -> BUBBLE_SHAPE_HW_OWN_SINGLE
+                isFirstInGroup -> BUBBLE_SHAPE_HW_OWN_FIRST
+                isLastInGroup -> BUBBLE_SHAPE_HW_OWN_LAST
+                else -> BUBBLE_SHAPE_HW_OWN_MIDDLE
+            }
+        } else {
+            when {
+                isFirstInGroup && isLastInGroup -> BUBBLE_SHAPE_HW_OTHER_SINGLE
+                isFirstInGroup -> BUBBLE_SHAPE_HW_OTHER_FIRST
+                isLastInGroup -> BUBBLE_SHAPE_HW_OTHER_LAST
+                else -> BUBBLE_SHAPE_HW_OTHER_MIDDLE
+            }
         }
-    } else {
-        when {
-            isFirstInGroup && isLastInGroup -> BUBBLE_SHAPE_OTHER_SINGLE
-            isFirstInGroup -> BUBBLE_SHAPE_OTHER_FIRST
-            isLastInGroup -> BUBBLE_SHAPE_OTHER_LAST
-            else -> BUBBLE_SHAPE_OTHER_MIDDLE
+        com.example.data.BubbleStyle.EDITORIAL_MINIMAL -> if (isOwnMessage) {
+            when {
+                isFirstInGroup && isLastInGroup -> BUBBLE_SHAPE_ED_OWN_SINGLE
+                isFirstInGroup -> BUBBLE_SHAPE_ED_OWN_FIRST
+                isLastInGroup -> BUBBLE_SHAPE_ED_OWN_LAST
+                else -> BUBBLE_SHAPE_ED_OWN_MIDDLE
+            }
+        } else {
+            when {
+                isFirstInGroup && isLastInGroup -> BUBBLE_SHAPE_ED_OTHER_SINGLE
+                isFirstInGroup -> BUBBLE_SHAPE_ED_OTHER_FIRST
+                isLastInGroup -> BUBBLE_SHAPE_ED_OTHER_LAST
+                else -> BUBBLE_SHAPE_ED_OTHER_MIDDLE
+            }
+        }
+        com.example.data.BubbleStyle.ROUNDED_PILL -> if (isOwnMessage) {
+            when {
+                isFirstInGroup && isLastInGroup -> BUBBLE_SHAPE_OWN_SINGLE
+                isFirstInGroup -> BUBBLE_SHAPE_OWN_FIRST
+                isLastInGroup -> BUBBLE_SHAPE_OWN_LAST
+                else -> BUBBLE_SHAPE_OWN_MIDDLE
+            }
+        } else {
+            when {
+                isFirstInGroup && isLastInGroup -> BUBBLE_SHAPE_OTHER_SINGLE
+                isFirstInGroup -> BUBBLE_SHAPE_OTHER_FIRST
+                isLastInGroup -> BUBBLE_SHAPE_OTHER_LAST
+                else -> BUBBLE_SHAPE_OTHER_MIDDLE
+            }
         }
     }
 
@@ -4289,7 +4351,7 @@ private fun SwipeableMessageBubbleRow(
                     Text(
                         text = message.senderName.ifBlank { "Member" },
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.SansSerif,
+                            fontFamily = com.example.ui.theme.GeistSansFontFamily,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.sp
@@ -4460,23 +4522,42 @@ private fun SwipeableMessageBubbleRow(
                         (message.mediaUrl.orEmpty().startsWith("http://") || message.mediaUrl.orEmpty().startsWith("https://"))
                     val isFramelessGif = isRemoteGif && !hasNestedReply
 
+                    val isEditorial = bubbleStyle == com.example.data.BubbleStyle.EDITORIAL_MINIMAL
                     val bubbleBgModifier = when {
                         isFramelessGif -> Modifier
                         isCaptionlessMedia && chatColors.isMidnightCarnival -> Modifier
-                            .background(Color(0xFF0E1A26), shape = bubbleShape)
-                            .border(1.dp, Color(0x28FFFFFF), bubbleShape)
+                            .background(chatColors.opaqueBarBg, shape = bubbleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), bubbleShape)
                         isOwnMessage -> Modifier
                             .background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
-                            .border(0.6.dp, Color.White.copy(alpha = 0.16f), bubbleShape)
+                            .border(
+                                width = 1.dp,
+                                brush = Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = if (chatColors.isNoirDark) 0.24f else 0.40f),
+                                        chatColors.hairlineBorder.copy(alpha = 0.32f)
+                                    )
+                                ),
+                                shape = bubbleShape
+                            )
                         chatColors.isMidnightCarnival -> Modifier
-                            .background(Color(0xFF132538).copy(alpha = 0.92f), shape = bubbleShape)
-                            .border(1.dp, Color.White.copy(alpha = 0.13f), bubbleShape)
+                            .background(chatColors.incomingBubble.copy(alpha = if (isEditorial) 0.84f else 0.92f), shape = bubbleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.14f), bubbleShape)
                         chatColors.isNoirDark -> Modifier
-                            .background(chatColors.incomingBubble.copy(alpha = 0.94f), shape = bubbleShape)
-                            .border(1.dp, chatColors.hairlineBorder, bubbleShape)
+                            .background(chatColors.incomingBubble.copy(alpha = if (isEditorial) 0.86f else 0.95f), shape = bubbleShape)
+                            .border(
+                                width = 1.dp,
+                                brush = Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.16f),
+                                        chatColors.hairlineBorder
+                                    )
+                                ),
+                                shape = bubbleShape
+                            )
                         else -> Modifier
-                            .background(chatColors.incomingBubble, shape = bubbleShape)
-                            .border(0.75.dp, chatColors.hairlineBorder.copy(alpha = 0.45f), bubbleShape)
+                            .background(chatColors.incomingBubble.copy(alpha = if (isEditorial) 0.92f else 1f), shape = bubbleShape)
+                            .border(1.dp, chatColors.hairlineBorder.copy(alpha = if (isEditorial) 0.70f else 0.50f), bubbleShape)
                     }
 
                     val highlightBorderModifier = when {
@@ -4643,7 +4724,7 @@ private fun SwipeableMessageBubbleRow(
                                             Text(
                                                 text = message.deletedDisplayText(),
                                                 style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontFamily = FontFamily.SansSerif,
+                                                    fontFamily = com.example.ui.theme.GeistSansFontFamily,
                                                     fontSize = 13.5.sp,
                                                     fontStyle = FontStyle.Italic
                                                 ),
@@ -4799,7 +4880,7 @@ private fun SwipeableMessageBubbleRow(
                                                 Text(
                                                     text = message.text.ifBlank { "System update" },
                                                     style = MaterialTheme.typography.bodySmall.copy(
-                                                        fontFamily = FontFamily.SansSerif,
+                                                        fontFamily = com.example.ui.theme.GeistSansFontFamily,
                                                         fontStyle = FontStyle.Italic
                                                     ),
                                                     color = timeColor
@@ -4906,12 +4987,12 @@ private fun SwipeableMessageBubbleRow(
                         MorganTheme.colors.canvas
                     }
                     val capsuleSurfaceColor = if (chatColors.isMidnightCarnival) {
-                        Color(0xFF142A38)
+                        chatColors.opaqueBarBg
                     } else {
                         MorganTheme.colors.surfaceElevated
                     }
                     val activeReactionTint = if (chatColors.isMidnightCarnival) {
-                        Color(0xFF34D399)
+                        MorganTheme.colors.secondary
                     } else {
                         chatColors.displayAccent
                     }
@@ -4999,7 +5080,7 @@ private fun MessageMetaStamp(
             Text(
                 text = stringResource(R.string.chats_edited_tag),
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = com.example.ui.theme.GeistSansFontFamily,
                     fontSize = 9.5.sp,
                     lineHeight = 12.sp,
                     fontStyle = FontStyle.Italic,
@@ -5081,12 +5162,26 @@ private fun MessageMetaStamp(
                                 chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.72f)
                                 else -> chatColors.onOutgoingBubble.copy(alpha = 0.72f)
                             }
+                            val tickTokens = com.example.ui.theme.nothingTokensFor(
+                                isDark = colors.isDark,
+                                accentMode = MorganTheme.appearanceStudio.accentMode
+                            )
                             val seenTickColor = if (isStandalone) {
-                                if (colors.isDark) Color(0xFF38BDF8) else Color(0xFF0057D9)
+                                if (chatColors.isNothing) tickTokens.signalAccent else colors.secondary
                             } else {
                                 chatColors.outgoingReadTick
                             }
-                            if (receiptStatus == MessageDeliveryStatus.SEEN) {
+                            if (chatColors.isNothing) {
+                                com.example.ui.components.NothingReceiptTicks(
+                                    status = when (receiptStatus) {
+                                        MessageDeliveryStatus.SEEN -> "seen"
+                                        MessageDeliveryStatus.DELIVERED -> "delivered"
+                                        else -> "sent"
+                                    },
+                                    sizeDp = 14.5.dp,
+                                    tokens = tickTokens
+                                )
+                            } else if (receiptStatus == MessageDeliveryStatus.SEEN) {
                                 val isTickBright = (
                                     0.299f * seenTickColor.red +
                                         0.587f * seenTickColor.green +
@@ -5199,7 +5294,7 @@ private fun NestedQuotedReplyBlock(
                 Text(
                     text = senderLabel,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = com.example.ui.theme.GeistSansFontFamily,
                         fontSize = 11.sp,
                         lineHeight = 14.sp,
                         fontWeight = FontWeight.SemiBold
@@ -5405,25 +5500,25 @@ private fun StandaloneGameInviteCard(
     val badgeContainerColor = when {
         isExpired -> colors.surfaceElevated
         normalizedType == com.example.data.GameInviteCodec.TYPE_CHESS ->
-            if (colors.isDark) Color(0x33E6B866) else Color(0x26C7922E)
+            colors.accentGold.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
         normalizedType == com.example.data.GameInviteCodec.TYPE_SNAKES ->
-            if (colors.isDark) Color(0x2E4ADE80) else Color(0x2216A34A)
+            colors.success.copy(alpha = if (colors.isDark) 0.20f else 0.14f)
         normalizedType == com.example.data.GameInviteCodec.TYPE_DOTS ->
-            if (colors.isDark) Color(0x2E60A5FA) else Color(0x222563EB)
+            colors.secondary.copy(alpha = if (colors.isDark) 0.20f else 0.14f)
         normalizedType == com.example.data.GameInviteCodec.TYPE_STRIKE ->
-            if (colors.isDark) Color(0x2E4ADE80) else Color(0x2216A34A)
+            colors.success.copy(alpha = if (colors.isDark) 0.20f else 0.14f)
         else -> colors.primaryContainer
     }
     val badgeIconTint = when {
         isExpired -> colors.textSecondary
         normalizedType == com.example.data.GameInviteCodec.TYPE_CHESS ->
-            if (colors.isDark) Color(0xFFF3D18E) else Color(0xFF9A6B16)
+            colors.accentGold
         normalizedType == com.example.data.GameInviteCodec.TYPE_SNAKES ->
-            if (colors.isDark) Color(0xFF86EFAC) else Color(0xFF15803D)
+            colors.success
         normalizedType == com.example.data.GameInviteCodec.TYPE_DOTS ->
-            if (colors.isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+            colors.secondary
         normalizedType == com.example.data.GameInviteCodec.TYPE_STRIKE ->
-            if (colors.isDark) Color(0xFF6EE7B7) else Color(0xFF15803D)
+            colors.success
         else -> colors.primary
     }
 
@@ -5521,7 +5616,7 @@ private fun StandaloneGameInviteCard(
                         Text(
                             text = "Room: $roomCode",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = com.example.ui.theme.GeistMonoFontFamily,
                                 fontSize = 12.sp,
                                 lineHeight = 15.sp,
                                 fontWeight = FontWeight.Bold,
@@ -5584,11 +5679,7 @@ private fun StandaloneGameInviteCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
                     ) {
                         if (isJoining) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = colors.primary,
-                                modifier = Modifier.size(15.dp)
-                            )
+                            com.example.ui.components.NothingMatrixLoader(sizeDp = 15.dp)
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
@@ -5628,11 +5719,7 @@ private fun StandaloneGameInviteCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
                     ) {
                         if (isJoining) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = colors.onPrimary,
-                                modifier = Modifier.size(15.dp)
-                            )
+                            com.example.ui.components.NothingMatrixLoader(sizeDp = 15.dp)
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
@@ -5720,25 +5807,25 @@ private fun formatConversationTypingLabel(
 }
 
 private val GROUP_SENDER_DARK_PALETTE = listOf(
-    Color(0xFFE07A5F),
-    Color(0xFF81B29A),
-    Color(0xFFF2CC8F),
-    Color(0xFF93C5FD),
-    Color(0xFFC4B5FD),
-    Color(0xFFF9A8D4),
-    Color(0xFF67E8F9),
-    Color(0xFFFDBA74)
+    Color.hsl(13f, 0.68f, 0.63f),
+    Color.hsl(151f, 0.25f, 0.60f),
+    Color.hsl(37f, 0.79f, 0.75f),
+    Color.hsl(213f, 0.94f, 0.78f),
+    Color.hsl(255f, 0.92f, 0.85f),
+    Color.hsl(329f, 0.86f, 0.81f),
+    Color.hsl(188f, 0.91f, 0.69f),
+    Color.hsl(27f, 0.96f, 0.72f)
 )
 
 private val GROUP_SENDER_LIGHT_PALETTE = listOf(
-    Color(0xFFB45309),
-    Color(0xFF047857),
-    Color(0xFF1D4ED8),
-    Color(0xFF7C3AED),
-    Color(0xFFBE185D),
-    Color(0xFF0E7490),
-    Color(0xFFC2410C),
-    Color(0xFF4338CA)
+    Color.hsl(28f, 0.90f, 0.37f),
+    Color.hsl(161f, 0.94f, 0.24f),
+    Color.hsl(224f, 0.76f, 0.48f),
+    Color.hsl(263f, 0.70f, 0.50f),
+    Color.hsl(333f, 0.71f, 0.41f),
+    Color.hsl(192f, 0.82f, 0.31f),
+    Color.hsl(17f, 0.88f, 0.40f),
+    Color.hsl(245f, 0.58f, 0.51f)
 )
 
 private fun groupSenderColor(senderId: String, isDark: Boolean): Color {
@@ -5838,7 +5925,7 @@ private fun IncomingTypingBubble(
             Text(
                 text = groupTypingLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = com.example.ui.theme.GeistSansFontFamily,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     fontStyle = FontStyle.Italic
@@ -5889,7 +5976,7 @@ private fun LiveLastSeenText(
     Text(
         text = formatRelativeLastSeen(lastSeenMs, nowMs = clockTickMs),
         style = MaterialTheme.typography.bodySmall.copy(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = com.example.ui.theme.GeistSansFontFamily,
             fontSize = 12.sp,
             lineHeight = 15.sp,
             letterSpacing = 0.sp
@@ -6036,8 +6123,8 @@ private fun ActiveChatVoiceBar(
     }
 
     val controlBg = if (colors.isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.07f)
-    val mutedCrimsonBg = Color(0xFFDC2626).copy(alpha = if (colors.isDark) 0.22f else 0.14f)
-    val mutedCrimsonFg = Color(0xFFEF4444)
+    val mutedCrimsonBg = colors.danger.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+    val mutedCrimsonFg = colors.danger
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -6229,7 +6316,7 @@ private fun GroupGamesAndPartySheet(
     onDismiss: () -> Unit
 ) {
     val colors = MorganTheme.colors
-    val sheetBg = if (colors.isDark) Color(0xFF141C24) else Color(0xFFFBF6EE)
+    val sheetBg = colors.surface
     val cardBg = if (colors.isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.045f)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -6281,7 +6368,7 @@ private fun GroupGamesAndPartySheet(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFFE85D2A).copy(alpha = 0.16f)),
+                            .background(colors.primary.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
                         com.example.truthdare.TruthDareHeaderEmblem(
@@ -6681,13 +6768,13 @@ private fun ChatLockSettingsSheet(
                 Icon(
                     imageVector = Icons.Outlined.LockOpen,
                     contentDescription = null,
-                    tint = Color(0xFFEF4444),
+                    tint = MorganTheme.colors.danger,
                     modifier = Modifier.size(21.dp)
                 )
                 Text(
                     text = "Remove PIN",
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color(0xFFEF4444)
+                    color = MorganTheme.colors.danger
                 )
             }
 
