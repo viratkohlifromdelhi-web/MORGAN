@@ -90,7 +90,6 @@ import com.example.ui.components.DockedTypingMember
 import com.example.ui.components.ScrollToBottomActionCluster
 import com.example.ui.components.UnreadMessagePreview
 import com.example.ui.components.distanceFromBottomPxReversed
-import com.example.ui.components.isItemHalfVisible
 import com.example.ui.components.scrollToTrueBottomReversed
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -500,9 +499,6 @@ fun LudoInGameChatModalSheet(
     val isNearBottom by remember(listState, nearBottomPx) {
         derivedStateOf { distanceFromBottomPx <= nearBottomPx }
     }
-    val isInlineTypingVisible by remember(listState, showTypingBubble) {
-        derivedStateOf { showTypingBubble && listState.isItemHalfVisible("typing_indicator_bubble") }
-    }
 
     var unseenWhileScrolledCount by remember { mutableIntStateOf(0) }
     var latestUnreadPreview by remember { mutableStateOf<UnreadMessagePreview?>(null) }
@@ -819,44 +815,6 @@ fun LudoInGameChatModalSheet(
                             .fillMaxSize()
                             .graphicsLayer { alpha = feedAlpha }
                     ) {
-                        if (showTypingBubble) {
-                            item(key = "typing_indicator_bubble", contentType = "typing_indicator") {
-                                val label = com.example.ui.components.formatDockedTypingLabel(typingMembers)
-                                if (colors.isNothing) {
-                                    val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier
-                                            .padding(top = 4.dp, start = 4.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(tokens.surfaceCard)
-                                            .border(1.dp, tokens.hairline, RoundedCornerShape(14.dp))
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                            .testTag("typing_indicator_bubble")
-                                    ) {
-                                        com.example.ui.components.NothingTypingWaveBubble(tokens = tokens, compact = true)
-                                        Text(
-                                            text = label.uppercase(),
-                                            style = com.example.ui.theme.NothingTextStyles.MonoPill,
-                                            color = tokens.inkSecondary
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 11.5.sp
-                                        ),
-                                        color = colors.primary,
-                                        modifier = Modifier
-                                            .padding(top = 4.dp, start = 4.dp)
-                                            .testTag("typing_indicator_bubble")
-                                    )
-                                }
-                            }
-                        }
                         items(
                             items = reversedMessages,
                             key = { it.id },
@@ -897,8 +855,9 @@ fun LudoInGameChatModalSheet(
             }
 
             DockedTypingIndicatorPill(
-                visible = showTypingBubble && !isInlineTypingVisible,
+                visible = showTypingBubble,
                 members = typingMembers,
+                testTag = "typing_indicator_bubble",
                 onClick = {
                     FeedbackManager.playUiTap()
                     unseenWhileScrolledCount = 0

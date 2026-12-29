@@ -239,7 +239,6 @@ import com.example.ui.components.MessageFeedSkeleton
 import com.example.ui.components.ScrollToBottomActionCluster
 import com.example.ui.components.UnreadMessagePreview
 import com.example.ui.components.distanceFromBottomPxReversed
-import com.example.ui.components.isItemHalfVisible
 import com.example.ui.components.scrollToTrueBottomReversed
 import com.example.ui.components.MidnightCarnivalWallpaper
 import com.example.ui.components.NowPlayingPill
@@ -935,7 +934,7 @@ fun ConversationPane(
     val nearBottomThresholdPx = remember(density) { with(density) { 140.dp.roundToPx() } }
     val showTypingBubble = typingMembers.isNotEmpty() && searchQuery.isBlank()
     val showUploadBubble = uploadState.isUploading || !uploadState.failedError.isNullOrBlank()
-    val feedHeaderItemCount = (if (showTypingBubble) 1 else 0) + (if (showUploadBubble) 1 else 0)
+    val feedHeaderItemCount = if (showUploadBubble) 1 else 0
 
     // ReverseLayout = true: index 0 is the bottom-most (newest) item.
     val distanceFromBottomPx by remember(listState) {
@@ -956,11 +955,6 @@ fun ConversationPane(
                     listState.firstVisibleItemIndex <= feedHeaderItemCount &&
                     listState.firstVisibleItemScrollOffset <= nearBottomThresholdPx
             }
-        }
-    }
-    val isInlineTypingVisible by remember(listState, showTypingBubble) {
-        derivedStateOf {
-            showTypingBubble && listState.isItemHalfVisible("typing_indicator_bubble")
         }
     }
     val dockedTypingMembers = remember(typingMembers, chat.participantInfo) {
@@ -1148,14 +1142,6 @@ fun ConversationPane(
                 else -> "New message"
             }
             latestUnreadPreview = UnreadMessagePreview(senderName = senderLabel, snippet = snippet)
-        }
-    }
-
-    LaunchedEffect(showTypingBubble) {
-        if (showTypingBubble && hasPerformedInitialScroll && !isSearchOpen &&
-            !isUserInteractingWithFeed() && isStrictlyAtBottom
-        ) {
-            scrollToTrueBottom(animated = true)
         }
     }
 
@@ -1359,7 +1345,7 @@ fun ConversationPane(
                     while (true) {
                         val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
                         event.changes.forEach { change ->
-                            if (!change.isConsumed) {
+                            if (!change.isConsumed && change.pressed != change.previousPressed) {
                                 change.consume()
                             }
                         }
@@ -2096,8 +2082,6 @@ fun ConversationPane(
                             listState = listState,
                             currentUserId = currentUserId,
                             isGroupChat = chat.isGroup,
-                            showTypingBubble = showTypingBubble,
-                            typingLabel = typingLabel,
                             uploadState = uploadState,
                             canLoadOlder = messagesState.canLoadOlder && searchQuery.isBlank(),
                             isLoadingOlder = messagesState.isLoadingOlder,
@@ -2151,12 +2135,13 @@ fun ConversationPane(
                 )
             }
 
-            // Docked floating typing pill directly ABOVE the composer whenever someone is typing
-            // and the inline typing bubble inside the LazyColumn is scrolled out of view.
+            // Single unified typing slot directly ABOVE the composer (outside LazyColumn)
+            // so newly sent messages and active peer typing render stably together with zero flicker.
             DockedTypingIndicatorPill(
-                visible = showTypingBubble && !isInlineTypingVisible,
+                visible = showTypingBubble,
                 members = dockedTypingMembers,
                 labelOverride = typingLabel,
+                testTag = "typing_indicator_bubble",
                 onClick = {
                     FeedbackManager.playUiTap()
                     unseenWhileScrolledUpCount = 0
@@ -3701,8 +3686,6 @@ private fun ChatMessageList(
     listState: LazyListState,
     currentUserId: String,
     isGroupChat: Boolean,
-    showTypingBubble: Boolean,
-    typingLabel: String?,
     uploadState: MediaUploadState,
     canLoadOlder: Boolean,
     isLoadingOlder: Boolean,
@@ -3725,6 +3708,8 @@ private fun ChatMessageList(
             .distinctUntilChanged()
             .collectLatest { scrolling ->
                 if (scrolling) {
+                    // Debounce so brief/gentle short scrolls never thrash video note decoders
+                    kotlinx.coroutines.delay(220L)
                     allowVideoDecoders = false
                 } else {
                     kotlinx.coroutines.delay(160L)
@@ -3743,15 +3728,6 @@ private fun ChatMessageList(
         ),
         modifier = modifier
     ) {
-        if (showTypingBubble) {
-            item(key = "typing_indicator_bubble", contentType = "typing_indicator") {
-                IncomingTypingBubble(
-                    groupTypingLabel = if (isGroupChat) typingLabel else null,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-            }
-        }
-
         if (uploadState.isUploading || !uploadState.failedError.isNullOrBlank()) {
             item(key = "uploading_media_preview", contentType = "uploading_media") {
                 UploadingMediaBubble(
@@ -4327,14 +4303,14 @@ private fun SwipeableMessageBubbleRow(
                             totalDy += dy
                             val absDx = kotlin.math.abs(totalDx)
                             val absDy = kotlin.math.abs(totalDy)
-                            // Yield immediately to LazyColumn on vertical, diagonal, or leftward swipes
-                            if (absDy >= touchSlop && absDy >= absDx) {
+                            // Yield immediately to LazyColumn on gentle vertical, diagonal, or leftward scrolls
+                            if (absDy >= touchSlop * 0.6f && absDy >= absDx * 0.85f) {
                                 return@awaitEachGesture
                             }
                             if (totalDx <= -touchSlop) {
                                 return@awaitEachGesture
                             }
-                            if (totalDx > touchSlop && totalDx > absDy * 1.45f) {
+                            if (totalDx > touchSlop && totalDx > absDy * 1.6f) {
                                 engagedHorizontal = true
                                 dragReleaseJob?.cancel()
                                 change.consume()
@@ -4626,7 +4602,7 @@ private fun SwipeableMessageBubbleRow(
                                 brush = Brush.verticalGradient(
                                     listOf(
                                         Color.White.copy(alpha = if (chatColors.isNoirDark) 0.24f else 0.40f),
-                                        chatColors.hairlineBorder.copy(alpha = 0.32f)
+                                        chatColors.hairlineBorder.copy(alpha = if (chatColors.isNoirDark) 0.62f else 0.32f)
                                     )
                                 ),
                                 shape = bubbleShape
@@ -5961,6 +5937,7 @@ private fun IncomingTypingBubble(
         Column(
             modifier = modifier
                 .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 2.dp)
                 .testTag("typing_indicator_bubble"),
             horizontalAlignment = Alignment.Start
         ) {
@@ -5968,19 +5945,11 @@ private fun IncomingTypingBubble(
                 Text(
                     text = groupTypingLabel.uppercase(),
                     style = com.example.ui.theme.NothingTextStyles.MonoPill,
-                    color = tokens.nothingRed,
-                    modifier = Modifier.padding(start = 6.dp, bottom = 3.dp)
+                    color = tokens.inkSecondary,
+                    modifier = Modifier.padding(start = 2.dp, bottom = 2.dp)
                 )
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(tokens.surfaceCard)
-                    .border(1.dp, tokens.hairline, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 10.dp, vertical = 7.dp)
-            ) {
-                com.example.ui.components.NothingTypingWaveBubble(tokens = tokens)
-            }
+            com.example.ui.components.NothingTypingWaveBubble(tokens = tokens, compact = true)
         }
         return
     }

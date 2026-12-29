@@ -277,7 +277,7 @@ fun SaveRecordingSheet(
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "Primary copy stored in Music Vault on this device. Optional copy exported to $exportFolder.",
+                    text = "Saved strictly on this device — never uploaded. Optional copy exported to $exportFolder.",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary
                 )

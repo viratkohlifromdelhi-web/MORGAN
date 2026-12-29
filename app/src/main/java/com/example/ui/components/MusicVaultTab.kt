@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
@@ -61,7 +63,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -185,7 +186,7 @@ fun MusicVaultTab(
     var storageDialogVisible by remember { mutableStateOf(false) }
     var storageSummary by remember { mutableStateOf(VaultStorageSummary()) }
     var isClearingCache by remember { mutableStateOf(false) }
-    var isUploadingAll by remember { mutableStateOf(false) }
+    var isDeckExpanded by remember { mutableStateOf(false) }
     var queueSheetVisible by remember { mutableStateOf(false) }
 
     LaunchedEffect(allVaultRecordings, storageDialogVisible) {
@@ -255,13 +256,15 @@ fun MusicVaultTab(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isDualColumn = maxWidth >= 600.dp
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. Hero Mini-Deck Now-Playing Header (translucent Lucent panel + procedural art + transport)
+            // 1. Slim Single-Line Docked Mini-Player Bar (~54.dp collapsed; expands full deck on tap)
             VaultHeroMiniDeckHeader(
                 allTracks = allTracks,
                 isInActiveVoice = isInActiveVoice,
                 soloState = soloState,
                 palette = palette,
                 tokens = tokens,
+                expanded = isDeckExpanded,
+                onToggleExpanded = { isDeckExpanded = !isDeckExpanded },
                 onOpenQueue = { queueSheetVisible = true },
                 onShareActiveToRoomDj = {
                     val activeId = soloState.activeTrack?.id
@@ -272,68 +275,17 @@ fun MusicVaultTab(
                         Toast.makeText(context, "Join a voice channel to broadcast to Room DJ.", Toast.LENGTH_SHORT).show()
                     }
                 },
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp)
             )
 
-            // 2. Storage Telemetry Pill (opens Storage Manager Dialog)
-            Surface(
-                onClick = {
-                    FeedbackManager.playUiTap()
-                    storageDialogVisible = true
-                },
-                shape = CircleShape,
-                color = palette.surfaceInput,
-                border = BorderStroke(1.dp, palette.borderSubtle),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 2.dp)
-                    .heightIn(min = 38.dp)
-                    .testTag("vault_storage_telemetry_pill")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Storage,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "Local Vault: ${storageSummary.localClipCount} clips • ${formatRecordingBytes(storageSummary.localTotalBytes)}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = GeistMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.5.sp,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "MANAGE",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = GeistMonoFontFamily,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 10.sp,
-                            letterSpacing = 0.6.sp
-                        ),
-                        color = palette.accent
-                    )
-                }
-            }
-
-            // 3. Phone < 600.dp Segmented Pill with fixed-width tnum count slots
+            // 2. Segmented Pill Row (Phone) with merged compact Storage Telemetry button
             if (!isDualColumn) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 14.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     VaultSegmentPill(
                         label = "SONGS",
@@ -346,19 +298,100 @@ fun MusicVaultTab(
                             .testTag("music_vault_section_songs")
                     )
                     VaultSegmentPill(
-                        label = "GAME RECORDINGS",
+                        label = "RECORDINGS",
                         count = allVaultRecordings.size,
                         selected = selectedVaultSection == 1,
                         palette = palette,
                         onClick = { selectedVaultSection = 1 },
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1.12f)
                             .testTag("music_vault_section_recordings")
                     )
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            storageDialogVisible = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.surfaceInput,
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        modifier = Modifier
+                            .height(42.dp)
+                            .testTag("vault_storage_telemetry_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Storage,
+                                contentDescription = "Manage local Vault storage",
+                                tint = palette.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = formatRecordingBytes(storageSummary.localTotalBytes),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = GeistMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.5.sp,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = palette.textPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Tablet dual-column compact storage link inline
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            storageDialogVisible = true
+                        },
+                        shape = CircleShape,
+                        color = palette.surfaceInput,
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        modifier = Modifier
+                            .height(34.dp)
+                            .testTag("vault_storage_telemetry_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Storage,
+                                contentDescription = "Manage local Vault storage",
+                                tint = palette.accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Local: ${storageSummary.localClipCount} clips • ${formatRecordingBytes(storageSummary.localTotalBytes)}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = GeistMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = palette.textPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
 
-            // 4. Body: single column on phone, dual side-by-side column on tablet >= 600.dp
+            // 3. Body: single column on phone, dual side-by-side column on tablet >= 600.dp
             if (!isDualColumn && selectedVaultSection == 1) {
                 GameRecordingsColumn(
                     palette = palette,
@@ -369,43 +402,43 @@ fun MusicVaultTab(
             } else {
                 Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
                     Column(modifier = Modifier.weight(1f).fillMaxSize()) {
-                        // Search Bar + "+ Add Audio" Pill
+                        // Compact Search Bar + "+ Add Audio" Pill (~44.dp)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                                .padding(horizontal = 14.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(13.dp),
                                 color = palette.surfaceInput,
                                 border = BorderStroke(1.dp, palette.borderSubtle),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = 44.dp)
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 13.dp, end = 4.dp),
+                                        .padding(start = 12.dp, end = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Search,
                                         contentDescription = null,
                                         tint = palette.textSecondary,
-                                        modifier = Modifier.size(17.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Spacer(modifier = Modifier.width(7.dp))
                                     Box(
                                         modifier = Modifier.weight(1f),
                                         contentAlignment = Alignment.CenterStart
                                     ) {
                                         if (searchQuery.isEmpty()) {
                                             Text(
-                                                text = "Search Vault songs or uploaders...",
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                                text = "Search Vault songs...",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
                                                 color = palette.textSecondary.copy(alpha = 0.72f),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -417,7 +450,7 @@ fun MusicVaultTab(
                                             singleLine = true,
                                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                                 color = palette.textPrimary,
-                                                fontSize = 13.sp
+                                                fontSize = 12.5.sp
                                             ),
                                             cursorBrush = SolidColor(palette.accent),
                                             modifier = Modifier
@@ -426,7 +459,9 @@ fun MusicVaultTab(
                                         )
                                     }
                                     if (searchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { searchQuery = "" }) {
+                                        IconButton(
+                                            onClick = { searchQuery = "" }
+                                        ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Close,
                                                 contentDescription = "Clear vault search",
@@ -443,17 +478,17 @@ fun MusicVaultTab(
                             Surface(
                                 onClick = launchMp3Picker,
                                 enabled = !isInspectingFile && uploadProgress == null,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(13.dp),
                                 color = palette.accent.copy(alpha = 0.14f),
                                 border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
                                 modifier = Modifier
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = 44.dp)
                                     .testTag("vault_add_mp3_button")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 13.dp),
+                                    modifier = Modifier.padding(horizontal = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     if (isInspectingFile) {
                                         NothingMatrixLoader(
@@ -800,10 +835,10 @@ fun MusicVaultTab(
         }
     }
 
-    // Storage Manager Dialog
+    // Storage Manager Dialog (strictly device-only recordings)
     if (storageDialogVisible) {
         AlertDialog(
-            onDismissRequest = { if (!isClearingCache && !isUploadingAll) storageDialogVisible = false },
+            onDismissRequest = { if (!isClearingCache) storageDialogVisible = false },
             shape = RoundedCornerShape(20.dp),
             containerColor = palette.sheetBg,
             titleContentColor = palette.textPrimary,
@@ -816,13 +851,17 @@ fun MusicVaultTab(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Game recordings are saved strictly on this device and are never uploaded to any server.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
                     StorageMetricRow("Local Recordings", "${storageSummary.localClipCount} clips • ${formatRecordingBytes(storageSummary.localTotalBytes)}", palette)
                     StorageMetricRow("Device Free Space", formatRecordingBytes(storageSummary.freeSpaceBytes), palette)
                     StorageMetricRow("Cached Stream Files", formatRecordingBytes(storageSummary.cacheBytes), palette)
-                    StorageMetricRow("Pending Cloud Backup", "${storageSummary.pendingUploadCount} clips", palette)
 
                     Button(
-                        enabled = !isClearingCache && !isUploadingAll,
+                        enabled = !isClearingCache,
                         onClick = {
                             isClearingCache = true
                             scope.launch {
@@ -853,42 +892,11 @@ fun MusicVaultTab(
                         }
                         Text("Clear Cached Stream Files", fontWeight = FontWeight.Bold)
                     }
-
-                    OutlinedButton(
-                        enabled = !isClearingCache && !isUploadingAll && storageSummary.pendingUploadCount > 0,
-                        onClick = {
-                            isUploadingAll = true
-                            scope.launch {
-                                val (ok, fail) = VaultRecordingRepository.uploadAllPending(context)
-                                storageSummary = withContext(Dispatchers.IO) {
-                                    VaultRecordingRepository.computeStorageSummary(context)
-                                }
-                                isUploadingAll = false
-                                Toast.makeText(
-                                    context,
-                                    "Uploaded $ok • Failed $fail (all local clips preserved)",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        },
-                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.7f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    ) {
-                        if (isUploadingAll) {
-                            NothingMatrixLoader(sizeDp = 16.dp, tokens = tokens)
-                            Spacer(modifier = Modifier.width(8.dp))
-                        } else {
-                            Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(17.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-                        Text("Upload All Pending", fontWeight = FontWeight.Bold)
-                    }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = !isClearingCache && !isUploadingAll,
+                    enabled = !isClearingCache,
                     onClick = { storageDialogVisible = false }
                 ) {
                     Text("Done", color = palette.accent, fontWeight = FontWeight.Bold)
@@ -1149,7 +1157,7 @@ private fun VaultSegmentPill(
         shape = RoundedCornerShape(12.dp),
         color = if (selected) palette.accent.copy(alpha = 0.16f) else palette.surfaceInput,
         border = BorderStroke(1.dp, if (selected) palette.accent else palette.borderSubtle),
-        modifier = modifier.height(48.dp)
+        modifier = modifier.height(42.dp)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -1161,8 +1169,8 @@ private fun VaultSegmentPill(
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = GeistMonoFontFamily,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 10.5.sp,
-                    letterSpacing = 0.4.sp
+                    fontSize = 10.sp,
+                    letterSpacing = 0.35.sp
                 ),
                 color = if (selected) palette.accent else palette.textSecondary,
                 maxLines = 1,
@@ -1172,17 +1180,17 @@ private fun VaultSegmentPill(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .widthIn(min = 24.dp)
+                    .widthIn(min = 22.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(if (selected) palette.accent.copy(alpha = 0.22f) else palette.textPrimary.copy(alpha = 0.08f))
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
             ) {
                 Text(
                     text = "$count",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = GeistMonoFontFamily,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
                         fontFeatureSettings = "tnum"
                     ),
                     color = if (selected) palette.accent else palette.textPrimary,
@@ -1200,6 +1208,8 @@ private fun VaultHeroMiniDeckHeader(
     soloState: SoloPlaybackState,
     palette: RoomDjPalette,
     tokens: NothingPaletteTokens,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
     onOpenQueue: () -> Unit,
     onShareActiveToRoomDj: () -> Unit,
     modifier: Modifier = Modifier
@@ -1207,43 +1217,43 @@ private fun VaultHeroMiniDeckHeader(
     val activeTrack = soloState.activeTrack
     val isPlaying = soloState.isPlaying
     val isBuffering = soloState.isBuffering
-    val progress by SoloMusicPlayer.progress.collectAsStateWithLifecycle()
-    val durationMs = progress.durationMs.takeIf { it > 0L } ?: soloState.durationMs
-    val positionMs = progress.positionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
     val deckTokens = remember(palette) { palette.toNothingTokens() }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .morganLucentPanel(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(14.dp),
                 isDark = palette.isDark,
                 borderColor = if (isPlaying) palette.accent.copy(alpha = 0.55f) else palette.borderSubtle,
                 accentTint = palette.accent
             )
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Slim single-line docked mini-player bar (~54.dp)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                    .testTag("vault_mini_deck_bar"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ProceduralAudioArtwork(
                     seedKey = activeTrack?.id ?: "vault_hero_idle",
                     accentColor = palette.accent,
                     isDark = palette.isDark,
-                    modifier = Modifier.size(52.dp)
+                    modifier = Modifier.size(36.dp)
                 )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
                         text = activeTrack?.let { cleanTrackDisplayName(it.title).ifBlank { it.title } }
-                            ?: "HARDWARE AUDIO DECK",
+                            ?: "Audio Deck",
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.5.sp
+                            fontSize = 12.5.sp
                         ),
                         color = palette.textPrimary,
                         maxLines = 1,
@@ -1251,81 +1261,15 @@ private fun VaultHeroMiniDeckHeader(
                     )
                     Text(
                         text = activeTrack?.let { cleanTrackDisplayName(it.subtitle).ifBlank { "Community Vault" } }
-                            ?: "${allTracks.size} tracks ready • tap any song",
+                            ?: "${allTracks.size} tracks • tap to play",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = GeistMonoFontFamily,
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             fontFeatureSettings = "tnum"
                         ),
                         color = if (isPlaying) palette.accent else palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
-                    )
-                }
-                NothingEqualizerBars(
-                    isPlaying = isPlaying,
-                    columns = 7,
-                    rows = 5,
-                    tokens = deckTokens,
-                    modifier = Modifier.width(62.dp).height(24.dp)
-                )
-            }
-
-            if (activeTrack != null && !activeTrack.isRadio) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = SoloMusicPlayer.formatMillis(positionMs),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = GeistMonoFontFamily,
-                            fontSize = 10.sp,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = palette.textSecondary
-                    )
-                    NothingSeekSlider(
-                        progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
-                        onSeek = { frac -> if (durationMs > 0L) SoloMusicPlayer.seekTo((frac * durationMs).toLong()) },
-                        enabled = soloState.isSeekable,
-                        tokens = deckTokens,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 6.dp)
-                    )
-                    Text(
-                        text = if (durationMs > 0L) SoloMusicPlayer.formatMillis(durationMs) else "--:--",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = GeistMonoFontFamily,
-                            fontSize = 10.sp,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = palette.textSecondary
-                    )
-                }
-            }
-
-            // Transport row: Shuffle, Prev, Play/Pause, Next, Repeat, Speed, Queue, Share to Room DJ
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(onClick = { SoloMusicPlayer.toggleShuffle() }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shuffle,
-                        contentDescription = "Toggle shuffle",
-                        tint = if (soloState.shuffleEnabled) palette.accent else palette.textSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                IconButton(onClick = { SoloMusicPlayer.playPrevious() }) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipPrevious,
-                        contentDescription = "Previous track",
-                        tint = palette.textPrimary,
-                        modifier = Modifier.size(22.dp)
                     )
                 }
                 Surface(
@@ -1340,12 +1284,12 @@ private fun VaultHeroMiniDeckHeader(
                     },
                     shape = CircleShape,
                     color = palette.accent,
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (isBuffering) {
                             NothingMatrixLoader(
-                                sizeDp = 18.dp,
+                                sizeDp = 16.dp,
                                 tokens = palette.toNothingTokens(invertForAccentButton = true)
                             )
                         } else {
@@ -1353,66 +1297,194 @@ private fun VaultHeroMiniDeckHeader(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = if (isPlaying) "Pause" else "Play",
                                 tint = palette.onAccent,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
                 }
-                IconButton(onClick = { SoloMusicPlayer.playNext() }) {
+                IconButton(
+                    onClick = { SoloMusicPlayer.playNext() },
+                    modifier = Modifier.size(36.dp)
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = "Next track",
                         tint = palette.textPrimary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                IconButton(onClick = { SoloMusicPlayer.cycleRepeatMode() }) {
-                    Icon(
-                        imageVector = if (soloState.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                        contentDescription = "Repeat mode ${soloState.repeatMode.label}",
-                        tint = if (soloState.repeatMode != RepeatMode.OFF) palette.accent else palette.textSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Surface(
-                    onClick = { SoloMusicPlayer.cyclePlaybackSpeed() },
-                    shape = RoundedCornerShape(8.dp),
-                    color = palette.surfaceInput,
-                    modifier = Modifier.heightIn(min = 32.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)) {
-                        Text(
-                            text = formatPlaybackSpeed(soloState.playbackSpeed),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = GeistMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = palette.textPrimary
-                        )
-                    }
-                }
-                IconButton(onClick = onOpenQueue) {
-                    Icon(
-                        imageVector = Icons.Rounded.QueueMusic,
-                        contentDescription = "Open Up Next queue",
-                        tint = if (soloState.queue.isNotEmpty()) palette.textPrimary else palette.textSecondary,
                         modifier = Modifier.size(19.dp)
                     )
                 }
-                if (isInActiveVoice && activeTrack != null) {
-                    IconButton(onClick = onShareActiveToRoomDj) {
-                        Icon(
-                            imageVector = Icons.Rounded.Cast,
-                            contentDescription = "Share to Room DJ",
-                            tint = palette.accent,
-                            modifier = Modifier.size(18.dp)
+                IconButton(
+                    onClick = onToggleExpanded,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("vault_mini_deck_expand")
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = if (expanded) "Collapse audio deck" else "Expand audio deck",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            // On-demand expanded deck: EQ, isolated seek bar, Shuffle/Repeat/Speed/Queue/Room DJ
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(200)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isPlaying) "OUTPUT • LIVE" else "OUTPUT • STANDBY",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = GeistMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.5.sp,
+                                letterSpacing = 0.6.sp
+                            ),
+                            color = if (isPlaying) palette.accent else palette.textSecondary
                         )
+                        NothingEqualizerBars(
+                            isPlaying = isPlaying,
+                            columns = 7,
+                            rows = 5,
+                            tokens = deckTokens,
+                            modifier = Modifier.width(62.dp).height(22.dp)
+                        )
+                    }
+
+                    if (activeTrack != null && !activeTrack.isRadio) {
+                        IsolatedVaultHeroSeekRow(
+                            soloState = soloState,
+                            palette = palette,
+                            deckTokens = deckTokens
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        IconButton(onClick = { SoloMusicPlayer.toggleShuffle() }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = "Toggle shuffle",
+                                tint = if (soloState.shuffleEnabled) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(onClick = { SoloMusicPlayer.playPrevious() }) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Previous track",
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(onClick = { SoloMusicPlayer.cycleRepeatMode() }) {
+                            Icon(
+                                imageVector = if (soloState.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                contentDescription = "Repeat mode ${soloState.repeatMode.label}",
+                                tint = if (soloState.repeatMode != RepeatMode.OFF) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = { SoloMusicPlayer.cyclePlaybackSpeed() },
+                            shape = RoundedCornerShape(8.dp),
+                            color = palette.surfaceInput,
+                            modifier = Modifier.heightIn(min = 32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                Text(
+                                    text = formatPlaybackSpeed(soloState.playbackSpeed),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = GeistMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = palette.textPrimary
+                                )
+                            }
+                        }
+                        IconButton(onClick = onOpenQueue) {
+                            Icon(
+                                imageVector = Icons.Rounded.QueueMusic,
+                                contentDescription = "Open Up Next queue",
+                                tint = if (soloState.queue.isNotEmpty()) palette.textPrimary else palette.textSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        if (isInActiveVoice && activeTrack != null) {
+                            IconButton(onClick = onShareActiveToRoomDj) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cast,
+                                    contentDescription = "Share to Room DJ",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun IsolatedVaultHeroSeekRow(
+    soloState: SoloPlaybackState,
+    palette: RoomDjPalette,
+    deckTokens: NothingPaletteTokens
+) {
+    val progress by SoloMusicPlayer.progress.collectAsStateWithLifecycle()
+    val durationMs = progress.durationMs.takeIf { it > 0L } ?: soloState.durationMs
+    val positionMs = progress.positionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = SoloMusicPlayer.formatMillis(positionMs),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = GeistMonoFontFamily,
+                fontSize = 10.sp,
+                fontFeatureSettings = "tnum"
+            ),
+            color = palette.textSecondary
+        )
+        NothingSeekSlider(
+            progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+            onSeek = { frac -> if (durationMs > 0L) SoloMusicPlayer.seekTo((frac * durationMs).toLong()) },
+            enabled = soloState.isSeekable,
+            tokens = deckTokens,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 6.dp)
+        )
+        Text(
+            text = if (durationMs > 0L) SoloMusicPlayer.formatMillis(durationMs) else "--:--",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = GeistMonoFontFamily,
+                fontSize = 10.sp,
+                fontFeatureSettings = "tnum"
+            ),
+            color = palette.textSecondary
+        )
     }
 }
 

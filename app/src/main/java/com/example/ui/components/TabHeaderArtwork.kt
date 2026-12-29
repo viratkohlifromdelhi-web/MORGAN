@@ -18,7 +18,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -392,32 +391,54 @@ fun TabHeaderArtwork(
             .clipToBounds()
             .background(if (isDarkSurface) HeaderBackdropDark else bottomFadeColor)
             .pointerInput(maxDragPx) {
-                detectDragGestures(
-                    onDragStart = { },
-                    onDragEnd = {
-                        scope.launch {
-                            dragX.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointerId = down.id
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var engagedHorizontal = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (!change.pressed) break
+                            val dx = change.position.x - change.previousPosition.x
+                            val dy = change.position.y - change.previousPosition.y
+                            if (!engagedHorizontal) {
+                                totalDx += dx
+                                totalDy += dy
+                                val absDx = kotlin.math.abs(totalDx)
+                                val absDy = kotlin.math.abs(totalDy)
+                                if (absDy > touchSlop && absDy >= absDx) {
+                                    // Yield immediately to vertical scrolling
+                                    break
+                                }
+                                if (absDx > absDy * 1.2f && absDx > touchSlop) {
+                                    engagedHorizontal = true
+                                    change.consume()
+                                    val targetX = (dragX.value + totalDx * 0.45f).coerceIn(-maxDragPx, maxDragPx)
+                                    scope.launch { dragX.snapTo(targetX) }
+                                }
+                            } else {
+                                change.consume()
+                                val targetX = (dragX.value + dx * 0.45f).coerceIn(-maxDragPx, maxDragPx)
+                                val targetY = (dragY.value + dy * 0.25f).coerceIn(-maxDragPx * 0.4f, maxDragPx * 0.4f)
+                                scope.launch { dragX.snapTo(targetX) }
+                                scope.launch { dragY.snapTo(targetY) }
+                            }
                         }
-                        scope.launch {
-                            dragY.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
+                    } finally {
+                        if (engagedHorizontal) {
+                            scope.launch {
+                                dragX.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
+                            }
+                            scope.launch {
+                                dragY.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
+                            }
                         }
-                    },
-                    onDragCancel = {
-                        scope.launch {
-                            dragX.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
-                        }
-                        scope.launch {
-                            dragY.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
-                        }
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val targetX = (dragX.value + dragAmount.x * 0.45f).coerceIn(-maxDragPx, maxDragPx)
-                        val targetY = (dragY.value + dragAmount.y * 0.45f).coerceIn(-maxDragPx, maxDragPx)
-                        scope.launch { dragX.snapTo(targetX) }
-                        scope.launch { dragY.snapTo(targetY) }
                     }
-                )
+                }
             }
             .pointerInput(doubleTapDistPx) {
                 awaitEachGesture {

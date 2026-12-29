@@ -107,7 +107,6 @@ import com.example.ui.components.DockedTypingMember
 import com.example.ui.components.ScrollToBottomActionCluster
 import com.example.ui.components.UnreadMessagePreview
 import com.example.ui.components.distanceFromBottomPxReversed
-import com.example.ui.components.isItemHalfVisible
 import com.example.ui.components.scrollToTrueBottomReversed
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -188,9 +187,6 @@ fun ChessInGameChatSheet(
     }
     val isNearBottom by remember(listState, nearBottomPx) {
         derivedStateOf { distanceFromBottomPx <= nearBottomPx }
-    }
-    val isInlineTypingVisible by remember(listState, showTypingBubble) {
-        derivedStateOf { showTypingBubble && listState.isItemHalfVisible("typing_indicator_bubble") }
     }
 
     var unseenWhileScrolledCount by remember { mutableIntStateOf(0) }
@@ -505,21 +501,6 @@ fun ChessInGameChatSheet(
                                 .fillMaxSize()
                                 .graphicsLayer { alpha = feedAlpha }
                         ) {
-                            if (showTypingBubble) {
-                                item(key = "typing_indicator_bubble", contentType = "typing_indicator") {
-                                    Text(
-                                        text = com.example.ui.components.formatDockedTypingLabel(typingMembers),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 11.5.sp
-                                        ),
-                                        color = colors.primary,
-                                        modifier = Modifier
-                                            .padding(top = 4.dp, start = 4.dp)
-                                            .testTag("typing_indicator_bubble")
-                                    )
-                                }
-                            }
                             items(
                                 items = reversedMessages,
                                 key = { it.id },
@@ -563,8 +544,9 @@ fun ChessInGameChatSheet(
                 }
 
                 DockedTypingIndicatorPill(
-                    visible = showTypingBubble && !isInlineTypingVisible,
+                    visible = showTypingBubble,
                     members = typingMembers,
+                    testTag = "typing_indicator_bubble",
                     onClick = {
                         FeedbackManager.playUiTap()
                         unseenWhileScrolledCount = 0

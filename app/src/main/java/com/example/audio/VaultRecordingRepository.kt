@@ -645,87 +645,27 @@ object VaultRecordingRepository {
     }
 
     /**
-     * Explicit user-initiated cloud upload/retry for a single local recording.
-     * Never deletes or hides the local copy when cloud upload fails or is unconfigured.
+     * Disabled by policy: game recordings are strictly **device-only** and never uploaded to
+     * Backblaze, Supabase, or any server. Existing callers safely receive a failure while the
+     * local file remains intact and playable inside the Music Vault.
      */
     suspend fun uploadRecordingToCloud(
         context: Context,
         item: VaultRecordingItem,
         onProgress: (Int) -> Unit = {}
     ): Result<VaultRecordingItem> = withContext(Dispatchers.IO) {
-        val appCtx = context.applicationContext
-        init(appCtx)
-        val dir = vaultDir(appCtx)
-        val localFile = resolveLocalFile(item)?.takeIf { it.exists() && it.length() > 0L }
-            ?: return@withContext Result.failure(IllegalStateException("Local recording file is missing."))
-        val authUid = runCatching { FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty() }.getOrDefault("")
-        if (authUid.isBlank()) {
-            val msg = "Sign in to back up recordings."
-            markSyncStateInDir(dir, item.id, RecordingSyncState.UPLOAD_FAILED, 0, errorMessage = msg)
-            return@withContext Result.failure(IllegalStateException(msg))
-        }
-        markSyncStateInDir(dir, item.id, RecordingSyncState.UPLOADING, 2, errorMessage = "")
-        val uploadRes = storageService.uploadVaultRecordingStream(
-            recordingId = item.id,
-            sourceFile = localFile,
-            fileExtension = item.fileExtension,
-            contentType = item.mimeType,
-            onProgress = { pct ->
-                val intPct = (pct * 100f).toInt().coerceIn(0, 100)
-                onProgress(intPct)
-                markSyncStateInDir(dir, item.id, RecordingSyncState.UPLOADING, intPct, errorMessage = "")
-            }
+        init(context.applicationContext)
+        Result.failure(
+            UnsupportedOperationException("Recordings are saved strictly on this device — server upload is disabled.")
         )
-        val uploaded = uploadRes.getOrElse { err ->
-            val msg = err.message?.take(140) ?: "Upload failed — saved locally."
-            markSyncStateInDir(dir, item.id, RecordingSyncState.UPLOAD_FAILED, 0, errorMessage = msg)
-            return@withContext Result.failure(err)
-        }
-
-        val cloudDoc = item.copy(
-            audioUrl = uploaded.publicUrl,
-            remoteUrl = uploaded.publicUrl,
-            storageProvider = uploaded.storageProvider,
-            storagePath = uploaded.storagePath,
-            storageKey = uploaded.storagePath,
-            recordedByUid = authUid,
-            syncState = RecordingSyncState.SYNCED.wire,
-            uploadStatus = "READY",
-            uploadProgress = 100,
-            errorMessage = ""
-        )
-        saveRecordingMetadata(cloudDoc, linkToMatch = item.matchId.isNotBlank())
-
-        val localMerged = item.copy(
-            remoteUrl = uploaded.publicUrl,
-            storageKey = uploaded.storagePath,
-            recordedByUid = authUid,
-            syncState = RecordingSyncState.SYNCED.wire,
-            uploadStatus = "READY",
-            uploadProgress = 100,
-            errorMessage = ""
-        )
-        updateManifestEntryInDir(dir, item.id) { localMerged }
-        Result.success(localMerged)
     }
 
     /**
-     * Attempts to upload all `LOCAL_ONLY` / `UPLOAD_FAILED` local recordings.
-     * Returns `(succeededCount, failedCount)`.
+     * Disabled by policy: game recordings stay strictly on device (returns `0 to 0`).
      */
     suspend fun uploadAllPending(context: Context): Pair<Int, Int> = withContext(Dispatchers.IO) {
-        val appCtx = context.applicationContext
-        init(appCtx)
-        val pending = _localRecordings.value.filter {
-            val st = it.syncStateEnum
-            st == RecordingSyncState.LOCAL_ONLY || st == RecordingSyncState.UPLOAD_FAILED
-        }
-        var ok = 0
-        var fail = 0
-        for (item in pending) {
-            if (uploadRecordingToCloud(appCtx, item).isSuccess) ok++ else fail++
-        }
-        ok to fail
+        init(context.applicationContext)
+        0 to 0
     }
 
     internal fun markSyncStateInDir(
@@ -830,10 +770,6 @@ object VaultRecordingRepository {
         val localItems = _localRecordings.value
         val onDevice = localItems.filter { it.hasLocalCopy }
         val localBytes = onDevice.sumOf { it.fileSizeBytes.coerceAtLeast(0L) }
-        val pendingCount = onDevice.count {
-            it.syncStateEnum == RecordingSyncState.LOCAL_ONLY ||
-                it.syncStateEnum == RecordingSyncState.UPLOAD_FAILED
-        }
         val freeBytes = runCatching {
             val stat = StatFs(vaultDir(appCtx).absolutePath)
             stat.availableBlocksLong * stat.blockSizeLong
@@ -846,7 +782,7 @@ object VaultRecordingRepository {
             localTotalBytes = localBytes,
             freeSpaceBytes = freeBytes,
             cacheBytes = cacheBytes,
-            pendingUploadCount = pendingCount
+            pendingUploadCount = 0
         )
     }
 

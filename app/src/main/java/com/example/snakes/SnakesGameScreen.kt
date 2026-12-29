@@ -457,7 +457,7 @@ fun SnakesGameScreen(
         mutableStateOf(
             when {
                 isLocalPassAndPlay -> "${activeTurnPlayer?.bestName ?: "Player 1"}'s Turn • Roll 1 to unlock"
-                isMyTurn -> "Your Turn • Roll 1 to unlock"
+                isMyTurn -> "Roll 1 to unlock"
                 else -> "${activeTurnPlayer?.bestName ?: "Player"}'s Turn"
             }
         )
@@ -606,8 +606,8 @@ fun SnakesGameScreen(
                     isFinished -> "🏆 ${room.players[game.winnerUid]?.bestName ?: "Winner"} Wins!"
                     isLocalPassAndPlay && activePos == 0 -> "$turnName's Turn • Roll 1 to unlock"
                     isLocalPassAndPlay -> "$turnName's Turn • Tap Dice"
-                    isMyTurn && activePos == 0 -> "Your Turn • Roll 1 to unlock"
-                    isMyTurn -> "Your Turn • Tap Dice"
+                    isMyTurn && activePos == 0 -> "Roll 1 to unlock"
+                    isMyTurn -> "Tap Dice"
                     uiState.isSoloMode && game.turnUid == SnakesViewModel.BOT_VIPER_UID -> "Viper Bot is thinking..."
                     else -> "$turnName's Turn"
                 }
@@ -784,7 +784,7 @@ fun SnakesGameScreen(
                     // Online RTDB transaction failed/aborted or stalled: cleanly stop spinning instead of spinning 4-5s.
                     isDiceRolling = false
                     isDiceRollingFast = false
-                    displayedTickerText = if (isMyTurn) "Your Turn • Tap Dice" else displayedTickerText
+                    displayedTickerText = if (isMyTurn) "Tap Dice" else displayedTickerText
                     break
                 }
                 if (nowMs - lastDecoyAtMs >= com.example.ludo.LUDO_DICE_DECOY_INTERVAL_MS) {
@@ -1326,9 +1326,9 @@ fun SnakesGameScreen(
                 nextUid == currentUserId && roll.rollerUid == currentUserId ->
                     "Bonus Roll! • Tap Dice"
                 nextUid == currentUserId && myPosNow == 0 ->
-                    "Your Turn • Roll 1 to unlock"
+                    "Roll 1 to unlock"
                 nextUid == currentUserId ->
-                    "Your Turn • Tap Dice"
+                    "Tap Dice"
                 uiState.isSoloMode && nextUid == SnakesViewModel.BOT_VIPER_UID ->
                     "Viper Bot is thinking..."
                 else -> "$nextPlayerName's Turn"

@@ -18,7 +18,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -505,26 +506,55 @@ fun GlyphMatrixPreviewStrip(
             }
             .pointerInput(isInteractionEnabled, safeItems.size, activeItem.key) {
                 if (!isInteractionEnabled) return@pointerInput
-                detectDragGestures(
-                    onDragStart = {
-                        accumDragX = 0f
-                        accumDragY = 0f
-                        isDragging = 1
-                    },
-                    onDragCancel = {
-                        isDragging = 0
-                    },
-                    onDragEnd = {
-                        isDragging = 0
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointerId = down.id
+                    accumDragX = 0f
+                    accumDragY = 0f
+                    var engagedMode = 0 // 0 = undecided, 1 = horizontal, 2 = upward dismiss
+                    isDragging = 0
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (!change.pressed) break
+                            val dx = change.position.x - change.previousPosition.x
+                            val dy = change.position.y - change.previousPosition.y
+                            accumDragX += dx
+                            accumDragY += dy
+                            val absX = abs(accumDragX)
+                            val absY = abs(accumDragY)
+
+                            if (engagedMode == 0) {
+                                // Yield immediately on downward vertical drags so gentle feed scrolls never stall
+                                if (accumDragY > touchSlop && absY >= absX * 0.85f) {
+                                    break
+                                }
+                                if (absX > absY * 1.2f && absX > touchSlop) {
+                                    engagedMode = 1
+                                    isDragging = 1
+                                    change.consume()
+                                } else if (accumDragY < -touchSlop && absY > absX * 1.2f) {
+                                    engagedMode = 2
+                                    isDragging = 1
+                                    change.consume()
+                                }
+                            } else {
+                                change.consume()
+                            }
+                        }
+                    } finally {
                         val absX = abs(accumDragX)
                         val absY = abs(accumDragY)
-                        if (accumDragY < -44f && absY > absX) {
+                        isDragging = 0
+                        if (engagedMode == 2 && accumDragY < -44f && absY > absX) {
                             if (activeItem.pattern != GlyphPattern.IDLE) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onDismissItem(activeItem)
                                 lastUserSwipeMs = System.currentTimeMillis()
                             }
-                        } else if (safeItems.size > 1 && absX > 36f) {
+                        } else if (engagedMode == 1 && safeItems.size > 1 && absX > 36f) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (accumDragX < 0f) {
                                 slideDirection = 1
@@ -535,13 +565,8 @@ fun GlyphMatrixPreviewStrip(
                             }
                             lastUserSwipeMs = System.currentTimeMillis()
                         }
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        accumDragX += dragAmount.x
-                        accumDragY += dragAmount.y
                     }
-                )
+                }
             }
             .testTag("glyph_matrix_preview_strip")
     ) {

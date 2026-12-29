@@ -800,7 +800,7 @@ fun DotsGameScreen(
                     game.lastClaimedBoxes.isNotEmpty() && isLastActor ->
                         "✨ Box Claimed! $activeName's Bonus Turn!"
                     isLocalPassAndPlay -> "$activeName's Turn · Draw a line"
-                    isMyTurn -> "Your Turn · Draw a line"
+                    isMyTurn -> "Draw a line"
                     else -> "$activeName's Turn"
                 }
             }

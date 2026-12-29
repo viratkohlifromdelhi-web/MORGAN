@@ -9,22 +9,15 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -35,13 +28,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.NothingPaletteTokens
 import com.example.ui.theme.NothingTextStyles
@@ -207,73 +197,32 @@ fun NothingGlyphTypingPill(
 
     AnimatedVisibility(
         visible = visible && displayLabel.isNotBlank(),
-        enter = fadeIn(tween(140)) + slideInVertically(tween(170)) { it / 2 },
-        exit = fadeOut(tween(110)) + slideOutVertically(tween(130)) { it / 2 },
+        enter = fadeIn(tween(140)),
+        exit = fadeOut(tween(110)),
         modifier = modifier
     ) {
-        Surface(
-            onClick = onClick,
-            shape = CircleShape,
-            color = tokens.surfaceGlass,
-            border = BorderStroke(1.dp, tokens.hairlineStrong.copy(alpha = 0.72f)),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
                 .minimumInteractiveComponentSize()
+                .clip(CircleShape)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
                 .testTag(testTag)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                modifier = Modifier
-                    .height(30.dp)
-                    .padding(start = 6.dp, end = 11.dp)
-            ) {
-                val avatars = members.take(2)
-                if (avatars.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
-                        avatars.forEach { member ->
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(tokens.surfaceElevated)
-                                    .border(1.dp, tokens.nothingRed.copy(alpha = 0.65f), CircleShape)
-                            ) {
-                                if (member.photoUrl.isNotBlank()) {
-                                    AsyncImage(
-                                        model = member.photoUrl,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.matchParentSize()
-                                    )
-                                } else {
-                                    val initial = member.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-                                    Text(
-                                        text = initial,
-                                        style = NothingTextStyles.MonoPill.copy(
-                                            fontSize = 8.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = tokens.inkPrimary
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                NothingTypingWaveBubble(tokens = tokens, compact = true)
-                Text(
-                    text = displayLabel.uppercase(),
-                    style = NothingTextStyles.MonoPill.copy(
-                        fontSize = 9.5.sp,
-                        letterSpacing = 0.7.sp
-                    ),
-                    color = tokens.inkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 175.dp)
-                )
-            }
+            NothingCompactTypingDots(tokens = tokens)
+            Text(
+                text = displayLabel.uppercase(),
+                style = NothingTextStyles.MonoPill.copy(
+                    fontSize = 9.5.sp,
+                    letterSpacing = 0.6.sp
+                ),
+                color = tokens.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 175.dp)
+            )
         }
     }
 }
@@ -313,11 +262,7 @@ fun NothingMiniTypingPip(
     )
     Box(
         contentAlignment = Alignment.Center,
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(tokens.surfaceCard)
-            .border(0.8.dp, color.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
-            .padding(horizontal = 3.5.dp, vertical = 2.5.dp)
+        modifier = modifier.padding(horizontal = 2.dp, vertical = 2.dp)
     ) {
         Canvas(modifier = Modifier.size(width = 12.dp, height = 4.dp)) {
             val step = size.width / 3f

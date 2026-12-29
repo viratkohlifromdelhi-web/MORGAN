@@ -276,25 +276,25 @@ fun RoomDjSheet(
                             )
                         )
                     }
-                    .padding(top = 10.dp, bottom = 4.dp),
+                    .padding(top = 6.dp, bottom = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .width(38.dp)
-                        .height(4.dp)
+                        .width(36.dp)
+                        .height(3.5.dp)
                         .clip(CircleShape)
-                        .background(palette.textSecondary.copy(alpha = 0.32f))
+                        .background(palette.textSecondary.copy(alpha = 0.34f))
                 )
             }
         },
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         modifier = Modifier.testTag("room_dj_sheet")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.86f)
+                .fillMaxHeight(0.88f)
                 .drawBehind {
                     val glowRadius = (size.width * 0.85f).coerceAtLeast(1f)
                     drawRect(
@@ -312,17 +312,17 @@ fun RoomDjSheet(
                 .imePadding()
                 .navigationBarsPadding()
         ) {
-            // 1. Sleek Header: Animated Equalizer + Room DJ + Live Mode Badge + 34.dp Close Pill
+            // 1. Compact Header: Equalizer + Room DJ / Music Vault + Live Badge + Close Pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 18.dp, end = 14.dp, top = 4.dp, bottom = 6.dp),
+                    .padding(start = 16.dp, end = 10.dp, top = 0.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(palette.accentSoft),
                     contentAlignment = Alignment.Center
                 ) {
@@ -330,20 +330,20 @@ fun RoomDjSheet(
                         AnimatedEqualizerBars(
                             isPlaying = true,
                             barColor = palette.accent,
-                            barWidth = 2.6.dp,
-                            maxHeight = 15.dp
+                            barWidth = 2.4.dp,
+                            maxHeight = 14.dp
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.GraphicEq,
                             contentDescription = null,
                             tint = palette.accent,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
@@ -352,10 +352,10 @@ fun RoomDjSheet(
                     ) {
                         Text(
                             text = "Room DJ",
-                            style = MaterialTheme.typography.titleLarge.copy(
+                            style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 20.sp,
-                                letterSpacing = (-0.3).sp
+                                fontSize = 17.5.sp,
+                                letterSpacing = (-0.25).sp
                             ),
                             color = palette.textPrimary
                         )
@@ -364,7 +364,7 @@ fun RoomDjSheet(
                             color = if (isLiveRoomMode) palette.accentSoft else palette.surfaceInput
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -380,34 +380,35 @@ fun RoomDjSheet(
                                         imageVector = Icons.Rounded.Headphones,
                                         contentDescription = null,
                                         tint = palette.accent,
-                                        modifier = Modifier.size(11.dp)
+                                        modifier = Modifier.size(10.dp)
                                     )
                                 }
                                 Text(
                                     text = if (isLiveRoomMode) "LIVE IN ROOM" else "SOLO LISTEN",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 9.5.sp,
-                                        letterSpacing = 0.45.sp
+                                        fontSize = 9.sp,
+                                        letterSpacing = 0.4.sp
                                     ),
                                     color = palette.accent
                                 )
                             }
                         }
                     }
-                    Text(
-                        text = when {
-                            isLiveRoomMode && roomDjState?.isActive == true && roomDjState.djUsername.isNotBlank() ->
-                                "DJ: @${roomDjState.djUsername} · Any member can control"
-                            isLiveRoomMode -> "Broadcasting live to room"
-                            else -> "Solo mode · Join voice to broadcast"
-                        },
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 1.dp)
-                    )
+                    if (activeSource != DjSourceType.VAULT) {
+                        Text(
+                            text = when {
+                                isLiveRoomMode && roomDjState?.isActive == true && roomDjState.djUsername.isNotBlank() ->
+                                    "DJ: @${roomDjState.djUsername} · Any member can control"
+                                isLiveRoomMode -> "Broadcasting live to room"
+                                else -> "Solo mode · Join voice to broadcast"
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 IconButton(
@@ -419,7 +420,7 @@ fun RoomDjSheet(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
                             .background(palette.surfaceInput),
                         contentAlignment = Alignment.Center
@@ -428,21 +429,21 @@ fun RoomDjSheet(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close Room DJ",
                             tint = palette.textPrimary,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
             }
 
-            // 2. Borderless Recessed 3-Tab Pill Track: Vault | Live Radio | On-Demand
+            // 2. Slim Recessed 3-Tab Pill Track: Vault | Live Radio | On-Demand
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 3.dp)
+                    .clip(RoundedCornerShape(13.dp))
                     .background(palette.surfaceInput)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 DjSegmentTab(
                     label = "Vault",
@@ -944,8 +945,8 @@ private fun DjSegmentTab(
 
     Row(
         modifier = modifier
-            .height(36.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(bg)
             .clickable(onClick = onClick),
         horizontalArrangement = Arrangement.Center,

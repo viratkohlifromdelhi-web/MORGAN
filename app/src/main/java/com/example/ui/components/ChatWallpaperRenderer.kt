@@ -1593,9 +1593,13 @@ private fun DrawScope.drawNothingOsArtwork(
             val nearGlyph = distSq < (ringR * 1.9f) * (ringR * 1.9f)
             val wave = if (nearGlyph) (0.35f + 0.65f * breath) else 1f
             val dotColor = if (nearGlyph) {
-                dotLitColor.copy(alpha = (if (isDark) 0.42f else 0.36f) * wave)
+                dotLitColor.copy(alpha = (if (isDark) 0.56f else 0.36f) * wave)
             } else {
-                dotIdleColor.copy(alpha = if ((row + col) % 7 == 0) 0.90f else 0.55f)
+                dotIdleColor.copy(alpha = if ((row + col) % 7 == 0) {
+                    if (isDark) 0.95f else 0.90f
+                } else {
+                    if (isDark) 0.72f else 0.55f
+                })
             }
             drawCircle(color = dotColor, radius = dotR, center = Offset(x, y))
             x += step
@@ -1609,7 +1613,7 @@ private fun DrawScope.drawNothingOsArtwork(
     val arcSize = Size(ringR * 2f, ringR * 2f)
     val topLeft = Offset(glyphCenter.x - ringR, glyphCenter.y - ringR)
     drawArc(
-        color = inkColor.copy(alpha = if (compact) 0.22f else if (!isDark) 0.14f else 0.13f),
+        color = inkColor.copy(alpha = if (compact) 0.26f else if (!isDark) 0.14f else 0.22f),
         startAngle = -75f,
         sweepAngle = 120f,
         useCenter = false,
@@ -1618,7 +1622,7 @@ private fun DrawScope.drawNothingOsArtwork(
         style = STROKE_NOTHING_RING
     )
     drawArc(
-        color = inkColor.copy(alpha = if (compact) 0.16f else if (!isDark) 0.10f else 0.09f),
+        color = inkColor.copy(alpha = if (compact) 0.20f else if (!isDark) 0.10f else 0.16f),
         startAngle = 80f,
         sweepAngle = 155f,
         useCenter = false,

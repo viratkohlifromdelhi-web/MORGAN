@@ -35,9 +35,6 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -53,6 +50,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -117,12 +115,12 @@ import kotlinx.coroutines.launch
  * Hardware-deck "Game Recordings" column/tab inside the Music Vault.
  *
  * - Runs integrity check on open (downgrades missing files with remote backup to `CLOUD_ONLY`).
- * - Debounced search + Sort (`Newest`, `Longest`, `By Game`) & Filter (`All`, `On Device`,
- *   `Saved by Me`, `Favorites ★`) chips.
- * - Crisp sync badges (`● ON DEVICE`, `● SYNCED`, `↑ UPLOADING X%`, `☁ CLOUD ONLY`, `! RETRY`),
- *   one-tap `Save to Device` MediaStore export, `Retry Upload`, `Re-download`, inline expanding
- *   seek deck, and `⋮` overflow menu (`Send in Chat`, `Play in Room DJ`, `Save Copy to Device`,
- *   `View Match Analysis`, `Rename`, `Delete`).
+ * - Compact search bar with collapsible Sort (`Newest`, `Longest`, `By Game`) & Filter (`All`,
+ *   `On Device`, `Saved by Me`, `Favorites ★`) chips for generous viewport space.
+ * - Strictly device-only status badges (`● ON DEVICE`, `✓ IN MUSIC`, `☁ CLOUD ONLY`),
+ *   one-tap `Save to Device` MediaStore export, `Re-download` (for legacy cloud items), inline
+ *   expanding seek deck, and `⋮` overflow menu (`Send in Chat`, `Play in Room DJ`, `Save Copy to
+ *   Device`, `View Match Analysis`, `Rename`, `Delete`).
  */
 @Composable
 fun GameRecordingsColumn(
@@ -215,21 +213,24 @@ fun GameRecordingsColumn(
         }
     }
 
+    var filtersExpanded by remember { mutableStateOf(false) }
+    val hasActiveFilterOrSort = sortMode != VaultRecordingSort.NEWEST || filterMode != VaultRecordingFilter.ALL
+
     Column(modifier = modifier.fillMaxSize()) {
-        // 1. Debounced Hardware Search Bar (48.dp min target)
+        // 1. Compact Search + Filter/Sort toggle row (~44.dp) for generous list scroll height
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(13.dp),
             color = palette.surfaceInput,
             border = BorderStroke(1.dp, palette.borderSubtle),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 4.dp)
-                .heightIn(min = 48.dp)
+                .padding(horizontal = 14.dp, vertical = 3.dp)
+                .heightIn(min = 44.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp),
+                    .padding(start = 12.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -269,52 +270,81 @@ fun GameRecordingsColumn(
                             modifier = Modifier.size(16.dp)
                         )
                     }
-                } else {
-                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                IconButton(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        filtersExpanded = !filtersExpanded
+                    },
+                    modifier = Modifier.testTag("vault_recordings_filter_toggle")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = if (filtersExpanded) "Hide sort and filter options" else "Show sort and filter options",
+                            tint = if (filtersExpanded || hasActiveFilterOrSort) palette.accent else palette.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        if (hasActiveFilterOrSort && !filtersExpanded) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accent)
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // 2. Sort & Filter Chips Row
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth()
+        // 2. Collapsible Sort & Filter Chips Row (expanded on demand to keep 70%+ viewport for list)
+        AnimatedVisibility(
+            visible = filtersExpanded,
+            enter = expandVertically(tween(180)) + fadeIn(tween(140)),
+            exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
         ) {
-            items(
-                items = VaultRecordingSort.entries,
-                key = { "sort_${it.name}" },
-                contentType = { "recording_sort_chip" }
-            ) { option ->
-                val selected = sortMode == option
-                VaultFilterChip(
-                    label = option.label,
-                    selected = selected,
-                    palette = palette,
-                    isAccent = true,
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        sortMode = option
-                    }
-                )
-            }
-            items(
-                items = VaultRecordingFilter.entries.filter { it != VaultRecordingFilter.ALL },
-                key = { "filter_${it.name}" },
-                contentType = { "recording_filter_chip" }
-            ) { option ->
-                val selected = filterMode == option
-                val label = if (option == VaultRecordingFilter.FAVORITES) "Favorites ★" else option.label
-                VaultFilterChip(
-                    label = label,
-                    selected = selected,
-                    palette = palette,
-                    isAccent = false,
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        filterMode = if (selected) VaultRecordingFilter.ALL else option
-                    }
-                )
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(
+                    items = VaultRecordingSort.entries,
+                    key = { "sort_${it.name}" },
+                    contentType = { "recording_sort_chip" }
+                ) { option ->
+                    val selected = sortMode == option
+                    VaultFilterChip(
+                        label = option.label,
+                        selected = selected,
+                        palette = palette,
+                        isAccent = true,
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            sortMode = option
+                        }
+                    )
+                }
+                items(
+                    items = VaultRecordingFilter.entries.filter { it != VaultRecordingFilter.ALL },
+                    key = { "filter_${it.name}" },
+                    contentType = { "recording_filter_chip" }
+                ) { option ->
+                    val selected = filterMode == option
+                    val label = if (option == VaultRecordingFilter.FAVORITES) "Favorites ★" else option.label
+                    VaultFilterChip(
+                        label = label,
+                        selected = selected,
+                        palette = palette,
+                        isAccent = false,
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            filterMode = if (selected) VaultRecordingFilter.ALL else option
+                        }
+                    )
+                }
             }
         }
 
@@ -496,21 +526,6 @@ fun GameRecordingsColumn(
                                         Toast.makeText(
                                             context,
                                             err.message ?: "Device export failed",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                }
-                            },
-                            onRetryUpload = {
-                                FeedbackManager.playUiTap()
-                                scope.launch {
-                                    val res = VaultRecordingRepository.uploadRecordingToCloud(context, rec)
-                                    res.onSuccess {
-                                        Toast.makeText(context, "Synced \"${rec.title}\"", Toast.LENGTH_SHORT).show()
-                                    }.onFailure { err ->
-                                        Toast.makeText(
-                                            context,
-                                            err.message ?: "Upload failed — still playable locally.",
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     }
@@ -909,7 +924,6 @@ private fun GameRecordingCard(
     onNext: () -> Unit,
     onToggleFavorite: () -> Unit,
     onSaveToDevice: () -> Unit,
-    onRetryUpload: () -> Unit,
     onDownload: () -> Unit,
     onSendInChat: (() -> Unit)?,
     onPlayInRoomDj: (() -> Unit)?,
@@ -924,7 +938,7 @@ private fun GameRecordingCard(
     val syncState = item.syncStateEnum
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -946,8 +960,8 @@ private fun GameRecordingCard(
             .testTag("vault_recording_card_${item.id}")
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // Top Row: Procedural Art + Play/Pause + Title/Meta + Overflow ⋮
             Row(
@@ -1142,7 +1156,7 @@ private fun GameRecordingCard(
                 }
             }
 
-            // Badges row (Game • Mode • Quality • Sync badge)
+            // Badges row (Game • Mode • Quality • Device-only status badge)
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1150,11 +1164,10 @@ private fun GameRecordingCard(
                 item(key = "sync") {
                     SyncStatusBadge(
                         syncState = syncState,
-                        uploadProgress = item.uploadProgress,
+                        hasMediaStoreCopy = item.hasMediaStoreCopy,
                         downloadPercent = downloadPercent,
                         accent = palette.accent,
                         successTint = if (palette.isDark) Color(0xFF34D399) else Color(0xFF047857),
-                        warningTint = dangerTint,
                         neutralTint = palette.textSecondary
                     )
                 }
@@ -1163,9 +1176,11 @@ private fun GameRecordingCard(
                 item(key = "quality") { RecordingMiniBadge(item.qualityBadge, qualityTint) }
             }
 
-            // Missing-local / Error / Upload-failed diagnostic notice
+            // Playback error or missing-local notice only (never confusing cloud-upload errors)
             val shownNotice = playbackError?.takeIf { it.isNotBlank() }
-                ?: item.errorMessage.takeIf { it.isNotBlank() }
+                ?: item.errorMessage.takeIf {
+                    syncState == RecordingSyncState.CLOUD_ONLY && it.contains("missing", ignoreCase = true)
+                }
             if (shownNotice != null) {
                 Text(
                     text = shownNotice,
@@ -1239,7 +1254,7 @@ private fun GameRecordingCard(
                             shape = RoundedCornerShape(8.dp),
                             color = palette.surfaceInput,
                             border = BorderStroke(1.dp, palette.borderSubtle),
-                            modifier = Modifier.heightIn(min = 36.dp)
+                            modifier = Modifier.heightIn(min = 34.dp)
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -1260,7 +1275,7 @@ private fun GameRecordingCard(
                 }
             }
 
-            // Bottom quick action chips: One-tap Save to Device / Download / Retry Upload
+            // Bottom quick action chips: One-tap Save to Device / legacy Cloud Download
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1277,11 +1292,11 @@ private fun GameRecordingCard(
                             if (item.hasMediaStoreCopy) palette.borderSubtle else palette.accent.copy(alpha = 0.55f)
                         ),
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 36.dp)
                             .testTag("vault_save_device_${item.id}")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
@@ -1292,11 +1307,11 @@ private fun GameRecordingCard(
                                     imageVector = if (item.hasMediaStoreCopy) Icons.Rounded.CheckCircle else Icons.Rounded.SaveAlt,
                                     contentDescription = "Save to device",
                                     tint = if (item.hasMediaStoreCopy) palette.textSecondary else palette.accent,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                             Text(
-                                text = if (item.hasMediaStoreCopy) "Saved ✓" else "Save to Device",
+                                text = if (item.hasMediaStoreCopy) "In Music ✓" else "Save to Device",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = if (item.hasMediaStoreCopy) palette.textSecondary else palette.accent,
                                 maxLines = 1
@@ -1310,10 +1325,10 @@ private fun GameRecordingCard(
                         shape = RoundedCornerShape(10.dp),
                         color = palette.accent.copy(alpha = 0.14f),
                         border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f)),
-                        modifier = Modifier.heightIn(min = 40.dp)
+                        modifier = Modifier.heightIn(min = 36.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
@@ -1333,7 +1348,7 @@ private fun GameRecordingCard(
                                     imageVector = Icons.Rounded.Download,
                                     contentDescription = "Re-download recording",
                                     tint = palette.accent,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = if (item.errorMessage.contains("missing", ignoreCase = true)) "Re-download" else "Download",
@@ -1341,35 +1356,6 @@ private fun GameRecordingCard(
                                     color = palette.accent
                                 )
                             }
-                        }
-                    }
-                }
-
-                if (syncState == RecordingSyncState.UPLOAD_FAILED) {
-                    Surface(
-                        onClick = onRetryUpload,
-                        shape = RoundedCornerShape(10.dp),
-                        color = dangerTint.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, dangerTint.copy(alpha = 0.6f)),
-                        modifier = Modifier.heightIn(min = 40.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Retry upload",
-                                tint = dangerTint,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "Retry Upload",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = dangerTint,
-                                maxLines = 1
-                            )
                         }
                     }
                 }
@@ -1394,21 +1380,17 @@ private fun GameRecordingCard(
 @Composable
 private fun SyncStatusBadge(
     syncState: RecordingSyncState,
-    uploadProgress: Int,
+    hasMediaStoreCopy: Boolean,
     downloadPercent: Int?,
     accent: Color,
     successTint: Color,
-    warningTint: Color,
     neutralTint: Color
 ) {
     val (label, tint) = when {
         downloadPercent != null -> "↓ DL $downloadPercent%" to accent
-        syncState == RecordingSyncState.LOCAL_ONLY -> "● ON DEVICE" to successTint
-        syncState == RecordingSyncState.SYNCED -> "● SYNCED" to successTint
-        syncState == RecordingSyncState.UPLOADING -> "↑ UPLOADING $uploadProgress%" to accent
-        syncState == RecordingSyncState.UPLOAD_FAILED -> "! RETRY" to warningTint
         syncState == RecordingSyncState.CLOUD_ONLY -> "☁ CLOUD ONLY" to neutralTint
-        else -> "● ON DEVICE" to neutralTint
+        hasMediaStoreCopy -> "✓ IN MUSIC" to successTint
+        else -> "● ON DEVICE" to successTint
     }
     RecordingMiniBadge(label, tint)
 }

@@ -471,20 +471,12 @@ internal fun LudoClassicArenaPanel(
                     alignEnd = false
                 )
 
-                // Center: Animated Golden-Orange Downward Pointer Arrow pulsing when it's your turn to roll
-                Box(
+                // Center: Reserved spacer between local and primary opponent avatars
+                Spacer(
                     modifier = Modifier
                         .width(76.dp)
-                        .height(54.dp),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    if (isMyRollPhase && !isMatchFinished && !boardState.isSubmitting) {
-                        ClassicArenaTurnPointerArrow(
-                            pauseAnimation = isChatExpanded,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
-                    }
-                }
+                        .height(54.dp)
+                )
 
                 // Right: Primary Opponent Square Framed Avatar + reaction bubble + tap to open Voice/Player Sheet
                 ClassicArenaAvatarSlot(
@@ -1124,56 +1116,6 @@ private fun ClassicArenaSpeechPillButton(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ClassicArenaTurnPointerArrow(
-    pauseAnimation: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val bounceDp = if (pauseAnimation) {
-        0f
-    } else {
-        val transition = rememberInfiniteTransition(label = "classic_pointer_bounce")
-        transition.animateFloat(
-            initialValue = -7f,
-            targetValue = 3f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 560, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "arrow_y"
-        ).value
-    }
-
-    Canvas(
-        modifier = modifier
-            .offset(y = bounceDp.dp)
-            .size(width = 34.dp, height = 24.dp)
-            .testTag("classic_arena_turn_arrow")
-    ) {
-        val w = size.width
-        val h = size.height
-        val path = Path().apply {
-            moveTo(w * 0.14f, h * 0.12f)
-            lineTo(w * 0.86f, h * 0.12f)
-            lineTo(w * 0.94f, h * 0.40f)
-            lineTo(w * 0.50f, h * 0.95f)
-            lineTo(w * 0.06f, h * 0.40f)
-            close()
-        }
-        drawPath(
-            path = path,
-            brush = Brush.verticalGradient(
-                colors = listOf(Color(0xFFFFE047), Color(0xFFFF8A00), Color(0xFFE65100))
-            )
-        )
-        drawPath(
-            path = path,
-            color = Color(0xFF5C2100),
-            style = Stroke(width = 2.4f, join = StrokeJoin.Round)
-        )
     }
 }
 

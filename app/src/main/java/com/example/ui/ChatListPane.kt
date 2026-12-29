@@ -670,7 +670,10 @@ private fun FilterChatListPage(
         if (topChanged && hadPreviousTop) {
             if (selectedChatId != null) {
                 hasPendingTopBumpWhileInChat = true
-            } else if (listState.firstVisibleItemIndex <= 2) {
+            } else if (!listState.isScrollInProgress &&
+                listState.firstVisibleItemIndex == 0 &&
+                listState.firstVisibleItemScrollOffset == 0
+            ) {
                 if (reduced) listState.scrollToItem(0) else listState.animateScrollToItem(0)
             }
         }
@@ -684,7 +687,10 @@ private fun FilterChatListPage(
             val shouldScrollTop = hasPendingTopBumpWhileInChat ||
                 (returnedChatId != null && rows.firstOrNull()?.chatId == returnedChatId)
             hasPendingTopBumpWhileInChat = false
-            if (shouldScrollTop && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+            if (shouldScrollTop &&
+                !listState.isScrollInProgress &&
+                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+            ) {
                 if (reduced) listState.scrollToItem(0) else listState.animateScrollToItem(0)
             }
         }

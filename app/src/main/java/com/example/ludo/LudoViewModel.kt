@@ -2043,6 +2043,15 @@ class LudoViewModel(
                         cachedAdminOverrides = overrides
                     )
                     LudoGamePhase.MOVE -> {
+                        val rules = latest.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC
+                        val validIndices = LudoEngine.getValidTokenIndices(
+                            game = latest.game,
+                            seat = targetSeat,
+                            dice = latest.game.diceValue,
+                            isSixPlayer = latest.isSixPlayerBoard,
+                            rules = rules,
+                            excludedSeats = latest.leftSeats
+                        )
                         val bestToken = LudoEngine.chooseSmartAutoMove(
                             game = latest.game,
                             seat = targetSeat,
@@ -2050,7 +2059,7 @@ class LudoViewModel(
                             shieldedSeats = overrides.shieldedSeats,
                             isSixPlayer = latest.isSixPlayerBoard,
                             excludedSeats = latest.leftSeats
-                        )
+                        )?.takeIf { it in validIndices } ?: validIndices.firstOrNull()
                         if (bestToken != null) {
                             repository.moveToken(
                                 roomCode = roomCode,
@@ -2328,29 +2337,6 @@ class LudoViewModel(
                         passTurnSuspend(roomCode, expectedSeq = actionSeq)
                     }
                 }
-            }
-        } else if (valid.size == 1) {
-            val onlyTokenIdx = valid.first()
-            autoActionJob = viewModelScope.launch {
-                // Wait for the dice tumble to settle so the player clearly sees the rolled number, pause 180ms, then auto-hop
-                withTimeoutOrNull(900L) {
-                    _isUiTurnAnimating.first { !it }
-                }
-                delay(180L)
-                var waited = 0
-                while (_boardState.value.isSubmitting && waited < 25) {
-                    delay(30L)
-                    waited++
-                }
-                val cur = _boardState.value
-                if (canonicalActionSeq(cur.game) != actionSeq ||
-                    cur.game.phase != LudoGamePhase.MOVE ||
-                    cur.game.turnSeat != myPlayer.seat ||
-                    cur.optimisticPreviewGame != null
-                ) {
-                    return@launch
-                }
-                onTokenTapped(onlyTokenIdx)
             }
         }
     }
