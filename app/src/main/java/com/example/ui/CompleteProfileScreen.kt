@@ -45,7 +45,8 @@ import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material3.CircularProgressIndicator
+import com.example.ui.components.NothingMatrixLoader
+import com.example.ui.theme.nothingTokensFor
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -412,10 +413,12 @@ fun CompleteProfileScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             if (isUploadingAvatar) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(22.dp),
-                                    strokeWidth = 2.5.dp,
-                                    color = Color.White
+                                NothingMatrixLoader(
+                                    sizeDp = 22.dp,
+                                    tokens = nothingTokensFor(isDark = true).copy(
+                                        inkPrimary = Color.White,
+                                        nothingRed = Color.White
+                                    )
                                 )
                             } else {
                                 Icon(
@@ -614,10 +617,12 @@ fun CompleteProfileScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (isDetectingLocation) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 2.dp,
-                                        color = colors.primary
+                                    NothingMatrixLoader(
+                                        sizeDp = 16.dp,
+                                        tokens = nothingTokensFor(colors.isDark).copy(
+                                            inkPrimary = colors.primary,
+                                            nothingRed = colors.primary
+                                        )
                                     )
                                 } else {
                                     Icon(

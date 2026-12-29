@@ -240,6 +240,30 @@ object ChessEvaluator {
     private val SQ_RANK = IntArray(Square.entries.size) { -1 }
     private val CENTER_MANHATTAN_DIST = IntArray(64)
 
+    // Precomputed knight attack bitboards indexed by sq64 = rank * 8 + file (0 = a1, 63 = h8)
+    private val KNIGHT_ATTACKS = LongArray(64)
+
+    // Zero-allocation per-thread scratch arrays for static evaluation
+    private class EvalScratch {
+        val whitePawnFiles = IntArray(8)
+        val blackPawnFiles = IntArray(8)
+        val whiteRookFiles = IntArray(8)
+        val blackRookFiles = IntArray(8)
+        val whitePawnRankMask = IntArray(8)
+        val blackPawnRankMask = IntArray(8)
+
+        fun clear() {
+            whitePawnFiles.fill(0)
+            blackPawnFiles.fill(0)
+            whiteRookFiles.fill(0)
+            blackRookFiles.fill(0)
+            whitePawnRankMask.fill(0)
+            blackPawnRankMask.fill(0)
+        }
+    }
+
+    private val EVAL_SCRATCH: ThreadLocal<EvalScratch> = ThreadLocal.withInitial { EvalScratch() }
+
     // Pre-merged piece+square score tables: [side 0=W,1=B][pieceType 0..5][squareOrdinal]
     private val MG_COMBINED = Array(2) { Array(6) { IntArray(Square.entries.size) } }
     private val EG_COMBINED = Array(2) { Array(6) { IntArray(Square.entries.size) } }
@@ -268,11 +292,24 @@ object ChessEvaluator {
         ALL_REAL_SQUARES = list.toTypedArray()
 
         // Distance of each square (indexed by file*8+rank) from the central 4 squares (d4,d5,e4,e5)
+        // and knight attack bitboards (indexed by rank*8+file)
+        val knightDf = intArrayOf(-2, -2, -1, -1, 1, 1, 2, 2)
+        val knightDr = intArrayOf(-1, 1, -2, 2, -2, 2, -1, 1)
         for (f in 0..7) {
             for (r in 0..7) {
                 val fd = max(3 - f, f - 4)
                 val rd = max(3 - r, r - 4)
                 CENTER_MANHATTAN_DIST[f * 8 + r] = fd + rd
+
+                var mask = 0L
+                for (k in 0 until 8) {
+                    val nf = f + knightDf[k]
+                    val nr = r + knightDr[k]
+                    if (nf in 0..7 && nr in 0..7) {
+                        mask = mask or (1L shl (nr * 8 + nf))
+                    }
+                }
+                KNIGHT_ATTACKS[r * 8 + f] = mask
             }
         }
     }
@@ -328,10 +365,28 @@ object ChessEvaluator {
     }
 
     /**
-     * Static PeSTO tapered evaluation + structural, king safety, and endgame mop-up bonuses.
+     * Public alias for [evaluateStatic]. Returns centipawn evaluation from side-to-move's
+     * perspective, strictly mirror-symmetric (`evaluate(board) == evaluate(mirror(board))`).
+     */
+    fun evaluate(board: Board): Int = evaluateStatic(board)
+
+    /**
+     * Static PeSTO tapered evaluation + bishop pair, pawn structure (passed, isolated, doubled,
+     * connected), rook open/semi-open/7th-rank, lightweight N/B/R mobility, middlegame king safety,
+     * and endgame mop-up bonuses.
+     *
      * Returned score is in centipawns from the **side to move's** perspective (for Negamax).
      */
     fun evaluateStatic(board: Board): Int {
+        val scratch = EVAL_SCRATCH.get()!!
+        scratch.clear()
+        val whitePawnFiles = scratch.whitePawnFiles
+        val blackPawnFiles = scratch.blackPawnFiles
+        val whiteRookFiles = scratch.whiteRookFiles
+        val blackRookFiles = scratch.blackRookFiles
+        val whitePawnRankMask = scratch.whitePawnRankMask
+        val blackPawnRankMask = scratch.blackPawnRankMask
+
         var mgWhite = 0
         var mgBlack = 0
         var egWhite = 0
@@ -343,17 +398,18 @@ object ChessEvaluator {
         var whiteKingRank = -1
         var blackKingFile = -1
         var blackKingRank = -1
-
-        val whitePawnFiles = IntArray(8)
-        val blackPawnFiles = IntArray(8)
-        val whiteRookFiles = IntArray(8)
-        val blackRookFiles = IntArray(8)
         var whiteRooksOn7th = 0
         var blackRooksOn7th = 0
 
-        // Bitboards per file storing ranks (bit r = rank r, 0..7) so EVERY pawn is checked accurately
-        val whitePawnRankMask = IntArray(8)
-        val blackPawnRankMask = IntArray(8)
+        // Compact 64-bit occupancy & mobility piece bitboards (bit = rank * 8 + file)
+        var whiteOcc = 0L
+        var blackOcc = 0L
+        var whiteKnightsBb = 0L
+        var blackKnightsBb = 0L
+        var whiteBishopsBb = 0L
+        var blackBishopsBb = 0L
+        var whiteRooksBb = 0L
+        var blackRooksBb = 0L
 
         for (sq in ALL_REAL_SQUARES) {
             val piece = board.getPiece(sq)
@@ -363,9 +419,11 @@ object ChessEvaluator {
             val ord = sq.ordinal
             val file = SQ_FILE[ord]
             val rank = SQ_RANK[ord]
+            val bit = 1L shl (rank * 8 + file)
             phase += PHASE_INC[pt]
 
             if (piece.pieceSide == Side.WHITE) {
+                whiteOcc = whiteOcc or bit
                 mgWhite += MG_COMBINED[0][pt][ord]
                 egWhite += EG_COMBINED[0][pt][ord]
                 when (pt) {
@@ -373,9 +431,14 @@ object ChessEvaluator {
                         whitePawnFiles[file]++
                         whitePawnRankMask[file] = whitePawnRankMask[file] or (1 shl rank)
                     }
-                    2 -> whiteBishops++
+                    1 -> whiteKnightsBb = whiteKnightsBb or bit
+                    2 -> {
+                        whiteBishops++
+                        whiteBishopsBb = whiteBishopsBb or bit
+                    }
                     3 -> {
                         whiteRookFiles[file]++
+                        whiteRooksBb = whiteRooksBb or bit
                         if (rank == 6) whiteRooksOn7th++
                     }
                     5 -> {
@@ -384,6 +447,7 @@ object ChessEvaluator {
                     }
                 }
             } else {
+                blackOcc = blackOcc or bit
                 mgBlack += MG_COMBINED[1][pt][ord]
                 egBlack += EG_COMBINED[1][pt][ord]
                 when (pt) {
@@ -391,9 +455,14 @@ object ChessEvaluator {
                         blackPawnFiles[file]++
                         blackPawnRankMask[file] = blackPawnRankMask[file] or (1 shl rank)
                     }
-                    2 -> blackBishops++
+                    1 -> blackKnightsBb = blackKnightsBb or bit
+                    2 -> {
+                        blackBishops++
+                        blackBishopsBb = blackBishopsBb or bit
+                    }
                     3 -> {
                         blackRookFiles[file]++
+                        blackRooksBb = blackRooksBb or bit
                         if (rank == 1) blackRooksOn7th++
                     }
                     5 -> {
@@ -404,14 +473,68 @@ object ChessEvaluator {
             }
         }
 
-        // Bishop pair bonus
+        val allOcc = whiteOcc or blackOcc
+
+        // Lightweight symmetric mobility bonus (Knight, Bishop, Rook)
+        var bb = whiteKnightsBb
+        while (bb != 0L) {
+            val sq64 = java.lang.Long.numberOfTrailingZeros(bb)
+            val mob = java.lang.Long.bitCount(KNIGHT_ATTACKS[sq64] and whiteOcc.inv())
+            mgWhite += (mob - 4) * 3
+            egWhite += (mob - 4) * 2
+            bb = bb and (bb - 1L)
+        }
+        bb = blackKnightsBb
+        while (bb != 0L) {
+            val sq64 = java.lang.Long.numberOfTrailingZeros(bb)
+            val mob = java.lang.Long.bitCount(KNIGHT_ATTACKS[sq64] and blackOcc.inv())
+            mgBlack += (mob - 4) * 3
+            egBlack += (mob - 4) * 2
+            bb = bb and (bb - 1L)
+        }
+
+        bb = whiteBishopsBb
+        while (bb != 0L) {
+            val sq64 = java.lang.Long.numberOfTrailingZeros(bb)
+            val mob = countDiagonalMobility(sq64, allOcc, whiteOcc)
+            mgWhite += (mob - 6) * 3
+            egWhite += (mob - 6) * 3
+            bb = bb and (bb - 1L)
+        }
+        bb = blackBishopsBb
+        while (bb != 0L) {
+            val sq64 = java.lang.Long.numberOfTrailingZeros(bb)
+            val mob = countDiagonalMobility(sq64, allOcc, blackOcc)
+            mgBlack += (mob - 6) * 3
+            egBlack += (mob - 6) * 3
+            bb = bb and (bb - 1L)
+        }
+
+        bb = whiteRooksBb
+        while (bb != 0L) {
+            val sq64 = java.lang.Long.numberOfTrailingZeros(bb)
+            val mob = countOrthogonalMobility(sq64, allOcc, whiteOcc)
+            mgWhite += (mob - 7) * 2
+            egWhite += (mob - 7) * 3
+            bb = bb and (bb - 1L)
+        }
+        bb = blackRooksBb
+        while (bb != 0L) {
+            val sq64 = java.lang.Long.numberOfTrailingZeros(bb)
+            val mob = countOrthogonalMobility(sq64, allOcc, blackOcc)
+            mgBlack += (mob - 7) * 2
+            egBlack += (mob - 7) * 3
+            bb = bb and (bb - 1L)
+        }
+
+        // Bishop pair bonus (+32 MG / +50 EG)
         if (whiteBishops >= 2) {
-            mgWhite += 30
-            egWhite += 48
+            mgWhite += 32
+            egWhite += 50
         }
         if (blackBishops >= 2) {
-            mgBlack += 30
-            egBlack += 48
+            mgBlack += 32
+            egBlack += 50
         }
 
         // Rook on the 7th rank (strongest against enemy pawns / king trapped on back rank)
@@ -424,7 +547,7 @@ object ChessEvaluator {
             egBlack += 30 * blackRooksOn7th
         }
 
-        // Pawn structure (doubled, isolated, passed) & rook file bonuses
+        // Pawn structure (doubled, isolated, connected, passed) & rook file bonuses
         for (f in 0..7) {
             val wCount = whitePawnFiles[f]
             val bCount = blackPawnFiles[f]
@@ -464,14 +587,27 @@ object ChessEvaluator {
                 egBlack += (bonus / 2) * blackRookFiles[f]
             }
 
-            // Accurate passed-pawn check across EVERY pawn on file f
+            // Accurate passed-pawn & connected-pawn checks across EVERY pawn on file f
             val startF = max(0, f - 1)
             val endF = min(7, f + 1)
             if (whitePawnRankMask[f] != 0) {
-                var mask = whitePawnRankMask[f]
+                val mask = whitePawnRankMask[f]
+                val adjW = (if (f > 0) whitePawnRankMask[f - 1] else 0) or
+                    (if (f < 7) whitePawnRankMask[f + 1] else 0)
                 for (r in 1..6) {
                     if ((mask and (1 shl r)) == 0) continue
-                    val aheadMask = -1 shl (r + 1) // bits r+1..31
+                    // Connected pawns: defended diagonally (rank r-1) or phalanx (rank r)
+                    when {
+                        (adjW and (1 shl (r - 1))) != 0 -> {
+                            mgWhite += 6
+                            egWhite += 8
+                        }
+                        (adjW and (1 shl r)) != 0 -> {
+                            mgWhite += 4
+                            egWhite += 4
+                        }
+                    }
+                    val aheadMask = (-1 shl (r + 1)) and 0xFF // bits r+1..7
                     var blocked = false
                     for (ef in startF..endF) {
                         if ((blackPawnRankMask[ef] and aheadMask) != 0) {
@@ -488,8 +624,21 @@ object ChessEvaluator {
             }
             if (blackPawnRankMask[f] != 0) {
                 val mask = blackPawnRankMask[f]
+                val adjB = (if (f > 0) blackPawnRankMask[f - 1] else 0) or
+                    (if (f < 7) blackPawnRankMask[f + 1] else 0)
                 for (r in 6 downTo 1) {
                     if ((mask and (1 shl r)) == 0) continue
+                    // Connected pawns: defended diagonally (rank r+1) or phalanx (rank r)
+                    when {
+                        (adjB and (1 shl (r + 1))) != 0 -> {
+                            mgBlack += 6
+                            egBlack += 8
+                        }
+                        (adjB and (1 shl r)) != 0 -> {
+                            mgBlack += 4
+                            egBlack += 4
+                        }
+                    }
                     val aheadMask = (1 shl r) - 1 // bits 0..r-1
                     var blocked = false
                     for (ef in startF..endF) {
@@ -548,10 +697,54 @@ object ChessEvaluator {
             }
         }
 
-        // Small tempo bonus
+        // Small tempo bonus (sign-symmetric from side-to-move's POV)
         whiteEval += if (board.sideToMove == Side.WHITE) 10 else -10
 
         return if (board.sideToMove == Side.WHITE) whiteEval else -whiteEval
+    }
+
+    private fun countDiagonalMobility(sq64: Int, allOcc: Long, ownOcc: Long): Int {
+        val rank = sq64 ushr 3
+        val file = sq64 and 7
+        var count = 0
+        count += countRayMobility(rank, file, 1, 1, allOcc, ownOcc)
+        count += countRayMobility(rank, file, 1, -1, allOcc, ownOcc)
+        count += countRayMobility(rank, file, -1, 1, allOcc, ownOcc)
+        count += countRayMobility(rank, file, -1, -1, allOcc, ownOcc)
+        return count
+    }
+
+    private fun countOrthogonalMobility(sq64: Int, allOcc: Long, ownOcc: Long): Int {
+        val rank = sq64 ushr 3
+        val file = sq64 and 7
+        var count = 0
+        count += countRayMobility(rank, file, 1, 0, allOcc, ownOcc)
+        count += countRayMobility(rank, file, -1, 0, allOcc, ownOcc)
+        count += countRayMobility(rank, file, 0, 1, allOcc, ownOcc)
+        count += countRayMobility(rank, file, 0, -1, allOcc, ownOcc)
+        return count
+    }
+
+    private fun countRayMobility(
+        startRank: Int,
+        startFile: Int,
+        dr: Int,
+        df: Int,
+        allOcc: Long,
+        ownOcc: Long
+    ): Int {
+        var r = startRank + dr
+        var f = startFile + df
+        var count = 0
+        while (r in 0..7 && f in 0..7) {
+            val bit = 1L shl (r * 8 + f)
+            if ((ownOcc and bit) != 0L) break
+            count++
+            if ((allOcc and bit) != 0L) break
+            r += dr
+            f += df
+        }
+        return count
     }
 
     private fun kingShieldScore(

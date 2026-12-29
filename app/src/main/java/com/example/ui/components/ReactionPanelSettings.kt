@@ -111,7 +111,7 @@ fun SoundboardPreviewStrip(
             contentPadding = PaddingValues(horizontal = 2.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(LudoSoundboardSting.entries, key = { it.key }) { sting ->
+            items(LudoSoundboardSting.entries, key = { it.key }, contentType = { "soundboard_sting" }) { sting ->
                 val isRecent = lastPlayedKey == sting.key
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -452,7 +452,7 @@ private fun ReactionEmojiSlotPickerSheet(
                     .heightIn(max = 320.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(ReactionPreferences.CURATED_EMOJI_GROUPS, key = { it.first }) { (groupName, emojis) ->
+                items(ReactionPreferences.CURATED_EMOJI_GROUPS, key = { it.first }, contentType = { "emoji_group" }) { (groupName, emojis) ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = groupName,

@@ -61,7 +61,8 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.example.ui.components.NothingMatrixLoader
+import com.example.ui.theme.nothingTokensFor
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -1343,10 +1344,12 @@ private fun Step3AskerPromptingBody(
                         .testTag("td_send_challenge_btn")
                 ) {
                     if (isUploading) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
+                        NothingMatrixLoader(
+                            sizeDp = 18.dp,
+                            tokens = nothingTokensFor(isDark = true).copy(
+                                inkPrimary = Color.White,
+                                nothingRed = Color.White
+                            )
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Uploading…", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)

@@ -27,7 +27,8 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.example.ui.components.NothingMatrixLoader
+import com.example.ui.theme.nothingTokensFor
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -142,7 +143,13 @@ fun StrikePitchOnlineOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                CircularProgressIndicator(color = colors.primary)
+                NothingMatrixLoader(
+                    sizeDp = 28.dp,
+                    tokens = nothingTokensFor(colors.isDark).copy(
+                        inkPrimary = colors.primary,
+                        nothingRed = colors.primary
+                    )
+                )
                 Text(
                     text = "Connecting to Strike Pitch #${uiState.activeRoomCode.orEmpty()}...",
                     style = MaterialTheme.typography.bodyMedium,
@@ -277,7 +284,7 @@ fun StrikePitchOnlineOverlay(
                         }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(StrikePitchClub.standardClubs, key = { "wr_club_${it.code}" }) { club ->
+                        items(StrikePitchClub.standardClubs, key = { "wr_club_${it.code}" }, contentType = { "club" }) { club ->
                             val selected = myCurrentClub == club
                             val kit = remember(club) { StrikePitchKitStyle.fromClub(club) }
                             Surface(
@@ -461,7 +468,7 @@ private fun StrikePitchInviteFriendSheet(
                     .fillMaxWidth()
                     .height(320.dp)
             ) {
-                items(groups.take(10), key = { "grp_${it.id}" }) { chat ->
+                items(groups.take(10), key = { "grp_${it.id}" }, contentType = { "group_invite" }) { chat ->
                     Surface(
                         onClick = {
                             FeedbackManager.playUiTap()
@@ -508,7 +515,7 @@ private fun StrikePitchInviteFriendSheet(
                         }
                     }
                 }
-                items(friends.take(30), key = { "usr_${it.uid.ifBlank { it.id }}" }) { user ->
+                items(friends.take(30), key = { "usr_${it.uid.ifBlank { it.id }}" }, contentType = { "friend_invite" }) { user ->
                     val targetUid = user.uid.ifBlank { user.id }
                     val matchingDm = availableChats.firstOrNull { !it.isGroup && targetUid in it.participantIds }
                     Surface(

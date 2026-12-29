@@ -32,11 +32,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.NothingMatrixLoader
+import com.example.ui.theme.GeistMonoFontFamily
+import com.example.ui.theme.GeistSansFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.withTabularDigits
 
@@ -84,7 +86,7 @@ fun ChessAdvantageChart(
                 text = "$activeMoveLabel · W ${activeWinPct}%",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = GeistMonoFontFamily
                 ).withTabularDigits(),
                 color = colors.textPrimary
             )
@@ -170,8 +172,113 @@ fun ChessAdvantageChart(
 }
 
 /**
+ * Slim toggleable Live Eval Bar for offline Solo/Bot/Local analysis ONLY.
+ * Never rendered during live online PvP matches (`isOnlinePvp == true`).
+ */
+@Composable
+fun ChessLiveEvalBar(
+    eval: PositionEval?,
+    isEvaluating: Boolean,
+    isAiThinking: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    val targetWhiteFrac = when {
+        eval == null -> 0.5f
+        else -> (ChessGameAnalyzer.winPercentFromEval(eval).toFloat() / 100f).coerceIn(0.04f, 0.96f)
+    }
+    val whiteFrac by animateFloatAsState(
+        targetValue = targetWhiteFrac,
+        animationSpec = tween(durationMillis = 260),
+        label = "chess_live_eval_fraction"
+    )
+    val whiteAdvantage = (eval?.cpWhite ?: 0) >= 0
+
+    Surface(
+        color = colors.surface.copy(alpha = 0.94f),
+        border = BorderStroke(0.6.dp, colors.hairline.copy(alpha = 0.72f)),
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = if (whiteAdvantage) Color(0xFFF3F0E6) else Color(0xFF20242A),
+                border = BorderStroke(0.5.dp, colors.hairline)
+            ) {
+                Text(
+                    text = when {
+                        eval != null -> eval.formatEval()
+                        isEvaluating || isAiThinking -> "…"
+                        else -> "0.00"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = GeistMonoFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 10.5.sp
+                    ).withTabularDigits(),
+                    color = if (whiteAdvantage) Color(0xFF1A1C20) else Color(0xFFF3F0E6),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(7.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xFF20242A))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(whiteFrac)
+                        .background(Color(0xFFF3F0E6))
+                )
+            }
+
+            if (isAiThinking || isEvaluating) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    NothingMatrixLoader(sizeDp = 14.dp)
+                    Text(
+                        text = if (isAiThinking) "Thinking..." else "Eval...",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        ).withTabularDigits(),
+                        color = colors.textSecondary
+                    )
+                }
+            } else {
+                Text(
+                    text = eval?.let { "d${it.depth}" } ?: "Local",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = GeistMonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    ).withTabularDigits(),
+                    color = colors.accentGold
+                )
+            }
+        }
+    }
+}
+
+/**
  * Compact horizontal engine review bar shown strictly in finished-game analysis / move review.
- * Never rendered during an ongoing active match (fair-play guarantee).
+ * Never rendered during an ongoing active online PvP match (fair-play guarantee).
  */
 @Composable
 fun ChessPostGameReviewStrip(
@@ -227,7 +334,7 @@ fun ChessPostGameReviewStrip(
                                 else -> "0.00"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = GeistMonoFontFamily,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 11.sp
                             ).withTabularDigits(),
@@ -249,11 +356,11 @@ fun ChessPostGameReviewStrip(
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 11.sp,
                             fontFamily = if (eval?.bestMoveSan?.isNotBlank() == true) {
-                                com.example.ui.theme.GeistMonoFontFamily
+                                GeistMonoFontFamily
                             } else {
-                                com.example.ui.theme.GeistSansFontFamily
+                                GeistSansFontFamily
                             }
-                        ),
+                        ).withTabularDigits(),
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -270,9 +377,10 @@ fun ChessPostGameReviewStrip(
                     Text(
                         text = sourceTag,
                         style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold
-                        ),
+                        ).withTabularDigits(),
                         color = colors.accentGold
                     )
                 }

@@ -330,6 +330,9 @@ fun HexLudoBoardCanvas(
     offlineAiSeats: Set<Int> = emptySet(),
     onMotionChanged: (Boolean) -> Unit = {},
     pauseIdleAnimations: Boolean = false,
+    rules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
+    instantTapMove: Boolean = false,
+    showColorblindShapes: Boolean = rules.colorblindShapes,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -339,6 +342,9 @@ fun HexLudoBoardCanvas(
     val layoutDirection = LocalLayoutDirection.current
     val reducedMotion = LocalReducedMotion.current
     val anchorSeat = (mySeat ?: 0).mod(6)
+    var previewTokenIdx by remember(game.seq, game.diceValue, mySeat, isMyMovePhase) {
+        mutableStateOf<Int?>(null)
+    }
 
     LaunchedEffect(context) {
         GameSoundEngine.warmUp(context)
@@ -638,20 +644,27 @@ fun HexLudoBoardCanvas(
                                 }
                             }
                             if (bestIdx != null) {
+                                if (!instantTapMove && valid.size > 1 && previewTokenIdx != bestIdx) {
+                                    GameHaptics.onLineOrMove(latestView)
+                                    previewTokenIdx = bestIdx
+                                    return@detectTapGestures
+                                }
+                                previewTokenIdx = null
                                 GameHaptics.onLineOrMove(latestView)
                                 latestOnTokenTapped(bestIdx)
                                 return@detectTapGestures
                             }
-                            // Yard fallback when tapping own home yard on a 6
+                            // Yard fallback when tapping own home yard on an exit roll (6, or 1/6 in Quick Start)
                             val seatSteps = latestDisplayedTokens[seat]
                                 ?: List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
                             val ownYard = geom.yardCenter(seat)
                             if (hypot(boardTap.x - ownYard.x, boardTap.y - ownYard.y) <= maxOf(geom.colW * 2.35f, minHitRadiusPx)) {
-                                if (latestDiceValue == 6) {
+                                if (LudoEngine.isExitRoll(latestDiceValue, rules.exitOnOneOrSix)) {
                                     val firstBase = valid.firstOrNull { idx ->
                                         seatSteps.getOrElse(idx) { LudoEngine.BASE_STEP } == LudoEngine.BASE_STEP
                                     }
                                     if (firstBase != null) {
+                                        previewTokenIdx = null
                                         GameHaptics.onLineOrMove(latestView)
                                         latestOnTokenTapped(firstBase)
                                     }
@@ -733,6 +746,7 @@ fun HexLudoBoardCanvas(
                     mySeat = mySeat,
                     canSelectToken = canSelectToken,
                     validSet = validSet,
+                    previewTokenIdx = previewTokenIdx,
                     pulse = pulseNow,
                     boardTheme = boardTheme,
                     scratch = hexDrawScratch
@@ -748,7 +762,8 @@ fun HexLudoBoardCanvas(
                     hopProgress = hopProgress.value,
                     pulse = pulseNow,
                     boardTheme = boardTheme,
-                    scratch = hexDrawScratch
+                    scratch = hexDrawScratch,
+                    showColorblindShapes = showColorblindShapes
                 )
             }
         }
@@ -1178,6 +1193,7 @@ private fun DrawScope.drawHexValidLandingGuides(
     mySeat: Int?,
     canSelectToken: Boolean,
     validSet: Set<Int>,
+    previewTokenIdx: Int? = null,
     pulse: Float,
     boardTheme: LudoBoardTheme,
     scratch: HexDrawScratch
@@ -1188,18 +1204,19 @@ private fun DrawScope.drawHexValidLandingGuides(
     val drawnTargets = HashSet<Int>()
     val guideStroke = scratch.guideStroke((geom.colW * 0.08f).coerceAtLeast(2f))
     for (idx in validSet) {
+        val isPreview = previewTokenIdx == idx
         val from = seatTokens.getOrElse(idx) { LudoEngine.BASE_STEP }
         val to = if (from == LudoEngine.BASE_STEP) LudoEngine.START_STEP else from + game.diceValue
-        if (!drawnTargets.add(to)) continue
+        if (!drawnTargets.add(to) && !isPreview) continue
         val targetPos = geom.tokenPosition(mySeat, idx, to)
-        val r = geom.colW * (0.40f + 0.08f * pulse)
+        val r = geom.colW * (if (isPreview) 0.50f + 0.09f * pulse else 0.40f + 0.08f * pulse)
         drawCircle(
-            color = seatPal.primary.copy(alpha = 0.24f + 0.14f * pulse),
+            color = (if (isPreview) Color(0xFFD71921) else seatPal.primary).copy(alpha = if (isPreview) 0.36f else 0.24f + 0.14f * pulse),
             radius = r,
             center = targetPos
         )
         drawCircle(
-            color = Color(0xFFFFE57F).copy(alpha = 0.90f),
+            color = if (isPreview) Color.White else Color(0xFFFFE57F).copy(alpha = 0.90f),
             radius = r,
             center = targetPos,
             style = guideStroke
@@ -1392,7 +1409,8 @@ private fun DrawScope.drawHexTokens(
     hopProgress: Float,
     pulse: Float,
     boardTheme: LudoBoardTheme,
-    scratch: HexDrawScratch
+    scratch: HexDrawScratch,
+    showColorblindShapes: Boolean = false
 ) {
     val drawList = computeHexTokenPlacements(
         geom = geom,
@@ -1415,12 +1433,26 @@ private fun DrawScope.drawHexTokens(
         val tok = drawList[i]
         if (!tok.isSelectable && tok.liftPx <= 0.5f) {
             drawSingleHexPorcelainToken(tok, baseR, geom.colW, pulse, boardTheme, whiteHaloStroke, goldHaloStroke)
+            if (showColorblindShapes) {
+                drawLudoColorblindMicroShape(
+                    seat = tok.seat,
+                    center = Offset(tok.pos.x, tok.pos.y - tok.liftPx),
+                    radius = (baseR * tok.scale * 0.46f).coerceAtLeast(2.2f)
+                )
+            }
         }
     }
     for (i in drawList.indices) {
         val tok = drawList[i]
         if (tok.isSelectable || tok.liftPx > 0.5f) {
             drawSingleHexPorcelainToken(tok, baseR, geom.colW, pulse, boardTheme, whiteHaloStroke, goldHaloStroke)
+            if (showColorblindShapes) {
+                drawLudoColorblindMicroShape(
+                    seat = tok.seat,
+                    center = Offset(tok.pos.x, tok.pos.y - tok.liftPx),
+                    radius = (baseR * tok.scale * 0.46f).coerceAtLeast(2.2f)
+                )
+            }
         }
     }
 }

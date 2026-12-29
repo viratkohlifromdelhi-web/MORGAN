@@ -370,7 +370,7 @@ fun GameHistoryScreen(
         }
         AlertDialog(
             onDismissRequest = { showPlayerPicker = false },
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textSecondary,

@@ -53,7 +53,6 @@ import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import kotlinx.coroutines.launch
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -597,10 +596,12 @@ fun GameTopBar(
                             contentAlignment = Alignment.Center
                         ) {
                             if (isVoiceConnecting) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    color = emeraldTint,
-                                    modifier = Modifier.size(17.dp)
+                                NothingMatrixLoader(
+                                    sizeDp = 18.dp,
+                                    tokens = nothingTokens.copy(
+                                        dotMatrixActive = emeraldTint,
+                                        dotMatrixInactive = emeraldTint.copy(alpha = 0.25f)
+                                    )
                                 )
                             } else {
                                 Icon(
@@ -1233,10 +1234,12 @@ fun GameAudioTopPill(
                             ) {
                                 when {
                                     isBuffering -> {
-                                        CircularProgressIndicator(
-                                            strokeWidth = 1.8.dp,
-                                            color = djPalette.accent,
-                                            modifier = Modifier.size(14.dp)
+                                        NothingMatrixLoader(
+                                            sizeDp = 15.dp,
+                                            tokens = nothingTokens.copy(
+                                                dotMatrixActive = djPalette.accent,
+                                                dotMatrixInactive = djPalette.accent.copy(alpha = 0.25f)
+                                            )
                                         )
                                     }
                                     isPlaying -> {
@@ -1402,10 +1405,12 @@ fun GameAudioTopPill(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 if (isVoiceConnecting) {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 2.dp,
-                                        color = emerald,
-                                        modifier = Modifier.size(16.dp)
+                                    NothingMatrixLoader(
+                                        sizeDp = 16.dp,
+                                        tokens = nothingTokens.copy(
+                                            dotMatrixActive = emerald,
+                                            dotMatrixInactive = emerald.copy(alpha = 0.25f)
+                                        )
                                     )
                                 } else {
                                     Icon(
@@ -1460,10 +1465,12 @@ fun GameAudioTopPill(
                             horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
                             if (isVoiceConnecting) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    color = voiceTint,
-                                    modifier = Modifier.size(14.dp)
+                                NothingMatrixLoader(
+                                    sizeDp = 15.dp,
+                                    tokens = nothingTokens.copy(
+                                        dotMatrixActive = voiceTint,
+                                        dotMatrixInactive = voiceTint.copy(alpha = 0.25f)
+                                    )
                                 )
                             } else if (anyoneSpeaking && !voiceState.isMuted && !voiceState.isHostMutedMe) {
                                 SpeakingPulseDot(color = voiceTint, dotSize = 8.dp)
@@ -1621,10 +1628,12 @@ fun GameAudioTopPill(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
                             ) {
                                 if (isVoiceConnecting) {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 2.dp,
-                                        color = emerald,
-                                        modifier = Modifier.size(15.dp)
+                                    NothingMatrixLoader(
+                                        sizeDp = 15.dp,
+                                        tokens = nothingTokens.copy(
+                                            dotMatrixActive = emerald,
+                                            dotMatrixInactive = emerald.copy(alpha = 0.25f)
+                                        )
                                     )
                                 } else {
                                     Icon(

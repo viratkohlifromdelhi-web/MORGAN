@@ -44,7 +44,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material3.CircularProgressIndicator
+import com.example.ui.components.NothingMatrixLoader
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -112,6 +112,9 @@ fun LudoLobbyScreen(
     onBack: () -> Unit,
     onSelectMaxPlayers: (Int) -> Unit,
     onSelectGameMode: (LudoGameMode) -> Unit = {},
+    onSelectRules: (LudoRulesConfig) -> Unit = {},
+    onApplyRulesPreset: (LudoRulesPreset) -> Unit = {},
+    onUpdateWaitingRoomRules: (LudoRulesConfig) -> Unit = {},
     onToggleCustomDiceForAll: (Boolean) -> Unit,
     onJoinCodeChanged: (String) -> Unit,
     onCreateRoom: () -> Unit,
@@ -131,6 +134,7 @@ fun LudoLobbyScreen(
     snakesUiState: com.example.snakes.SnakesUiState = com.example.snakes.SnakesUiState(),
     onSnakesSelectMaxPlayers: (Int) -> Unit = {},
     onSnakesSelectMode: (com.example.snakes.SnakesMode) -> Unit = {},
+    onSnakesSelectGameMode: (SnakesGameMode) -> Unit = {},
     onSnakesSelectTheme: (com.example.snakes.SnakesBoardTheme) -> Unit = {},
     onSnakesJoinCodeChanged: (String) -> Unit = {},
     onSnakesCreateRoom: () -> Unit = {},
@@ -261,6 +265,7 @@ fun LudoLobbyScreen(
         com.example.games.GameWaitingRoomView(
             gameTitle = "🎲 Ludo Waiting Room",
             configPill = "$modeLabel • ${activeMeta.maxPlayers}P",
+            houseRuleBadges = activeMeta.effectiveRules.summaryBadges(),
             roomCode = roomCode,
             voiceChannelId = com.example.data.VoiceCallManager.ludoChannelId(roomCode),
             currentUserId = effectiveUid,
@@ -368,6 +373,7 @@ fun LudoLobbyScreen(
         com.example.games.GameWaitingRoomView(
             gameTitle = "🐍 Snakes & Ladders",
             configPill = "${meta.mode.label} • ${meta.boardTheme.label}",
+            houseRuleBadges = meta.gameMode.summaryBadges(),
             roomCode = meta.roomCode,
             voiceChannelId = com.example.data.VoiceCallManager.sanitizeChannelId("snakes_${meta.roomCode}"),
             currentUserId = effectiveUid,
@@ -614,6 +620,7 @@ fun LudoLobbyScreen(
                         availableChats = availableChats,
                         onSelectMaxPlayers = onSnakesSelectMaxPlayers,
                         onSelectMode = onSnakesSelectMode,
+                        onSelectGameMode = onSnakesSelectGameMode,
                         onSelectTheme = onSnakesSelectTheme,
                         onJoinCodeChanged = onSnakesJoinCodeChanged,
                         onCreateRoom = onSnakesCreateRoom,
@@ -727,11 +734,9 @@ fun LudoLobbyScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            CircularProgressIndicator(
-                                color = colors.primary,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .testTag("ludo_lobby_loading_spinner")
+                            NothingMatrixLoader(
+                                sizeDp = 38.dp,
+                                modifier = Modifier.testTag("ludo_lobby_loading_spinner")
                             )
                             Text(
                                 text = "Connecting to room ${boardState.activeRoomCode.orEmpty()}…",
@@ -1043,6 +1048,21 @@ fun LudoLobbyScreen(
                                         }
                                     }
                                 }
+
+                                // House Rules Presets & Pill Toggles (Classic / Fast Blitz / Chaos Party / Team 2v2)
+                                LudoHouseRulesPanel(
+                                    rules = lobbyState.selectedRules.normalized(lobbyState.selectedMaxPlayers),
+                                    maxPlayers = lobbyState.selectedMaxPlayers,
+                                    onRulesChanged = { next ->
+                                        onSelectRules(next)
+                                        onSelectGameMode(next.legacyGameMode)
+                                    },
+                                    onPresetSelected = { preset ->
+                                        onApplyRulesPreset(preset)
+                                        onSelectRules(preset.toConfig(if (preset == LudoRulesPreset.TEAM_2V2) 4 else lobbyState.selectedMaxPlayers))
+                                        onSelectGameMode(preset.toConfig().legacyGameMode)
+                                    }
+                                )
 
                                 // Optional Party Mode: Custom Dice Mode for Everyone
                                 Surface(

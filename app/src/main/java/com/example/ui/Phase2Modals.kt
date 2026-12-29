@@ -747,7 +747,7 @@ fun GifPickerModalSheet(
                     contentPadding = PaddingValues(bottom = 12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(state.items, key = { it.id }) { item ->
+                    items(state.items, key = { it.id }, contentType = { "gif_tile" }) { item ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,

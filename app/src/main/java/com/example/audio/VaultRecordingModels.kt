@@ -4,7 +4,6 @@ import androidx.annotation.Keep
 import androidx.compose.runtime.Immutable
 import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
-
 import java.util.Locale
 
 enum class RecordingCaptureMode(val wire: String, val label: String, val badge: String) {
@@ -51,6 +50,52 @@ enum class RecordingQualityPreset(
     }
 }
 
+/**
+ * Durable sync state tracked in the local Vault index (`manifest.json`) for every recording.
+ */
+enum class RecordingSyncState(val wire: String, val badgeLabel: String) {
+    LOCAL_ONLY("LOCAL_ONLY", "ON DEVICE"),
+    UPLOADING("UPLOADING", "UPLOADING"),
+    SYNCED("SYNCED", "SYNCED"),
+    UPLOAD_FAILED("UPLOAD_FAILED", "RETRY"),
+    CLOUD_ONLY("CLOUD_ONLY", "CLOUD ONLY");
+
+    companion object {
+        fun fromWire(raw: String?, fallback: RecordingSyncState = LOCAL_ONLY): RecordingSyncState =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) } ?: fallback
+    }
+}
+
+enum class VaultRecordingSort(val label: String) {
+    NEWEST("Newest"),
+    LONGEST("Longest"),
+    BY_GAME("By Game")
+}
+
+enum class VaultRecordingFilter(val label: String) {
+    ALL("All"),
+    ON_DEVICE("On Device"),
+    SAVED_BY_ME("Saved by Me"),
+    FAVORITES("Favorites")
+}
+
+@Immutable
+data class VaultAudioMetadata(
+    val durationMs: Long = 0L,
+    val bitrateKbps: Int = 0,
+    val sampleRateHz: Int = 0,
+    val mimeType: String = ""
+)
+
+@Immutable
+data class VaultStorageSummary(
+    val localClipCount: Int = 0,
+    val localTotalBytes: Long = 0L,
+    val freeSpaceBytes: Long = 0L,
+    val cacheBytes: Long = 0L,
+    val pendingUploadCount: Int = 0
+)
+
 @Keep
 @IgnoreExtraProperties
 @Immutable
@@ -76,12 +121,66 @@ data class VaultRecordingItem(
     val recordedByPhotoUrl: String = "",
     val participantNames: List<String> = emptyList(),
     val createdAtMs: Long = 0L,
-    val uploadStatus: String = "READY" // "READY" | "UPLOADING" | "FAILED"
+    val uploadStatus: String = "READY", // "READY" | "UPLOADING" | "FAILED"
+    val syncState: String = RecordingSyncState.LOCAL_ONLY.wire,
+    val localFilePath: String = "",
+    val mediaStoreUri: String = "",
+    val remoteUrl: String = "",
+    val storageKey: String = "",
+    val uploadProgress: Int = 0,
+    val isFavorite: Boolean = false,
+    val errorMessage: String = ""
 ) {
     @get:Exclude
     val isLocal: Boolean
         get() = storageProvider.equals(LOCAL_STORAGE_PROVIDER, ignoreCase = true) ||
             audioUrl.startsWith("file:", ignoreCase = true)
+
+    @get:Exclude
+    val effectiveLocalPath: String
+        get() = localFilePath.ifBlank {
+            if (isLocal && storagePath.startsWith("/")) storagePath else ""
+        }
+
+    @get:Exclude
+    val effectiveRemoteUrl: String
+        get() = remoteUrl.takeIf { it.startsWith("http", ignoreCase = true) }
+            ?: audioUrl.takeIf { it.startsWith("http", ignoreCase = true) }.orEmpty()
+
+    @get:Exclude
+    val hasLocalCopy: Boolean
+        get() = effectiveLocalPath.isNotBlank() || audioUrl.startsWith("file:", ignoreCase = true)
+
+    @get:Exclude
+    val hasRemoteCopy: Boolean
+        get() = effectiveRemoteUrl.isNotBlank()
+
+    @get:Exclude
+    val hasMediaStoreCopy: Boolean
+        get() = mediaStoreUri.isNotBlank()
+
+    @get:Exclude
+    val isShareableToCloud: Boolean
+        get() = hasRemoteCopy
+
+    @get:Exclude
+    val syncStateEnum: RecordingSyncState
+        get() = when {
+            syncState.isNotBlank() -> RecordingSyncState.fromWire(
+                syncState,
+                fallback = inferSyncState()
+            )
+            else -> inferSyncState()
+        }
+
+    private fun inferSyncState(): RecordingSyncState = when {
+        uploadStatus.equals("UPLOADING", ignoreCase = true) -> RecordingSyncState.UPLOADING
+        uploadStatus.equals("FAILED", ignoreCase = true) -> RecordingSyncState.UPLOAD_FAILED
+        hasLocalCopy && hasRemoteCopy -> RecordingSyncState.SYNCED
+        hasLocalCopy -> RecordingSyncState.LOCAL_ONLY
+        hasRemoteCopy -> RecordingSyncState.CLOUD_ONLY
+        else -> RecordingSyncState.LOCAL_ONLY
+    }
 
     @get:Exclude
     val captureModeEnum: RecordingCaptureMode
@@ -138,7 +237,9 @@ data class PendingSavedRecording(
     val mimeType: String,
     val fileExtension: String,
     val recordedAtMs: Long,
-    val participantNames: List<String> = emptyList()
+    val participantNames: List<String> = emptyList(),
+    val bitrateKbps: Int = 0,
+    val sampleRateHz: Int = 0
 )
 
 @Immutable
@@ -147,6 +248,45 @@ data class ActiveRoomRecorderInfo(
     val name: String = "",
     val startedAtMs: Long = 0L
 )
+
+private val ALLOWED_AUDIO_EXTENSIONS = setOf("m4a", "aac", "wav", "mp4", "mp3", "ogg", "flac")
+private val ILLEGAL_FILENAME_CHARS = Regex("""[\\/:*?"<>|\u0000-\u001F]+""")
+private val WHITESPACE_RUN = Regex("""\s+""")
+
+/**
+ * Produces a cross-API safe filename with guaranteed audio extension (`.m4a`/`.wav`/etc.),
+ * stripping path traversal segments, illegal filesystem characters, and trailing dots/spaces.
+ */
+fun sanitizeAudioFileName(
+    rawTitle: String,
+    extension: String,
+    maxBaseLength: Int = 72
+): String {
+    val cleanExt = extension.trim().lowercase(Locale.US)
+        .removePrefix(".")
+        .takeIf { it in ALLOWED_AUDIO_EXTENSIONS }
+        ?: "m4a"
+    val baseInput = rawTitle
+        .substringAfterLast('/')
+        .substringAfterLast('\\')
+        .replace(Regex("""(?i)\.(?:m4a|aac|wav|mp4|mp3|ogg|flac)$"""), "")
+        .replace(ILLEGAL_FILENAME_CHARS, " ")
+        .replace("..", " ")
+        .replace(WHITESPACE_RUN, " ")
+        .trim(' ', '.', '-', '_')
+    val safeBase = baseInput
+        .take(maxBaseLength.coerceAtLeast(16))
+        .trim(' ', '.', '-', '_')
+        .ifBlank { "Morgan_Recording" }
+    return "$safeBase.$cleanExt"
+}
+
+fun formatPlaybackSpeed(speed: Float): String = when {
+    kotlin.math.abs(speed - 1.25f) < 0.05f -> "1.25×"
+    kotlin.math.abs(speed - 1.5f) < 0.05f -> "1.5×"
+    kotlin.math.abs(speed - 2f) < 0.05f -> "2×"
+    else -> "1×"
+}
 
 fun formatRecordingDuration(durationMs: Long): String {
     val totalSec = (durationMs / 1000L).coerceAtLeast(0L)

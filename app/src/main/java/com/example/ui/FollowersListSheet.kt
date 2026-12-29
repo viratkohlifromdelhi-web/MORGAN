@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,11 +55,13 @@ import com.example.data.UserProfile
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.MorganTonalTextField
+import com.example.ui.components.NothingMatrixLoader
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.SlidingFilterPillBar
 import com.example.ui.theme.SlidingFilterPillItem
+import com.example.ui.theme.nothingTokensFor
 import com.example.ui.theme.withTabularDigits
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -198,13 +199,13 @@ fun FollowersListSheet(
                     if (searchQuery.isNotEmpty()) {
                         IconButton(
                             onClick = { searchQuery = "" },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Clear search",
                                 tint = colors.textSecondary,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -225,10 +226,8 @@ fun FollowersListSheet(
                             .height(220.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(
-                            color = colors.primary,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(28.dp)
+                        NothingMatrixLoader(
+                            sizeDp = 30.dp
                         )
                     }
                 }
@@ -288,6 +287,7 @@ fun FollowersListSheet(
                 }
 
                 else -> {
+                    val loaderTokens = nothingTokensFor(colors.isDark)
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -297,7 +297,8 @@ fun FollowersListSheet(
                     ) {
                         items(
                             items = filteredUsers,
-                            key = { user -> "follow_row_${selectedTab}_${user.uid}" }
+                            key = { user -> "follow_row_${selectedTab}_${user.uid}" },
+                            contentType = { "follow_user_row" }
                         ) { user ->
                             val isSelf = user.uid == currentUserId
                             val isFollowing = user.uid in myFollowingUids
@@ -364,16 +365,18 @@ fun FollowersListSheet(
                                                 enabled = !isBusy,
                                                 shape = RoundedCornerShape(999.dp),
                                                 border = BorderStroke(1.dp, colors.hairline),
-                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                                 modifier = Modifier
-                                                    .defaultMinSize(minHeight = 36.dp)
+                                                    .defaultMinSize(minHeight = 40.dp)
                                                     .testTag("follow_list_toggle_${user.uid}")
                                             ) {
                                                 if (isBusy) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(14.dp),
-                                                        strokeWidth = 2.dp,
-                                                        color = colors.textPrimary
+                                                    NothingMatrixLoader(
+                                                        sizeDp = 16.dp,
+                                                        tokens = loaderTokens.copy(
+                                                            dotMatrixActive = colors.textPrimary,
+                                                            dotMatrixInactive = colors.textPrimary.copy(alpha = 0.25f)
+                                                        )
                                                     )
                                                 } else {
                                                     Text(
@@ -382,7 +385,8 @@ fun FollowersListSheet(
                                                             fontWeight = FontWeight.SemiBold,
                                                             fontSize = 12.sp
                                                         ),
-                                                        color = colors.textPrimary
+                                                        color = colors.textPrimary,
+                                                        maxLines = 1
                                                     )
                                                 }
                                             }
@@ -398,16 +402,19 @@ fun FollowersListSheet(
                                                     containerColor = colors.primary,
                                                     contentColor = colors.onPrimary
                                                 ),
-                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                                 modifier = Modifier
-                                                    .defaultMinSize(minHeight = 36.dp)
+                                                    .defaultMinSize(minHeight = 40.dp)
                                                     .testTag("follow_list_toggle_${user.uid}")
                                             ) {
                                                 if (isBusy) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(14.dp),
-                                                        strokeWidth = 2.dp,
-                                                        color = colors.onPrimary
+                                                    NothingMatrixLoader(
+                                                        sizeDp = 16.dp,
+                                                        tokens = loaderTokens.copy(
+                                                            dotMatrixActive = colors.onPrimary,
+                                                            dotMatrixInactive = colors.onPrimary.copy(alpha = 0.25f),
+                                                            nothingRed = colors.onPrimary
+                                                        )
                                                     )
                                                 } else {
                                                     Text(
@@ -415,7 +422,8 @@ fun FollowersListSheet(
                                                         style = MaterialTheme.typography.labelMedium.copy(
                                                             fontWeight = FontWeight.Bold,
                                                             fontSize = 12.sp
-                                                        )
+                                                        ),
+                                                        maxLines = 1
                                                     )
                                                 }
                                             }

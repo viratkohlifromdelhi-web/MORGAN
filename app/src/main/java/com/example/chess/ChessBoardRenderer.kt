@@ -46,13 +46,14 @@ object ChessBoardGeometry {
 }
 
 object ChessBoardCache {
-    private const val MAX_CACHED_BOARDS = 4
+    private const val MAX_CACHED_BOARDS = 6
 
     private data class CacheKey(
         val sizePx: Int,
         val theme: ChessBoardTheme,
         val isFlipped: Boolean,
-        val isNothingMode: Boolean
+        val isNothingMode: Boolean,
+        val texture: ChessBoardTexture?
     )
 
     private val cache = LinkedHashMap<CacheKey, ImageBitmap>(MAX_CACHED_BOARDS + 1, 0.75f, true)
@@ -62,13 +63,14 @@ object ChessBoardCache {
         sizePx: Int,
         theme: ChessBoardTheme,
         isFlipped: Boolean,
-        isNothingMode: Boolean = false
+        isNothingMode: Boolean = false,
+        texture: ChessBoardTexture? = null
     ): ImageBitmap {
         val safeSize = sizePx.coerceIn(160, 2048)
-        val key = CacheKey(safeSize, theme, isFlipped, isNothingMode)
+        val key = CacheKey(safeSize, theme, isFlipped, isNothingMode, texture)
         cache[key]?.let { return it }
 
-        val bmp = renderBoardBitmap(safeSize, theme, isFlipped, isNothingMode)
+        val bmp = renderBoardBitmap(safeSize, theme, isFlipped, isNothingMode, texture)
         val imageBitmap = bmp.asImageBitmap()
         cache[key] = imageBitmap
         if (cache.size > MAX_CACHED_BOARDS) {
@@ -87,17 +89,33 @@ object ChessBoardCache {
         sizePx: Int,
         theme: ChessBoardTheme,
         isFlipped: Boolean,
-        isNothingMode: Boolean
+        isNothingMode: Boolean,
+        textureOverride: ChessBoardTexture?
     ): Bitmap {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = AndroidCanvas(bmp)
         val cell = sizePx / 8f
 
-        // In Nothing OS mode, render an etched frosted slate/ceramic board with crisp piece contrast.
-        val lightColor = if (isNothingMode) 0xFF6E6E75.toInt() else theme.lightSquare.toArgb()
-        val darkColor = if (isNothingMode) 0xFF34343B.toInt() else theme.darkSquare.toArgb()
-        val coordOnLightColor = if (isNothingMode) 0xFF1C1C20.toInt() else theme.coordOnLight.toArgb()
-        val coordOnDarkColor = if (isNothingMode) 0xFFD4D4DA.toInt() else theme.coordOnDark.toArgb()
+        val effectiveTexture = textureOverride ?: when {
+            isNothingMode -> ChessBoardTexture.FROSTED_OLED
+            theme == ChessBoardTheme.ESPRESSO_WALNUT -> ChessBoardTexture.WOOD
+            else -> ChessBoardTexture.SLATE
+        }
+
+        // In Nothing OS mode or Frosted OLED texture, render high-contrast frosted slate/ceramic tones.
+        val useFrostedPalette = isNothingMode || effectiveTexture == ChessBoardTexture.FROSTED_OLED
+        val lightColor = if (useFrostedPalette) {
+            if (isNothingMode) 0xFF6E6E75.toInt() else 0xFF8E919A.toInt()
+        } else {
+            theme.lightSquare.toArgb()
+        }
+        val darkColor = if (useFrostedPalette) {
+            if (isNothingMode) 0xFF34343B.toInt() else 0xFF282A30.toInt()
+        } else {
+            theme.darkSquare.toArgb()
+        }
+        val coordOnLightColor = if (useFrostedPalette) 0xFF18181D.toInt() else theme.coordOnLight.toArgb()
+        val coordOnDarkColor = if (useFrostedPalette) 0xFFE4E4EA.toInt() else theme.coordOnDark.toArgb()
 
         val lightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = lightColor
@@ -112,20 +130,20 @@ object ChessBoardCache {
         val coordOnLightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = coordOnLightColor
             textSize = coordSize
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             fontFeatureSettings = "tnum"
         }
         val coordOnDarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = coordOnDarkColor
             textSize = coordSize
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             fontFeatureSettings = "tnum"
         }
 
         val rankBaselineOffset = cell * 0.065f - coordOnLightPaint.fontMetrics.ascent
         val fileBaselineOffset = cell * 0.065f + coordOnLightPaint.fontMetrics.descent
 
-        // Deterministic PRNG per board theme keeps textures identical across cache rebuilds.
+        // Deterministic PRNG per square keeps textures identical across cache rebuilds.
         val texturePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 1f
@@ -133,7 +151,7 @@ object ChessBoardCache {
         val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
-        val grainLightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val grainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
         }
@@ -153,11 +171,11 @@ object ChessBoardCache {
                 canvas.drawRect(left, top, right, bottom, if (isLight) lightPaint else darkPaint)
 
                 // Procedural surface craftsmanship baked once per cache key (0% per-frame cost)
-                when {
-                    isNothingMode -> {
-                        // Frosted etched slate/glass diagonal micro-etch + whisper corner tick on dark squares
+                when (effectiveTexture) {
+                    ChessBoardTexture.FROSTED_OLED -> {
+                        // Frosted etched ceramic diagonal micro-etch + stipple dots + registration tick
                         texturePaint.strokeWidth = 1f
-                        texturePaint.color = if (isLight) 0x0BFFFFFF else 0x07FFFFFF
+                        texturePaint.color = if (isLight) 0x0CFFFFFF else 0x09FFFFFF
                         val step = (cell / 9f).coerceAtLeast(6f)
                         canvas.save()
                         canvas.clipRect(left, top, right, bottom)
@@ -166,9 +184,8 @@ object ChessBoardCache {
                             canvas.drawLine(left + offset, top, left + offset - cell * 0.35f, bottom, texturePaint)
                             offset += step
                         }
-                        // Crisp frosted micro-stipple dots along alternating grid points
-                        sheenPaint.color = if (isLight) 0x0A000000 else 0x0FFFFFFF
-                        val dotR = (cell * 0.012f).coerceIn(0.6f, 1.3f)
+                        sheenPaint.color = if (isLight) 0x0C000000 else 0x11FFFFFF
+                        val dotR = (cell * 0.012f).coerceIn(0.6f, 1.35f)
                         var sy = top + step * 0.5f
                         while (sy < bottom) {
                             var sx = left + step * 0.5f
@@ -181,33 +198,36 @@ object ChessBoardCache {
                             }
                             sy += step
                         }
-                        // Etched square hairline
-                        texturePaint.strokeWidth = 0.8f
-                        texturePaint.color = if (isLight) 0x1AFFFFFF else 0x22000000
+                        texturePaint.strokeWidth = 0.85f
+                        texturePaint.color = if (isLight) 0x1EFFFFFF else 0x28000000
                         canvas.drawRect(left + 0.5f, top + 0.5f, right - 0.5f, bottom - 0.5f, texturePaint)
-                        // Subtle hardware corner registration dot on dark squares
                         if (!isLight) {
-                            sheenPaint.color = 0x1AFFFFFF
-                            canvas.drawCircle(right - cell * 0.09f, top + cell * 0.09f, (cell * 0.015f).coerceIn(0.8f, 1.6f), sheenPaint)
+                            sheenPaint.color = 0x22FFFFFF
+                            canvas.drawCircle(
+                                right - cell * 0.095f,
+                                top + cell * 0.095f,
+                                (cell * 0.015f).coerceIn(0.85f, 1.65f),
+                                sheenPaint
+                            )
                         }
                         canvas.restore()
                     }
-                    theme == ChessBoardTheme.ESPRESSO_WALNUT -> {
-                        // Organic walnut wood-grain streaks + warm top plank bevel
+                    ChessBoardTexture.WOOD -> {
+                        // Organic walnut wood-grain streaks + warm top/bottom plank bevel
                         canvas.save()
                         canvas.clipRect(left, top, right, bottom)
                         val streakCount = if (isLight) 8 else 11
-                        val baseAlpha = if (isLight) 0x0C else 0x14
+                        val baseAlpha = if (isLight) 0x0D else 0x16
                         for (s in 0 until streakCount) {
                             val hHash = ((sqSeed xor (s * 40503)) and 0xFFFF)
                             val yBase = top + (cell * (s + 0.35f) / streakCount) + ((hHash % 7) - 3) * (cell * 0.01f)
-                            val amp = (cell * 0.022f) * (((hHash shr 4) and 3) - 1.5f)
+                            val amp = (cell * 0.025f) * (((hHash shr 4) and 3) - 1.5f)
                             val isHighlight = (s % 3 == 0)
-                            grainLightPaint.strokeWidth = (cell * (0.011f + (hHash % 3) * 0.006f)).coerceIn(0.8f, 2.6f)
-                            grainLightPaint.color = if (isHighlight) {
+                            grainPaint.strokeWidth = (cell * (0.011f + (hHash % 3) * 0.006f)).coerceIn(0.8f, 2.7f)
+                            grainPaint.color = if (isHighlight) {
                                 (baseAlpha shl 24) or 0xFFFFFF
                             } else {
-                                ((baseAlpha + 4) shl 24) or 0x23140A
+                                ((baseAlpha + 5) shl 24) or 0x23140A
                             }
                             wavePath.reset()
                             wavePath.moveTo(left - 2f, yBase)
@@ -216,10 +236,9 @@ object ChessBoardCache {
                                 left + cell * 0.68f, yBase - amp * 0.85f,
                                 right + 2f, yBase + amp * 0.35f
                             )
-                            canvas.drawPath(wavePath, grainLightPaint)
+                            canvas.drawPath(wavePath, grainPaint)
                         }
-                        // Warm top edge wood-cut sheen
-                        sheenPaint.color = if (isLight) 0x0AFFFFFF else 0x10FFFFFF
+                        sheenPaint.color = if (isLight) 0x0CFFFFFF else 0x12FFFFFF
                         scratchRect.set(left, top, right, top + cell * 0.045f)
                         canvas.drawRect(scratchRect, sheenPaint)
                         sheenPaint.color = if (isLight) 0x0A24140B else 0x181B0F08
@@ -227,16 +246,49 @@ object ChessBoardCache {
                         canvas.drawRect(scratchRect, sheenPaint)
                         canvas.restore()
                     }
-                    theme == ChessBoardTheme.TOURNAMENT_GREEN -> {
-                        // Ultra-fine matte linen weave (whisper-subtle, zero inner gridlines or faux sheen)
+                    ChessBoardTexture.MARBLE -> {
+                        // Flowing mineral veins + subtle angled stone polish sheen
                         canvas.save()
                         canvas.clipRect(left, top, right, bottom)
-                        val weaveStep = (cell / 14f).coerceIn(3f, 6f)
+                        val veinCount = 4
+                        for (v in 0 until veinCount) {
+                            val hHash = ((sqSeed xor (v * 6151 + 97)) and 0xFFFF)
+                            val startY = top + (hHash % 100) / 100f * cell
+                            val endY = top + ((hHash shr 5) % 100) / 100f * cell
+                            val midX = left + cell * (0.3f + ((hHash shr 9) % 40) / 100f)
+                            val midY = top + cell * (0.2f + ((hHash shr 3) % 60) / 100f)
+                            // Soft wide outer vein halo
+                            grainPaint.strokeWidth = (cell * 0.048f).coerceIn(1.8f, 6f)
+                            grainPaint.color = if (isLight) 0x0D2C323B else 0x12FFFFFF
+                            wavePath.reset()
+                            wavePath.moveTo(left - 2f, startY)
+                            wavePath.quadTo(midX, midY, right + 2f, endY)
+                            canvas.drawPath(wavePath, grainPaint)
+                            // Crisp inner hairline vein
+                            grainPaint.strokeWidth = (cell * 0.014f).coerceIn(0.6f, 1.8f)
+                            grainPaint.color = if (isLight) 0x1B1F262E else 0x1EFFFFFF
+                            canvas.drawPath(wavePath, grainPaint)
+                        }
+                        // Satin top-left polish corner sheen
+                        sheenPaint.color = if (isLight) 0x0EFFFFFF else 0x0BFFFFFF
+                        wavePath.reset()
+                        wavePath.moveTo(left, top)
+                        wavePath.lineTo(left + cell * 0.65f, top)
+                        wavePath.lineTo(left, top + cell * 0.65f)
+                        wavePath.close()
+                        canvas.drawPath(wavePath, sheenPaint)
+                        canvas.restore()
+                    }
+                    ChessBoardTexture.SLATE -> {
+                        // Ultra-fine matte linen/slate weave + subtle mineral speckle
+                        canvas.save()
+                        canvas.clipRect(left, top, right, bottom)
+                        val weaveStep = (cell / 13f).coerceIn(3f, 6.5f)
                         texturePaint.strokeWidth = 0.7f
                         var rowIdx = 0
                         var wy = top + weaveStep * 0.5f
                         while (wy < bottom) {
-                            texturePaint.color = if (rowIdx % 2 == 0) 0x06FFFFFF else 0x06000000
+                            texturePaint.color = if (rowIdx % 2 == 0) 0x07FFFFFF else 0x07000000
                             canvas.drawLine(left, wy, right, wy, texturePaint)
                             wy += weaveStep
                             rowIdx++
@@ -249,21 +301,13 @@ object ChessBoardCache {
                             wx += weaveStep
                             colIdx++
                         }
-                        canvas.restore()
-                    }
-                    else -> {
-                        // Subtle satin matte linen grain for Matcha / Royal Slate / other board themes
-                        canvas.save()
-                        canvas.clipRect(left, top, right, bottom)
-                        val weaveStep = (cell / 12f).coerceIn(3.5f, 7f)
-                        texturePaint.strokeWidth = 0.75f
-                        var i = 0
-                        var wy = top + weaveStep * 0.5f
-                        while (wy < bottom) {
-                            texturePaint.color = if (i % 2 == 0) 0x06FFFFFF else 0x07000000
-                            canvas.drawLine(left, wy, right, wy, texturePaint)
-                            wy += weaveStep
-                            i++
+                        sheenPaint.color = if (isLight) 0x07000000 else 0x08FFFFFF
+                        val speckR = (cell * 0.009f).coerceIn(0.5f, 1.0f)
+                        for (sp in 0 until 10) {
+                            val h = (sqSeed xor (sp * 2749 + 131)) and 0xFFFF
+                            val sx = left + (h % 97) / 97f * cell
+                            val sy = top + ((h shr 6) % 97) / 97f * cell
+                            canvas.drawCircle(sx, sy, speckR, sheenPaint)
                         }
                         canvas.restore()
                     }

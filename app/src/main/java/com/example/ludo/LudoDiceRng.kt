@@ -27,6 +27,10 @@ object LudoDiceRng {
     const val REFILL_THRESHOLD = 4            // Refill fresh shoe when remaining.size <= 4
     const val RECENT_HISTORY_LIMIT = 2        // Track only the last 2 rolled values
 
+    const val SHARED_POOL_COPIES_PER_FACE = 6
+    const val SHARED_POOL_SIZE = 6 * SHARED_POOL_COPIES_PER_FACE // 36 dice: {1..6} x 6
+    const val SHARED_POOL_REFILL_THRESHOLD = 8                   // Refill when shared pool <= 8
+
     /** Creates a fresh 18-die shoe ({1..6} x 3), Fisher-Yates shuffled with [random]. */
     fun createShuffledShoe(random: SecureRandom = SecureRandom()): MutableList<Int> {
         val pool = ArrayList<Int>(SHOE_SIZE)
@@ -43,6 +47,84 @@ object LudoDiceRng {
             pool[j] = tmp
         }
         return pool
+    }
+
+    /** Creates a fresh 36-die shared table shoe ({1..6} x 6), Fisher-Yates shuffled with [random]. */
+    fun createShuffledSharedPool(random: SecureRandom = SecureRandom()): MutableList<Int> {
+        val pool = ArrayList<Int>(SHARED_POOL_SIZE)
+        repeat(SHARED_POOL_COPIES_PER_FACE) {
+            for (face in 1..6) {
+                pool.add(face)
+            }
+        }
+        for (i in pool.size - 1 downTo 1) {
+            val j = random.nextInt(i + 1)
+            val tmp = pool[i]
+            pool[i] = pool[j]
+            pool[j] = tmp
+        }
+        return pool
+    }
+
+    /**
+     * Draws an independent cryptographically secure roll in `1..6`.
+     * Strictly board-blind. Honors [forcedBlockedFace] only when provided by the caller.
+     */
+    fun drawClassicPureRoll(
+        recentRolls: List<Int> = emptyList(),
+        forcedBlockedFace: Int? = null,
+        applyAntiTriple: Boolean = false,
+        random: SecureRandom = SecureRandom()
+    ): Pair<Int, List<Int>> {
+        val cleanRecent = recentRolls.filter { it in 1..6 }.takeLast(RECENT_HISTORY_LIMIT)
+        val blockedFace = if (applyAntiTriple || forcedBlockedFace != null) {
+            resolveBlockedFace(cleanRecent, forcedBlockedFace)
+        } else {
+            null
+        }
+        val rolled = if (blockedFace != null) {
+            val allowed = (1..6).filter { it != blockedFace }
+            allowed[random.nextInt(allowed.size)]
+        } else {
+            random.nextInt(6) + 1
+        }
+        val nextRecent = (cleanRecent + rolled).takeLast(RECENT_HISTORY_LIMIT)
+        return rolled to nextRecent
+    }
+
+    /**
+     * Draws from a shared 36-die table shoe ({1..6} x 6), refilling at `<= 8` remaining.
+     * Strictly board-blind: zero inspection of seat, player identity, or board state.
+     */
+    fun drawSharedPoolRoll(
+        sharedPool: List<Int>,
+        recentRolls: List<Int> = emptyList(),
+        forcedBlockedFace: Int? = null,
+        random: SecureRandom = SecureRandom()
+    ): Triple<Int, List<Int>, List<Int>> {
+        val cleanPool = sharedPool.filter { it in 1..6 }
+        val cleanRecent = recentRolls.filter { it in 1..6 }.takeLast(RECENT_HISTORY_LIMIT)
+
+        val pool: MutableList<Int> = if (cleanPool.size <= SHARED_POOL_REFILL_THRESHOLD) {
+            createShuffledSharedPool(random)
+        } else {
+            cleanPool.toMutableList()
+        }
+
+        val blockedFace = resolveBlockedFace(cleanRecent, forcedBlockedFace)
+        if (blockedFace != null && pool[0] == blockedFace) {
+            val swapCandidates = (1 until pool.size).filter { pool[it] != blockedFace }
+            if (swapCandidates.isNotEmpty()) {
+                val swapIdx = swapCandidates[random.nextInt(swapCandidates.size)]
+                val tmp = pool[0]
+                pool[0] = pool[swapIdx]
+                pool[swapIdx] = tmp
+            }
+        }
+
+        val rolled = pool.removeAt(0)
+        val nextRecent = (cleanRecent + rolled).takeLast(RECENT_HISTORY_LIMIT)
+        return Triple(rolled, pool, nextRecent)
     }
 
     /**
@@ -192,6 +274,61 @@ object LudoDiceRng {
         forcedBlockedFace != null && forcedBlockedFace in 1..6 -> forcedBlockedFace
         cleanRecent.size == RECENT_HISTORY_LIMIT && cleanRecent[0] == cleanRecent[1] -> cleanRecent[0]
         else -> null
+    }
+
+    /**
+     * Draws a strictly board-blind roll honoring [rules.diceMode] and [rules.tripleSixRule].
+     * Zero board, seat, host, bot, token, or leader inspection exists here.
+     */
+    fun rollForRules(
+        rngState: LudoRngState,
+        key: String,
+        rules: LudoRulesConfig,
+        forcedBlockedFace: Int? = null,
+        random: SecureRandom = SecureRandom()
+    ): Pair<Int, LudoRngState> {
+        val effectiveBlocked = if (rules.tripleSixRule == TripleSixRule.FORFEIT_TURN) {
+            null
+        } else {
+            forcedBlockedFace
+        }
+        return when (rules.diceMode) {
+            DiceMode.BALANCED_SHOE -> rollForPlayerBag(
+                rngState = rngState,
+                key = key,
+                forcedBlockedFace = effectiveBlocked,
+                random = random
+            )
+            DiceMode.CLASSIC_PURE -> {
+                val prevRecent = rngState.recentRolls[key].orEmpty().takeLast(RECENT_HISTORY_LIMIT)
+                val (rolled, nextRecent) = drawClassicPureRoll(
+                    recentRolls = prevRecent,
+                    forcedBlockedFace = effectiveBlocked,
+                    applyAntiTriple = rules.tripleSixRule == TripleSixRule.BANNED,
+                    random = random
+                )
+                val nextBag = PlayerDiceBag(
+                    remaining = rngState.bags[key].orEmpty(),
+                    recentRolls = nextRecent
+                )
+                rolled to updateRngStateAfterDraw(rngState, key, rolled, nextBag)
+            }
+            DiceMode.SHARED_POOL -> {
+                val prevRecent = rngState.recentRolls[key].orEmpty().takeLast(RECENT_HISTORY_LIMIT)
+                val (rolled, nextPool, nextRecent) = drawSharedPoolRoll(
+                    sharedPool = rngState.sharedPool,
+                    recentRolls = prevRecent,
+                    forcedBlockedFace = effectiveBlocked,
+                    random = random
+                )
+                val nextBag = PlayerDiceBag(
+                    remaining = rngState.bags[key].orEmpty(),
+                    recentRolls = nextRecent
+                )
+                val updated = updateRngStateAfterDraw(rngState, key, rolled, nextBag)
+                rolled to updated.copy(sharedPool = nextPool)
+            }
+        }
     }
 
     /**

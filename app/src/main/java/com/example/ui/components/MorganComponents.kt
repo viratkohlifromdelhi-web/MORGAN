@@ -36,11 +36,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.example.ui.theme.nothingTokensFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -264,10 +264,14 @@ fun MorganPillButton(
             horizontalArrangement = Arrangement.Center
         ) {
             if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.2.dp,
-                    color = fg
+                val baseTokens = nothingTokensFor(colors.isDark)
+                NothingMatrixLoader(
+                    sizeDp = 18.dp,
+                    tokens = baseTokens.copy(
+                        dotMatrixActive = fg,
+                        dotMatrixInactive = fg.copy(alpha = 0.25f),
+                        nothingRed = fg
+                    )
                 )
                 Spacer(modifier = Modifier.width(10.dp))
             } else if (icon != null) {

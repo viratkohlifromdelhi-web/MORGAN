@@ -63,10 +63,12 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Handshake
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -110,7 +112,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -146,11 +147,13 @@ import com.example.ui.components.GameVoicePlayer
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
+import com.example.ui.components.NothingMatrixLoader
 import com.example.ui.components.RoomDjPalette
 import com.example.ui.components.RoomDjSheet
 import com.example.ui.components.VoiceAvatarMuteBadge
 import com.example.ui.components.rememberIsPlayerSpeaking
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
@@ -218,12 +221,15 @@ fun ChessGameScreen(
     onLeaveRoom: () -> Unit,
     onMinimizeToChat: () -> Unit = onLeaveRoom,
     onPrepFinished: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onToggleLocalEvalBar: (Boolean) -> Unit = {}
 ) {
     val colors = MorganTheme.colors
     val context = LocalContext.current
     val room = uiState.room
     val selectedTheme by ChessBoardThemePrefs.selectedTheme.collectAsStateWithLifecycle()
+    val selectedTexture by ChessBoardThemePrefs.selectedTexture.collectAsStateWithLifecycle()
+    val showLocalEvalBar by ChessAiPrefs.showLocalEvalBar.collectAsStateWithLifecycle()
     val soundEnabled by FeedbackManager.soundEnabled.collectAsStateWithLifecycle()
     val hapticsEnabled by FeedbackManager.hapticsEnabled.collectAsStateWithLifecycle()
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
@@ -509,7 +515,7 @@ fun ChessGameScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(ChessTimeControl.entries, key = { it.wire }) { tc ->
+                        items(ChessTimeControl.entries, key = { it.wire }, contentType = { "time_control" }) { tc ->
                             val active = room.meta.timeControlEnum == tc
                             Surface(
                                 onClick = {
@@ -565,12 +571,18 @@ fun ChessGameScreen(
     // Active / Finished Match State
     val game = room.game
     val isLocalPassAndPlay = room.meta.isLocalPassAndPlay
+    val isAiMatch = isLocalPassAndPlay && room.meta.isAiMatch
+    val aiSideEnum = room.meta.aiSideEnum
     val isOnlinePvp = !isLocalPassAndPlay && roomCode.isNotBlank()
-    val mySideOrNull = if (isLocalPassAndPlay) game.turnSideEnum else room.mySideOrNull(currentUserId)
+    val mySideOrNull = when {
+        isAiMatch && aiSideEnum != null -> aiSideEnum.opposite
+        isLocalPassAndPlay -> game.turnSideEnum
+        else -> room.mySideOrNull(currentUserId)
+    }
     val mySide = mySideOrNull ?: ChessSide.WHITE
-    val activeSide = if (isLocalPassAndPlay) game.turnSideEnum else mySide
+    val activeSide = if (isLocalPassAndPlay && !isAiMatch) game.turnSideEnum else mySide
     val oppSide = activeSide.opposite
-    val isFlipped = if (isLocalPassAndPlay && room.meta.autoFlipLocal) {
+    val isFlipped = if (isLocalPassAndPlay && !isAiMatch && room.meta.autoFlipLocal) {
         (game.turnSideEnum == ChessSide.BLACK) xor manualFlipBoard
     } else if (isOnlinePvp) {
         (mySideOrNull == ChessSide.BLACK) xor manualFlipBoard
@@ -583,9 +595,13 @@ fun ChessGameScreen(
     val bottomPlayer = room.playerForSide(bottomSide)
     val oppPlayer = room.playerForSide(oppSide)
     val isMyTurn = game.phaseEnum == ChessRoomStatus.PLAYING && (
-        isLocalPassAndPlay || (mySideOrNull != null && game.turnSideEnum == mySideOrNull)
+        when {
+            isAiMatch && aiSideEnum != null -> game.turnSideEnum != aiSideEnum
+            isLocalPassAndPlay -> true
+            else -> mySideOrNull != null && game.turnSideEnum == mySideOrNull
+        }
     )
-    val canLocalPlayerMove = isMyTurn && !uiState.isMoveCommitInFlight
+    val canLocalPlayerMove = isMyTurn && !uiState.isMoveCommitInFlight && !(isAiMatch && uiState.isAiThinking)
     val isFinished = game.phaseEnum == ChessRoomStatus.FINISHED
 
     LaunchedEffect(uiState.errorMessage) {
@@ -610,7 +626,7 @@ fun ChessGameScreen(
     val materialSummary = remember(displayedFen) { ChessEngineHelper.computeCapturedAndMaterial(displayedFen) }
     val detectedOpening = remember(game.moveHistorySan) { ChessOpeningBook.identify(game.moveHistorySan) }
 
-    // Fair-play guarantee: engine evaluation runs ONLY after the match is finished!
+    // Fair-play guarantee: post-game engine evaluation runs ONLY after the match is finished!
     var reviewPositionEval by remember(roomCode, displayedFen, isFinished) { mutableStateOf<PositionEval?>(null) }
     var isReviewEvaluating by remember(roomCode, displayedFen, isFinished) { mutableStateOf(false) }
     LaunchedEffect(displayedFen, isFinished) {
@@ -627,6 +643,29 @@ fun ChessGameScreen(
             localTimeMs = 150L
         )
         isReviewEvaluating = false
+    }
+
+    // Toggleable live Eval Bar strictly for offline Solo/Local matches (100% disabled in online PvP!)
+    var localFallbackEval by remember(roomCode, displayedFen, isOnlinePvp, showLocalEvalBar) { mutableStateOf<PositionEval?>(null) }
+    var isFallbackEvalRunning by remember(roomCode, displayedFen, isOnlinePvp, showLocalEvalBar) { mutableStateOf(false) }
+    val effectiveLiveEval = if (isOnlinePvp) null else (uiState.liveLocalEval ?: localFallbackEval)
+    LaunchedEffect(displayedFen, showLocalEvalBar, isOnlinePvp, isFinished, uiState.isAiThinking, uiState.liveLocalEval, uiState.isLiveEvalRunning) {
+        if (isOnlinePvp || !showLocalEvalBar || isFinished || uiState.isAiThinking || uiState.isLiveEvalRunning) {
+            isFallbackEvalRunning = false
+            return@LaunchedEffect
+        }
+        if (uiState.liveLocalEval != null) {
+            isFallbackEvalRunning = false
+            return@LaunchedEffect
+        }
+        isFallbackEvalRunning = true
+        val res = ChessAi.findBestMove(
+            fen = displayedFen,
+            difficulty = ChessAiDifficulty.CLUB,
+            isOnlinePvp = false
+        )
+        localFallbackEval = res?.toPositionEval()
+        isFallbackEvalRunning = false
     }
 
     // Track incoming chat messages for 4s floating preview pill & crisp unread count badge
@@ -882,7 +921,8 @@ fun ChessGameScreen(
                             capturedGhostPiece = null
                         }
                     }
-                    glideProgress.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) {
+                    val glideDurationMs = if (movedPiece?.type == ChessPieceType.KNIGHT) 320 else 240
+                    glideProgress.animateTo(1f, tween(glideDurationMs, easing = FastOutSlowInEasing)) {
                         if (!soundFired && value >= 0.90f) {
                             soundFired = true
                             dispatchMoveArrivalCue()
@@ -1071,20 +1111,52 @@ fun ChessGameScreen(
         ) {
             // 1. Unified 48.dp Zero-Clutter Top Utility Bar
             val chessTitleLabel = when {
+                isAiMatch && clockSnapshot.isUnlimited -> "CHESS · AI ${room.meta.aiDifficultyEnum.label.uppercase()}"
+                isAiMatch -> "CHESS · AI ${tc.label}"
                 isLocalPassAndPlay && clockSnapshot.isUnlimited -> "CHESS · LOCAL ∞"
                 isLocalPassAndPlay -> "CHESS · LOCAL ${tc.label}"
                 clockSnapshot.isUnlimited -> "CHESS · ∞"
                 else -> "CHESS · ${tc.label}"
             }
-            val chessOverflowActions = remember(manualFlipBoard, selectedTheme) {
-                listOf(
-                    GameOverflowAction(
-                        id = "chess_flip_board",
-                        label = "Flip Board",
-                        icon = Icons.Rounded.SwapVert,
-                        onClick = { manualFlipBoard = !manualFlipBoard }
+            val chessOverflowActions = remember(manualFlipBoard, selectedTheme, selectedTexture, showLocalEvalBar, isOnlinePvp) {
+                buildList {
+                    add(
+                        GameOverflowAction(
+                            id = "chess_flip_board",
+                            label = "Flip Board",
+                            icon = Icons.Rounded.SwapVert,
+                            onClick = { manualFlipBoard = !manualFlipBoard }
+                        )
                     )
-                )
+                    add(
+                        GameOverflowAction(
+                            id = "chess_cycle_texture",
+                            label = "Surface: ${selectedTexture.label}",
+                            icon = Icons.Rounded.Layers,
+                            onClick = {
+                                val textures = ChessBoardTexture.entries
+                                val next = textures[(textures.indexOf(selectedTexture) + 1) % textures.size]
+                                ChessBoardThemePrefs.selectTexture(context, next)
+                                Toast.makeText(context, "Surface: ${next.label}", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    )
+                    // Strict fair-play invariant: Eval Bar toggle only appears in offline Solo/Local matches.
+                    if (!isOnlinePvp) {
+                        add(
+                            GameOverflowAction(
+                                id = "chess_toggle_eval_bar",
+                                label = if (showLocalEvalBar) "Eval Bar: On" else "Eval Bar: Off",
+                                icon = Icons.Rounded.Analytics,
+                                onClick = {
+                                    val next = !showLocalEvalBar
+                                    ChessAiPrefs.setShowLocalEvalBar(context, next)
+                                    onToggleLocalEvalBar(next)
+                                }
+                            )
+                        )
+                    }
+                }
             }
             GameTopBar(
                 titleLabel = chessTitleLabel,
@@ -1136,13 +1208,18 @@ fun ChessGameScreen(
                 if (game.moveHistorySan.isEmpty()) {
                     Text(
                         text = when {
+                            isAiMatch && uiState.isAiThinking -> "Morgan AI thinking…"
+                            isAiMatch -> "Solo vs Morgan AI (${room.meta.aiDifficultyEnum.label}) · ${if (isMyTurn) "Your move" else "AI turn"}"
                             isLocalPassAndPlay -> "Local Pass & Play · ${activeSide.label} to move"
                             uiState.isMoveCommitInFlight -> "Syncing move… · #$roomCode"
                             isOnlinePvp && mySideOrNull == null -> "Loading your seat… · #$roomCode"
                             isMyTurn -> "Your move (${mySide.label}) · Room #$roomCode"
                             else -> "Waiting for ${oppPlayer?.bestName ?: oppSide.label} · #$roomCode"
                         },
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 11.sp
+                        ).withTabularDigits(),
                         color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1163,7 +1240,8 @@ fun ChessGameScreen(
                     ) {
                         itemsIndexed(
                             items = pairs,
-                            key = { index, pair -> "${index}_${pair.firstOrNull().orEmpty()}_${pair.getOrNull(1).orEmpty()}" }
+                            key = { index, pair -> "${index}_${pair.firstOrNull().orEmpty()}_${pair.getOrNull(1).orEmpty()}" },
+                            contentType = { _, _ -> "move_pair" }
                         ) { index, pair ->
                             val whiteMove = pair.getOrNull(0).orEmpty()
                             val blackMove = pair.getOrNull(1).orEmpty()
@@ -1171,7 +1249,7 @@ fun ChessGameScreen(
                             Text(
                                 text = "${index + 1}. $whiteMove${if (blackMove.isNotBlank()) " $blackMove" else ""}",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = GeistMonoFontFamily,
                                     fontSize = 12.sp,
                                     fontWeight = if (isLatest) FontWeight.ExtraBold else FontWeight.Medium
                                 ).withTabularDigits(),
@@ -1233,7 +1311,20 @@ fun ChessGameScreen(
                 }
             }
 
-            // Fair-play post-game evaluation bar & best-move continuation (hidden during live matches)
+            // Toggleable Live Eval Bar strictly for offline Solo/Local matches (never shown on online PvP)
+            AnimatedVisibility(
+                visible = !isOnlinePvp && !isFinished && showLocalEvalBar,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                ChessLiveEvalBar(
+                    eval = effectiveLiveEval,
+                    isEvaluating = uiState.isLiveEvalRunning || isFallbackEvalRunning,
+                    isAiThinking = uiState.isAiThinking
+                )
+            }
+
+            // Fair-play post-game evaluation bar & best-move continuation (hidden during live online matches)
             AnimatedVisibility(
                 visible = isFinished,
                 enter = expandVertically() + fadeIn(),
@@ -1246,7 +1337,7 @@ fun ChessGameScreen(
                 )
             }
 
-            // Conditional Mutual Offer Banner (waiting sender with Cancel, or incoming Accept / Decline)
+            // Conditional Mutual Offer Handshake Card (waiting sender with Cancel, or incoming Accept / Decline)
             AnimatedVisibility(
                 visible = myPendingOffer != null,
                 enter = expandVertically() + fadeIn(),
@@ -1259,41 +1350,55 @@ fun ChessGameScreen(
                     } else {
                         "Draw offer sent • Waiting for $oppLabel…"
                     }
-                    Row(
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.primaryContainer.copy(alpha = 0.58f),
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.42f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.primaryContainer.copy(alpha = 0.55f))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text(
-                            text = waitingText,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = colors.textPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Surface(
-                            onClick = {
-                                FeedbackManager.playUiTap()
-                                onCancelPendingOffer()
-                            },
-                            enabled = !uiState.isOfferActionInFlight,
-                            shape = CircleShape,
-                            color = colors.surfaceElevated,
-                            border = BorderStroke(1.dp, colors.hairline),
+                        Row(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("chess_cancel_offer_button")
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = "Cancel",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = colors.textPrimary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            Icon(
+                                imageVector = if (sent.isResign) Icons.Rounded.Flag else Icons.Rounded.Handshake,
+                                contentDescription = null,
+                                tint = if (sent.isResign) colors.danger else colors.primary,
+                                modifier = Modifier.size(17.dp)
                             )
+                            Text(
+                                text = waitingText,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onCancelPendingOffer()
+                                },
+                                enabled = !uiState.isOfferActionInFlight,
+                                shape = CircleShape,
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(1.dp, colors.hairline),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chess_cancel_offer_button")
+                            ) {
+                                Text(
+                                    text = "Cancel",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1307,80 +1412,97 @@ fun ChessGameScreen(
                 incomingOffer?.let { offer ->
                     val senderName = offer.offeredByName.ifBlank { oppPlayer?.bestName ?: "Opponent" }
                     val isResignOffer = offer.isResign
-                    Column(
+                    val accent = if (isResignOffer) colors.danger else colors.accentGold
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isResignOffer) colors.dangerContainer.copy(alpha = 0.50f) else colors.accentGold.copy(alpha = 0.14f),
+                        border = BorderStroke(1.1.dp, accent.copy(alpha = 0.55f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                if (isResignOffer) colors.dangerContainer.copy(alpha = 0.45f)
-                                else colors.accentGold.copy(alpha = 0.16f)
-                            )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text(
-                            text = if (isResignOffer) "@$senderName offered to Resign" else "@$senderName offered a Draw",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (isResignOffer) {
-                            Text(
-                                text = "Accepting ends the match as your win",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Surface(
-                                onClick = {
-                                    FeedbackManager.playUiTap()
-                                    onRespondToOffer(false)
-                                },
-                                enabled = !uiState.isOfferActionInFlight,
-                                shape = CircleShape,
-                                color = colors.surfaceElevated,
-                                border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("chess_decline_offer_button")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = "Decline",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.danger,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                Icon(
+                                    imageVector = if (isResignOffer) Icons.Rounded.Flag else Icons.Rounded.Handshake,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(18.dp)
                                 )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isResignOffer) "@$senderName offered to Resign" else "@$senderName offered a Draw",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (isResignOffer) "Accepting ends the match as your win" else "Mutual handshake ends the game as a draw",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                onClick = {
-                                    FeedbackManager.playUiTap()
-                                    onRespondToOffer(true)
-                                },
-                                enabled = !uiState.isOfferActionInFlight,
-                                shape = CircleShape,
-                                color = if (isResignOffer) colors.primary else colors.secondary,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("chess_accept_offer_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = if (isResignOffer) "Accept Resign" else "Accept Draw",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = if (isResignOffer) {
-                                        colors.onPrimary
-                                    } else {
-                                        val sec = colors.secondary
-                                        val luma = 0.299f * sec.red + 0.587f * sec.green + 0.114f * sec.blue
-                                        if (luma > 0.55f) Color(0xFF0B0B0D) else Color.White
+                                Surface(
+                                    onClick = {
+                                        FeedbackManager.playUiTap()
+                                        onRespondToOffer(false)
                                     },
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
+                                    enabled = !uiState.isOfferActionInFlight,
+                                    shape = CircleShape,
+                                    color = colors.surfaceElevated,
+                                    border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("chess_decline_offer_button")
+                                ) {
+                                    Text(
+                                        text = "Decline",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.danger,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    onClick = {
+                                        FeedbackManager.playUiTap()
+                                        onRespondToOffer(true)
+                                    },
+                                    enabled = !uiState.isOfferActionInFlight,
+                                    shape = CircleShape,
+                                    color = if (isResignOffer) colors.primary else colors.secondary,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("chess_accept_offer_button")
+                                ) {
+                                    Text(
+                                        text = if (isResignOffer) "Accept Resign" else "Accept Draw",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = if (isResignOffer) {
+                                            colors.onPrimary
+                                        } else {
+                                            val sec = colors.secondary
+                                            val luma = 0.299f * sec.red + 0.587f * sec.green + 0.114f * sec.blue
+                                            if (luma > 0.55f) Color(0xFF0B0B0D) else Color.White
+                                        },
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1401,6 +1523,7 @@ fun ChessGameScreen(
                     isTurn = game.phaseEnum == ChessRoomStatus.PLAYING && game.turnSideEnum == topSide,
                     isOnline = topPlayer != null && (topPlayer.uid == currentUserId || room.connected[topPlayer.uid] == true),
                     isInVoice = isInVoice,
+                    isAiThinking = isAiMatch && uiState.isAiThinking && topSide == aiSideEnum,
                     capturedPieces = if (topSide == ChessSide.WHITE) materialSummary.capturedByWhite else materialSummary.capturedByBlack,
                     capturedPieceSide = topSide.opposite,
                     materialAdvantage = if (topSide == ChessSide.WHITE) materialSummary.whiteAdvantage else materialSummary.blackAdvantage,
@@ -1409,7 +1532,7 @@ fun ChessGameScreen(
                     clockTestTag = "chess_top_clock",
                     isTypingInChat = chatPresence.isMemberTyping(topPlayer?.uid.orEmpty()),
                     isInChat = chatPresence.isMemberInChat(topPlayer?.uid.orEmpty()),
-                    onPlayerClick = topPlayer?.takeIf { it.uid != currentUserId }?.let { p ->
+                    onPlayerClick = topPlayer?.takeIf { it.uid != currentUserId && it.uid != "local_ai" }?.let { p ->
                         {
                             voicePlayers.firstOrNull { it.uid == p.uid }?.let { openPlayerAction(it) }
                         }
@@ -1521,9 +1644,15 @@ fun ChessGameScreen(
                     ) {
                         val isNothingBoard = colors.isNothing
                         val nothingTokensBoard = nothingTokensFor(colors.isDark)
-                        val cachedBoard = remember(boardSizePx, selectedTheme, isFlipped, isNothingBoard) {
+                        val cachedBoard = remember(boardSizePx, selectedTheme, isFlipped, isNothingBoard, selectedTexture) {
                             if (boardSizePx > 0) {
-                                ChessBoardCache.getOrCreate(boardSizePx, selectedTheme, isFlipped, isNothingBoard)
+                                ChessBoardCache.getOrCreate(
+                                    sizePx = boardSizePx,
+                                    theme = selectedTheme,
+                                    isFlipped = isFlipped,
+                                    isNothingMode = isNothingBoard,
+                                    texture = selectedTexture
+                                )
                             } else null
                         }
                         val checkHighlightColor = if (isNothingBoard) nothingTokensBoard.nothingRed else Color(0xFFE83838)
@@ -1535,14 +1664,14 @@ fun ChessGameScreen(
                                 val rc = ChessBoardGeometry.squareToVisualCell(game.checkedKingSquare, isFlipped)
                                 rc?.let { (r, c) ->
                                     val center = Offset((c + 0.5f) * cellPx, (r + 0.5f) * cellPx)
-                                    val radius = cellPx * 0.68f
+                                    val radius = cellPx * 0.72f
                                     Triple(
                                         center,
                                         radius,
                                         Brush.radialGradient(
                                             colors = listOf(
-                                                checkHighlightColor.copy(alpha = 0.88f),
-                                                checkHighlightColor.copy(alpha = 0.42f),
+                                                checkHighlightColor.copy(alpha = 0.90f),
+                                                checkHighlightColor.copy(alpha = 0.45f),
                                                 Color.Transparent
                                             ),
                                             center = center,
@@ -1613,13 +1742,20 @@ fun ChessGameScreen(
                                     )
                                 }
 
-                                // Cached Radial Check Glow modulated via drawCircle alpha (zero alloc per frame)
+                                // Cached Radial Check Glow + pulsing rim ring (zero alloc per frame)
                                 cachedCheckGlow?.let { (center, radius, brush) ->
+                                    val pulse = checkPulseState.value.coerceIn(0f, 1f)
                                     drawCircle(
                                         brush = brush,
                                         radius = radius,
                                         center = center,
-                                        alpha = checkPulseState.value.coerceIn(0f, 1f)
+                                        alpha = pulse
+                                    )
+                                    drawCircle(
+                                        color = checkHighlightColor.copy(alpha = 0.65f * pulse),
+                                        radius = cell * 0.44f + (1f - pulse) * cell * 0.05f,
+                                        center = center,
+                                        style = Stroke(width = cell * 0.045f)
                                     )
                                 }
 
@@ -1721,7 +1857,7 @@ fun ChessGameScreen(
                                     }
                                 }
 
-                                // 200ms Gliding Piece + Castling Rook
+                                // Gliding Piece with dynamic Knight arc lift & grounded drop shadow
                                 val gFrom = glideFromSq
                                 val gTo = glideToSq
                                 val gPiece = glidePiece
@@ -1730,23 +1866,33 @@ fun ChessGameScreen(
                                     val endCell = ChessBoardGeometry.squareToVisualCell(gTo, isFlipped)
                                     if (startCell != null && endCell != null) {
                                         val t = glideProgress.value
+                                        val arcFactor = sin(t * PI).toFloat()
+                                        val isKnight = gPiece.type == ChessPieceType.KNIGHT
                                         val curCol = startCell.second + (endCell.second - startCell.second) * t
                                         val curRow = startCell.first + (endCell.first - startCell.first) * t
-                                        val arcHeight = if (gPiece.type == ChessPieceType.KNIGHT) {
-                                            sin(t * PI).toFloat() * cell * 0.30f
-                                        } else {
-                                            sin(t * PI).toFloat() * cell * 0.06f
-                                        }
+                                        val arcHeight = arcFactor * cell * (if (isKnight) 0.38f else 0.06f)
                                         val cx = (curCol + 0.5f) * cell
                                         val cy = (curRow + 0.5f) * cell - arcHeight
+                                        if (isKnight && arcFactor > 0.04f) {
+                                            // Grounded leap shadow tracks the square below the leaping knight
+                                            val shadowW = cell * (0.58f + 0.16f * arcFactor)
+                                            val shadowH = cell * (0.18f + 0.06f * arcFactor)
+                                            drawOval(
+                                                color = Color.Black.copy(alpha = 0.28f * (1f - 0.35f * arcFactor)),
+                                                topLeft = Offset(cx - shadowW / 2f, (curRow + 0.78f) * cell - shadowH / 2f),
+                                                size = Size(shadowW, shadowH)
+                                            )
+                                        }
+                                        val leapScale = if (isKnight) (1f + 0.12f * arcFactor) else 1f
+                                        val leapPx = (pieceDrawSize * leapScale).roundToInt().coerceAtLeast(1)
                                         val sprite = ChessPieceSpriteCache.getSprite(gPiece, pieceDrawSize)
                                         drawImage(
                                             image = sprite,
                                             dstOffset = IntOffset(
-                                                (cx - pieceDrawSize / 2f).roundToInt(),
-                                                (cy - pieceDrawSize / 2f).roundToInt()
+                                                (cx - leapPx / 2f).roundToInt(),
+                                                (cy - leapPx / 2f).roundToInt()
                                             ),
-                                            dstSize = IntSize(pieceDrawSize, pieceDrawSize),
+                                            dstSize = IntSize(leapPx, leapPx),
                                             filterQuality = FilterQuality.High
                                         )
                                     }
@@ -1799,13 +1945,13 @@ fun ChessGameScreen(
                             }
                         }
 
-                        // Centered Pawn Promotion Picker Overlay
+                        // Centered Pawn Promotion Picker Modal
                         val promo = pendingPromotion
                         if (promo != null) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.48f))
+                                    .background(Color.Black.copy(alpha = 0.54f))
                                     .clickable { pendingPromotion = null },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1815,7 +1961,7 @@ fun ChessGameScreen(
                                         .clickable(enabled = false) {}
                                 ) {
                                     Column(
-                                        modifier = Modifier.padding(16.dp),
+                                        modifier = Modifier.padding(18.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
@@ -1842,37 +1988,51 @@ fun ChessGameScreen(
                                                 } else {
                                                     selectedTheme.lightSquare
                                                 }
-                                                Surface(
-                                                    onClick = {
-                                                        pendingPromotion = null
-                                                        if (!canLocalPlayerMove) return@Surface
-                                                        val isCap = ChessEngineHelper.getLegalTargetsFrom(game.fen, promo.fromSquare)
-                                                            .firstOrNull { it.toSquare == promo.toSquare }?.isCapture == true
-                                                        lastLocalSfxMoveSeq = game.moveSeq + 1
-                                                        GameSoundEngine.play(
-                                                            if (isCap) GameSoundEngine.GameSfxCue.TOKEN_CAPTURE
-                                                            else GameSoundEngine.GameSfxCue.CHESS_MOVE
-                                                        )
-                                                        GameHaptics.onMajorEvent(view)
-                                                        onMakeMove(promo.fromSquare, promo.toSquare, uciCode)
-                                                    },
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    color = tileBg,
-                                                    border = BorderStroke(1.2.dp, colors.hairline.copy(alpha = 0.65f)),
-                                                    modifier = Modifier
-                                                        .size(58.dp)
-                                                        .testTag("chess_promote_$uciCode")
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                                 ) {
-                                                    Box(
-                                                        contentAlignment = Alignment.Center,
-                                                        modifier = Modifier.padding(4.dp)
+                                                    Surface(
+                                                        onClick = {
+                                                            pendingPromotion = null
+                                                            if (!canLocalPlayerMove) return@Surface
+                                                            val isCap = ChessEngineHelper.getLegalTargetsFrom(game.fen, promo.fromSquare)
+                                                                .firstOrNull { it.toSquare == promo.toSquare }?.isCapture == true
+                                                            lastLocalSfxMoveSeq = game.moveSeq + 1
+                                                            GameSoundEngine.play(
+                                                                if (isCap) GameSoundEngine.GameSfxCue.TOKEN_CAPTURE
+                                                                else GameSoundEngine.GameSfxCue.CHESS_MOVE
+                                                            )
+                                                            GameHaptics.onMajorEvent(view)
+                                                            onMakeMove(promo.fromSquare, promo.toSquare, uciCode)
+                                                        },
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        color = tileBg,
+                                                        border = BorderStroke(1.3.dp, colors.hairline.copy(alpha = 0.72f)),
+                                                        modifier = Modifier
+                                                            .size(60.dp)
+                                                            .testTag("chess_promote_$uciCode")
                                                     ) {
-                                                        Image(
-                                                            bitmap = sprite,
-                                                            contentDescription = pieceType.wire,
-                                                            modifier = Modifier.fillMaxSize()
-                                                        )
+                                                        Box(
+                                                            contentAlignment = Alignment.Center,
+                                                            modifier = Modifier.padding(4.dp)
+                                                        ) {
+                                                            Image(
+                                                                bitmap = sprite,
+                                                                contentDescription = pieceType.wire,
+                                                                modifier = Modifier.fillMaxSize()
+                                                            )
+                                                        }
                                                     }
+                                                    Text(
+                                                        text = pieceType.sanLetter.ifBlank { "Q" },
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontFamily = GeistMonoFontFamily,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 10.sp
+                                                        ),
+                                                        color = colors.textSecondary
+                                                    )
                                                 }
                                             }
                                         }
@@ -1890,6 +2050,7 @@ fun ChessGameScreen(
                     isTurn = game.phaseEnum == ChessRoomStatus.PLAYING && game.turnSideEnum == bottomSide,
                     isOnline = bottomPlayer != null && (bottomPlayer.uid == currentUserId || room.connected[bottomPlayer.uid] == true),
                     isInVoice = isInVoice,
+                    isAiThinking = isAiMatch && uiState.isAiThinking && bottomSide == aiSideEnum,
                     capturedPieces = if (bottomSide == ChessSide.WHITE) materialSummary.capturedByWhite else materialSummary.capturedByBlack,
                     capturedPieceSide = bottomSide.opposite,
                     materialAdvantage = if (bottomSide == ChessSide.WHITE) materialSummary.whiteAdvantage else materialSummary.blackAdvantage,
@@ -1898,7 +2059,7 @@ fun ChessGameScreen(
                     clockTestTag = "chess_bottom_clock",
                     isTypingInChat = chatPresence.isMemberTyping(bottomPlayer?.uid.orEmpty()),
                     isInChat = chatPresence.isMemberInChat(bottomPlayer?.uid.orEmpty()),
-                    onPlayerClick = bottomPlayer?.takeIf { it.uid != currentUserId }?.let { p ->
+                    onPlayerClick = bottomPlayer?.takeIf { it.uid != currentUserId && it.uid != "local_ai" }?.let { p ->
                         {
                             voicePlayers.firstOrNull { it.uid == p.uid }?.let { openPlayerAction(it) }
                         }
@@ -2147,7 +2308,7 @@ fun ChessGameScreen(
                         )
                         Text(
                             text = "${game.resultReason} · ${tc.pillLabel} · ${game.moveHistorySan.size} half-moves",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.withTabularDigits(),
                             color = colors.textSecondary
                         )
 
@@ -2463,6 +2624,7 @@ private fun ChessCompactPlayerStrip(
     clockTestTag: String,
     isTypingInChat: Boolean = false,
     isInChat: Boolean = false,
+    isAiThinking: Boolean = false,
     onPlayerClick: (() -> Unit)? = null
 ) {
     val colors = MorganTheme.colors
@@ -2550,7 +2712,31 @@ private fun ChessCompactPlayerStrip(
                     color = colors.textSecondary,
                     maxLines = 1
                 )
-                if (isTypingInChat || isInChat) {
+                if (isAiThinking) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(0.7.dp, colors.primary.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                        ) {
+                            NothingMatrixLoader(sizeDp = 11.dp)
+                            Text(
+                                text = "Thinking...",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = GeistMonoFontFamily,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = colors.primary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else if (isTypingInChat || isInChat) {
                     val presenceTint = if (colors.isNothing) {
                         nothingTokensFor(colors.isDark).nothingRedText
                     } else {
@@ -2578,7 +2764,7 @@ private fun ChessCompactPlayerStrip(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(1.5.dp),
-                modifier = Modifier.height(16.dp)
+                modifier = Modifier.height(17.dp)
             ) {
                 capturedPieces.take(12).forEach { pieceType ->
                     val sprite = remember(pieceType, capturedPieceSide) {
@@ -2592,19 +2778,27 @@ private fun ChessCompactPlayerStrip(
                 }
                 if (materialAdvantage > 0) {
                     Spacer(modifier = Modifier.width(3.dp))
-                    Text(
-                        text = "+$materialAdvantage",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        ).withTabularDigits(),
-                        color = colors.secondary
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = colors.secondary.copy(alpha = 0.16f),
+                        border = BorderStroke(0.5.dp, colors.secondary.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "+$materialAdvantage",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = GeistMonoFontFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            ).withTabularDigits(),
+                            color = colors.secondary,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp)
+                        )
+                    }
                 }
             }
         }
 
-        // Digital Chess Clock Pill (minWidth = 88dp, 18sp Bold Tabular Monospace)
+        // Digital Chess Clock Pill (minWidth = 88dp, 18sp Bold Tabular Geist Mono)
         val clockText = remember(isUnlimited, timeRemainingMs) {
             ChessClockEngine.formatClock(timeRemainingMs, isUnlimited)
         }
@@ -2644,7 +2838,7 @@ private fun ChessCompactPlayerStrip(
                 Text(
                     text = clockText,
                     style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = GeistMonoFontFamily,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 18.sp
                     ).withTabularDigits(),
@@ -2783,7 +2977,7 @@ private fun ChessInviteFriendSheet(
                     .fillMaxWidth()
                     .height(300.dp)
             ) {
-                items(friends.take(25), key = { it.uid.ifBlank { it.id } }) { user ->
+                items(friends.take(25), key = { it.uid.ifBlank { it.id } }, contentType = { "chess_friend_invite" }) { user ->
                     val targetUid = user.uid.ifBlank { user.id }
                     val matchingDm = availableChats.firstOrNull { !it.isGroup && targetUid in it.participantIds }
                     Surface(

@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -124,6 +126,7 @@ fun PlayerColorSeatSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.navigationBars)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -295,7 +298,7 @@ fun PlayerColorSeatSheet(
                             Text(
                                 text = when {
                                     option.isCurrent -> "Current"
-                                    isOccupiedByOther -> "Swap w/ ${option.occupantName?.take(8).orEmpty()}"
+                                    isOccupiedByOther -> "⇄ ${option.occupantName?.take(8).orEmpty()}"
                                     else -> "Free"
                                 },
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
@@ -369,7 +372,7 @@ fun PlayerColorSeatSheet(
                                     Text(
                                         text = when {
                                             seatOpt.isCurrent -> "Current"
-                                            occupiedByOther -> "Swap"
+                                            occupiedByOther -> "⇄ Swap"
                                             else -> "Free"
                                         },
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),

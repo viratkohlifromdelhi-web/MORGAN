@@ -37,19 +37,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.audio.RecordingSyncState
 import com.example.audio.VaultRecordingItem
 import com.example.audio.VaultRecordingPlayer
+import com.example.audio.formatPlaybackSpeed
 import com.example.audio.formatRecordingBytes
 import com.example.audio.formatRecordingDuration
 import com.example.data.ChatMessage
 import com.example.data.FeedbackManager
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.nothingTokensFor
 
 /**
  * Flagship in-chat HQ Game Recording bubble (`MessageType.VAULT_RECORDING`) adaptive to
  * Dark / Light / Nothing OS themes. Uses the shared singleton [VaultRecordingPlayer] so
- * only one recording plays at a time and supports seeking + 1x/1.5x/2x speed.
+ * only one recording plays at a time and supports seeking + 1x/1.25x/1.5x/2x speed.
  */
 @Composable
 fun ChatRecordingBubble(
@@ -88,6 +91,10 @@ fun ChatRecordingBubble(
             mediaUrl.startsWith("file:", ignoreCase = true) -> VaultRecordingItem.LOCAL_STORAGE_PROVIDER
             else -> "b2"
         }
+        val syncState = when {
+            mediaUrl.startsWith("http", ignoreCase = true) -> RecordingSyncState.CLOUD_ONLY.wire
+            else -> RecordingSyncState.LOCAL_ONLY.wire
+        }
         VaultRecordingItem(
             id = recId,
             title = message.text.ifBlank { message.fileName?.ifBlank { "Game Recording" } ?: "Game Recording" },
@@ -98,9 +105,12 @@ fun ChatRecordingBubble(
             durationMs = message.mediaDurationMs.takeIf { it > 0L } ?: ((message.durationSec ?: 0L) * 1000L),
             fileSizeBytes = message.fileSize ?: 0L,
             audioUrl = mediaUrl,
+            remoteUrl = mediaUrl.takeIf { it.startsWith("http", ignoreCase = true) }.orEmpty(),
             storageProvider = storageProvider,
             storagePath = storageKey.removePrefix("supabase:"),
-            recordedByUsername = recorder
+            storageKey = storageKey.removePrefix("supabase:"),
+            recordedByUsername = recorder,
+            syncState = syncState
         )
     }
 
@@ -134,7 +144,7 @@ fun ChatRecordingBubble(
         color = bgColor,
         border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
         modifier = modifier
-            .widthIn(min = 240.dp, max = 300.dp)
+            .widthIn(min = 240.dp, max = 304.dp)
             .testTag("chat_recording_bubble_${message.id}")
     ) {
         Column(
@@ -155,7 +165,11 @@ fun ChatRecordingBubble(
                 )
                 Text(
                     text = "Game Recording • ${item.gameType}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = GeistMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    ),
                     color = accent,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
@@ -168,6 +182,7 @@ fun ChatRecordingBubble(
                     Text(
                         text = item.qualityBadge,
                         style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 9.sp,
                             fontFeatureSettings = "tnum"
@@ -218,7 +233,11 @@ fun ChatRecordingBubble(
                     )
                     Text(
                         text = "by @${item.recordedByUsername} • ${formatRecordingBytes(item.fileSizeBytes)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -242,6 +261,7 @@ fun ChatRecordingBubble(
                 Text(
                     text = formatRecordingDuration(if (isActive) positionMs else item.durationMs),
                     style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = GeistMonoFontFamily,
                         fontSize = 10.sp,
                         fontFeatureSettings = "tnum"
                     ),
@@ -261,15 +281,16 @@ fun ChatRecordingBubble(
                     shape = RoundedCornerShape(8.dp),
                     color = colors.canvas,
                     border = BorderStroke(0.8.dp, colors.hairline),
-                    modifier = Modifier.heightIn(min = 28.dp)
+                    modifier = Modifier.heightIn(min = 32.dp)
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (playback.speed == 1f) "1×" else if (playback.speed == 1.5f) "1.5×" else "2×",
+                            text = formatPlaybackSpeed(playback.speed),
                             style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = GeistMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
                                 fontFeatureSettings = "tnum"
@@ -286,7 +307,9 @@ fun ChatRecordingBubble(
                     shape = RoundedCornerShape(10.dp),
                     color = colors.canvas,
                     border = BorderStroke(0.8.dp, colors.hairline),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 38.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

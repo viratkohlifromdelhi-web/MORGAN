@@ -79,10 +79,11 @@ private data class ClassicMintSnakeStyle(
  */
 object SnakesBoardGeometry {
 
-    /** Exact center pixel coordinate of square `1..100` inside a square canvas of `boardSizePx`. */
-    fun squareCenterPx(square: Int, boardSizePx: Float): Offset {
-        val cell = boardSizePx / 10f
-        val (rowFromTop, col) = squareToRowCol(square)
+    /** Exact center pixel coordinate of square `1..gridSize^2` inside a square canvas of `boardSizePx`. */
+    fun squareCenterPx(square: Int, boardSizePx: Float, gridSize: Int = 10): Offset {
+        val g = if (gridSize == 8) 8 else 10
+        val cell = boardSizePx / g.toFloat()
+        val (rowFromTop, col) = squareToRowCol(square, g)
         return Offset(
             x = (col + 0.5f) * cell,
             y = (rowFromTop + 0.5f) * cell
@@ -458,7 +459,11 @@ object SnakesPawnSpriteCache {
  * render ONCE per layout/theme change — guaranteeing locked 60fps gameplay animation.
  */
 object SnakesBoardCache {
-    private data class CacheKey(val sizePx: Int, val theme: SnakesBoardTheme)
+    private data class CacheKey(
+        val sizePx: Int,
+        val theme: SnakesBoardTheme,
+        val gameMode: com.example.ludo.SnakesGameMode
+    )
 
     private val cache = ConcurrentHashMap<CacheKey, ImageBitmap>()
 
@@ -467,14 +472,18 @@ object SnakesBoardCache {
     private val CLASSIC_MINT_INK = Color(0xFF1A2126)
     private val CLASSIC_MINT_NUM = Color(0xFF11161A)
 
-    fun getOrRender(sizePx: Int, theme: SnakesBoardTheme): ImageBitmap {
+    fun getOrRender(
+        sizePx: Int,
+        theme: SnakesBoardTheme,
+        gameMode: com.example.ludo.SnakesGameMode = com.example.ludo.SnakesGameMode.CLASSIC_100
+    ): ImageBitmap {
         val safeSize = sizePx.coerceIn(240, 1800)
-        val key = CacheKey(safeSize, theme)
+        val key = CacheKey(safeSize, theme, gameMode)
         return cache.getOrPut(key) {
-            if (cache.size > 8) {
+            if (cache.size > 10) {
                 cache.clear()
             }
-            renderStaticBoard(safeSize, theme)
+            renderStaticBoard(safeSize, theme, gameMode)
         }
     }
 
@@ -646,7 +655,11 @@ object SnakesBoardCache {
         )
     }
 
-    private fun renderStaticBoard(sizePx: Int, theme: SnakesBoardTheme): ImageBitmap {
+    private fun renderStaticBoard(
+        sizePx: Int,
+        theme: SnakesBoardTheme,
+        gameMode: com.example.ludo.SnakesGameMode = com.example.ludo.SnakesGameMode.CLASSIC_100
+    ): ImageBitmap {
         val bitmap = ImageBitmap(
             width = sizePx,
             height = sizePx,
@@ -661,13 +674,172 @@ object SnakesBoardCache {
             canvas = canvas,
             size = Size(sizePx.toFloat(), sizePx.toFloat())
         ) {
-            if (theme == SnakesBoardTheme.CLASSIC_MINT) {
-                renderClassicMintBoard(sizePx.toFloat())
+            val boardF = sizePx.toFloat()
+            if (gameMode == com.example.ludo.SnakesGameMode.FAST_64) {
+                renderFast64Board(boardF, theme)
             } else {
-                renderEditorialTabletopBoard(sizePx.toFloat(), theme)
+                if (theme == SnakesBoardTheme.CLASSIC_MINT) {
+                    renderClassicMintBoard(boardF)
+                } else {
+                    renderEditorialTabletopBoard(boardF, theme)
+                }
+                if (gameMode == com.example.ludo.SnakesGameMode.SHIELDS_BOOSTS) {
+                    drawModifierTileBadges(
+                        cell = boardF / 10f,
+                        gridSize = 10,
+                        boostTiles = SnakesBoardPresets.BOOST_TILES,
+                        shieldTiles = SnakesBoardPresets.SHIELD_TILES
+                    )
+                }
             }
         }
         return bitmap
+    }
+
+    private fun DrawScope.renderFast64Board(boardF: Float, theme: SnakesBoardTheme) {
+        val g = 8
+        val cell = boardF / g.toFloat()
+        val isMint = theme == SnakesBoardTheme.CLASSIC_MINT
+        val palette = if (isMint) null else editorialPaletteFor(theme)
+        val tileLight = if (isMint) CLASSIC_MINT_LIGHT else palette!!.tileA
+        val tileDark = if (isMint) CLASSIC_MINT_TEAL else palette!!.tileB
+        val numColor = if (isMint) CLASSIC_MINT_NUM else palette!!.numberColor
+
+        for (sq in 1..64) {
+            val (row, col) = squareToRowCol(sq, g)
+            val rowFromBottom = (g - 1) - row
+            val isEven = (rowFromBottom + col) % 2 == 0
+            val tl = Offset(col * cell, row * cell)
+            drawRect(
+                color = if (isEven) tileLight else tileDark,
+                topLeft = tl,
+                size = Size(cell + 0.5f, cell + 0.5f)
+            )
+            drawRect(
+                color = Color.Black.copy(alpha = 0.08f),
+                topLeft = tl,
+                size = Size(cell, cell),
+                style = Stroke(width = 1f)
+            )
+            if (sq == 64) {
+                val c = Offset(tl.x + cell * 0.5f, tl.y + cell * 0.52f)
+                drawCircle(color = Color(0xFFF59E0B).copy(alpha = 0.35f), radius = cell * 0.38f, center = c)
+                drawCircle(color = Color(0xFFD97706), radius = cell * 0.25f, center = c, style = Stroke(width = cell * 0.055f))
+            }
+        }
+
+        // Ladders (5 disjoint ascending rails + rungs)
+        SnakesBoardPresets.FAST_64_LADDERS.forEach { (fromSq, toSq) ->
+            val p0 = SnakesBoardGeometry.squareCenterPx(fromSq, boardF, g)
+            val p1 = SnakesBoardGeometry.squareCenterPx(toSq, boardF, g)
+            val dx = p1.x - p0.x
+            val dy = p1.y - p0.y
+            val len = hypot(dx, dy).coerceAtLeast(1f)
+            val nx = -dy / len
+            val ny = dx / len
+            val halfW = cell * 0.16f
+            val railW = (cell * 0.065f).coerceAtLeast(2.2f)
+            val rungW = (cell * 0.048f).coerceAtLeast(1.8f)
+
+            drawLine(Color(0x66000000), Offset(p0.x + nx * halfW + 2f, p0.y + ny * halfW + 3f), Offset(p1.x + nx * halfW + 2f, p1.y + ny * halfW + 3f), railW, StrokeCap.Round)
+            drawLine(Color(0x66000000), Offset(p0.x - nx * halfW + 2f, p0.y - ny * halfW + 3f), Offset(p1.x - nx * halfW + 2f, p1.y - ny * halfW + 3f), railW, StrokeCap.Round)
+            val rungs = (len / (cell * 0.42f)).toInt().coerceIn(3, 12)
+            for (r in 1 until rungs) {
+                val t = r.toFloat() / rungs.toFloat()
+                val mx = p0.x + dx * t
+                val my = p0.y + dy * t
+                drawLine(Color(0xFFD6A85A), Offset(mx - nx * halfW, my - ny * halfW), Offset(mx + nx * halfW, my + ny * halfW), rungW, StrokeCap.Round)
+            }
+            drawLine(Color(0xFF9A5B25), Offset(p0.x + nx * halfW, p0.y + ny * halfW), Offset(p1.x + nx * halfW, p1.y + ny * halfW), railW, StrokeCap.Round)
+            drawLine(Color(0xFF9A5B25), Offset(p0.x - nx * halfW, p0.y - ny * halfW), Offset(p1.x - nx * halfW, p1.y - ny * halfW), railW, StrokeCap.Round)
+        }
+
+        // Snakes (5 disjoint descending sinuous curves + crisp head/eyes)
+        val snakePalette = listOf(Color(0xFFE03E3E), Color(0xFF8E44AD), Color(0xFFF26829), Color(0xFF16A085), Color(0xFFD97706))
+        SnakesBoardPresets.FAST_64_SNAKES.entries.forEachIndexed { idx, (headSq, tailSq) ->
+            val p0 = SnakesBoardGeometry.squareCenterPx(headSq, boardF, g)
+            val p1 = SnakesBoardGeometry.squareCenterPx(tailSq, boardF, g)
+            val dx = p1.x - p0.x
+            val dy = p1.y - p0.y
+            val len = hypot(dx, dy).coerceAtLeast(1f)
+            val nx = -dy / len
+            val ny = dx / len
+            val amp = cell * 0.34f
+            val path = Path().apply {
+                moveTo(p0.x, p0.y)
+                for (i in 1..24) {
+                    val t = i / 24f
+                    val wave = sin(t * PI * 2.0).toFloat() * amp * (1f - t * 0.35f)
+                    lineTo(p0.x + dx * t + nx * wave, p0.y + dy * t + ny * wave)
+                }
+            }
+            val bodyColor = snakePalette[idx % snakePalette.size]
+            val bodyW = (cell * 0.16f).coerceAtLeast(5f)
+            drawPath(path, Color(0x55000000), style = Stroke(width = bodyW * 1.15f, cap = StrokeCap.Round))
+            drawPath(path, bodyColor, style = Stroke(width = bodyW, cap = StrokeCap.Round))
+            drawPath(path, Color.White.copy(alpha = 0.25f), style = Stroke(width = bodyW * 0.35f, cap = StrokeCap.Round))
+            drawCircle(bodyColor, radius = cell * 0.19f, center = p0)
+            drawCircle(Color.White, radius = cell * 0.05f, center = Offset(p0.x - cell * 0.06f, p0.y - cell * 0.05f))
+            drawCircle(Color.White, radius = cell * 0.05f, center = Offset(p0.x + cell * 0.06f, p0.y - cell * 0.05f))
+            drawCircle(Color(0xFF111111), radius = cell * 0.024f, center = Offset(p0.x - cell * 0.06f, p0.y - cell * 0.05f))
+            drawCircle(Color(0xFF111111), radius = cell * 0.024f, center = Offset(p0.x + cell * 0.06f, p0.y - cell * 0.05f))
+        }
+
+        // Top-layer crisp numerals 1..64
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = numColor.toArgb()
+            textSize = (cell * 0.24f).coerceAtLeast(11f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        for (sq in 1..64) {
+            val (row, col) = squareToRowCol(sq, g)
+            drawContext.canvas.nativeCanvas.drawText(
+                sq.toString(),
+                col * cell + cell * 0.10f,
+                row * cell + cell * 0.29f,
+                textPaint
+            )
+        }
+    }
+
+    private fun DrawScope.drawModifierTileBadges(
+        cell: Float,
+        gridSize: Int,
+        boostTiles: Set<Int>,
+        shieldTiles: Set<Int>
+    ) {
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = (cell * 0.24f).coerceAtLeast(10f)
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        boostTiles.forEach { sq ->
+            val (row, col) = squareToRowCol(sq, gridSize)
+            val cx = (col + 0.5f) * cell
+            val cy = (row + 0.58f) * cell
+            drawCircle(color = Color(0xFFD97706).copy(alpha = 0.24f), radius = cell * 0.36f, center = Offset(cx, cy))
+            drawCircle(color = Color(0xFFF59E0B), radius = cell * 0.26f, center = Offset(cx, cy))
+            drawContext.canvas.nativeCanvas.drawText("+2", cx, cy + cell * 0.09f, badgePaint)
+        }
+        shieldTiles.forEach { sq ->
+            val (row, col) = squareToRowCol(sq, gridSize)
+            val cx = (col + 0.5f) * cell
+            val cy = (row + 0.58f) * cell
+            val shieldPath = Path().apply {
+                moveTo(cx, cy - cell * 0.27f)
+                lineTo(cx + cell * 0.23f, cy - cell * 0.16f)
+                lineTo(cx + cell * 0.20f, cy + cell * 0.07f)
+                quadraticTo(cx, cy + cell * 0.29f, cx, cy + cell * 0.29f)
+                quadraticTo(cx, cy + cell * 0.29f, cx - cell * 0.20f, cy + cell * 0.07f)
+                lineTo(cx - cell * 0.23f, cy - cell * 0.16f)
+                close()
+            }
+            drawCircle(color = Color(0xFF06B6D4).copy(alpha = 0.24f), radius = cell * 0.36f, center = Offset(cx, cy))
+            drawPath(shieldPath, color = Color(0xFF0891B2))
+            drawPath(shieldPath, color = Color.White, style = Stroke(width = (cell * 0.038f).coerceAtLeast(1.2f)))
+            drawContext.canvas.nativeCanvas.drawText("S", cx, cy + cell * 0.08f, badgePaint)
+        }
     }
 
     // ============================================================================================

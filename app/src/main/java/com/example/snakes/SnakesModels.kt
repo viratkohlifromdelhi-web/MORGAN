@@ -120,7 +120,10 @@ enum class SnakesEventType(val wire: String) {
     OVERSHOOT("OVERSHOOT"),
     TRIPLE_ONE("TRIPLE_ONE"),
     TRIPLE_SIX("TRIPLE_SIX"),
-    BUMP("BUMP");
+    BUMP("BUMP"),
+    BOOST("BOOST"),
+    SHIELD_PICKUP("SHIELD_PICKUP"),
+    SHIELD_BLOCK("SHIELD_BLOCK");
 
     companion object {
         fun fromWire(raw: String?): SnakesEventType =
@@ -155,17 +158,19 @@ enum class SnakesSeat(
 data class SnakesBoardPreset(
     val theme: SnakesBoardTheme,
     val ladders: Map<Int, Int>,
-    val snakes: Map<Int, Int>
+    val snakes: Map<Int, Int>,
+    val targetSquare: Int = 100,
+    val gridSize: Int = 10,
+    val boostTiles: Set<Int> = emptySet(),
+    val shieldTiles: Set<Int> = emptySet()
 )
 
 /**
- * Single shared source of truth for 10×10 Snakes & Ladders endpoints (`1..100`) used across
- * all 4 visual board themes AND [SnakesRulesEngine], so switching board palettes can NEVER
- * desync visual snake/ladder positions from game logic or between players.
+ * Single shared source of truth for Snakes & Ladders endpoints used across all 4 visual board
+ * themes AND [SnakesRulesEngine], so switching palettes can NEVER desync visual snake/ladder
+ * positions from game logic or between players.
  *
- * Every endpoint across all 8 ladders and 8 snakes is strictly unique (32 distinct squares),
- * every ladder strictly ascends (`startRow > endRow`), and every snake strictly descends
- * (`headRow < tailRow`).
+ * Every endpoint is strictly unique, every ladder strictly ascends, and every snake strictly descends.
  */
 object SnakesBoardPresets {
     val LADDERS: Map<Int, Int> = linkedMapOf(
@@ -189,6 +194,28 @@ object SnakesBoardPresets {
         60 to 17,
         16 to 7
     )
+
+    val FAST_64_LADDERS: Map<Int, Int> = linkedMapOf(
+        4 to 14,
+        11 to 30,
+        22 to 41,
+        35 to 51,
+        47 to 61
+    )
+
+    val FAST_64_SNAKES: Map<Int, Int> = linkedMapOf(
+        62 to 42,
+        56 to 36,
+        48 to 26,
+        39 to 18,
+        25 to 7
+    )
+
+    /** Disjoint symmetric +2 boost tiles for [com.example.ludo.SnakesGameMode.SHIELDS_BOOSTS] (12->14, 33->35, 44->46, 71->73). */
+    val BOOST_TILES: Set<Int> = setOf(12, 33, 44, 71)
+
+    /** Disjoint symmetric 1-use Snake Shield pickup tiles for [com.example.ludo.SnakesGameMode.SHIELDS_BOOSTS]. */
+    val SHIELD_TILES: Set<Int> = setOf(11, 31, 49, 82)
 
     val classicMint = SnakesBoardPreset(
         theme = SnakesBoardTheme.CLASSIC_MINT,
@@ -220,39 +247,55 @@ object SnakesBoardPresets {
         SnakesBoardTheme.CLASSIC_HERITAGE -> classicHeritage
         SnakesBoardTheme.VIPERS_DEN -> vipersDen
     }
+
+    fun forGameMode(
+        theme: SnakesBoardTheme,
+        gameMode: com.example.ludo.SnakesGameMode
+    ): SnakesBoardPreset = when (gameMode) {
+        com.example.ludo.SnakesGameMode.CLASSIC_100 -> forTheme(theme)
+        com.example.ludo.SnakesGameMode.FAST_64 -> SnakesBoardPreset(
+            theme = theme,
+            ladders = FAST_64_LADDERS,
+            snakes = FAST_64_SNAKES,
+            targetSquare = 64,
+            gridSize = 8
+        )
+        com.example.ludo.SnakesGameMode.SHIELDS_BOOSTS -> forTheme(theme).copy(
+            boostTiles = BOOST_TILES,
+            shieldTiles = SHIELD_TILES
+        )
+    }
 }
 
 /**
- * Single source of truth for deterministic 10×10 boustrophedon (zig-zag) board coordinates.
- * Shared by the board tile renderer, snake/ladder art, and player token positioning.
- *
- * - Square 1   -> bottom-left `(rowFromTop = 9, col = 0)`
- * - Square 10  -> bottom-right `(rowFromTop = 9, col = 9)`
- * - Square 11  -> `(rowFromTop = 8, col = 9)` flowing leftward to Square 20 `(rowFromTop = 8, col = 0)`
- * - Square 100 -> top-left `(rowFromTop = 0, col = 0)`
+ * Single source of truth for deterministic boustrophedon (zig-zag) board coordinates
+ * for both 10×10 (`1..100`) and Fast 64 8×8 (`1..64`) boards.
  */
-fun squareToRowCol(square: Int): Pair<Int, Int> {
-    val clamped = square.coerceIn(1, 100)
+fun squareToRowCol(square: Int, gridSize: Int = 10): Pair<Int, Int> {
+    val g = if (gridSize == 8) 8 else 10
+    val maxSq = g * g
+    val clamped = square.coerceIn(1, maxSq)
     val zeroBased = clamped - 1
-    val rowFromBottom = zeroBased / 10          // 0 = bottom (1..10), 9 = top (91..100)
-    val rowFromTop = 9 - rowFromBottom          // 0 = top, 9 = bottom
-    val colInRow = zeroBased % 10
-    val col = if (rowFromBottom % 2 == 0) colInRow else (9 - colInRow)
+    val rowFromBottom = zeroBased / g
+    val rowFromTop = (g - 1) - rowFromBottom
+    val colInRow = zeroBased % g
+    val col = if (rowFromBottom % 2 == 0) colInRow else (g - 1 - colInRow)
     return rowFromTop to col
 }
 
 /** Alias delegating directly to [squareToRowCol] for backwards compatibility. */
-fun squareToGridCell(square: Int): Pair<Int, Int> = squareToRowCol(square)
+fun squareToGridCell(square: Int, gridSize: Int = 10): Pair<Int, Int> = squareToRowCol(square, gridSize)
 
 /**
- * Inverse lookup: visual `(row, col)` (0..9 from top-left) to board square `1..100`.
+ * Inverse lookup: visual `(row, col)` (0..gridSize-1 from top-left) to board square `1..gridSize^2`.
  */
-fun gridCellToSquare(row: Int, col: Int): Int {
-    val r = row.coerceIn(0, 9)
-    val c = col.coerceIn(0, 9)
-    val rowFromBottom = 9 - r
-    val colInRow = if (rowFromBottom % 2 == 0) c else 9 - c
-    return rowFromBottom * 10 + colInRow + 1
+fun gridCellToSquare(row: Int, col: Int, gridSize: Int = 10): Int {
+    val g = if (gridSize == 8) 8 else 10
+    val r = row.coerceIn(0, g - 1)
+    val c = col.coerceIn(0, g - 1)
+    val rowFromBottom = (g - 1) - r
+    val colInRow = if (rowFromBottom % 2 == 0) c else (g - 1 - c)
+    return rowFromBottom * g + colInRow + 1
 }
 
 @Immutable
@@ -325,6 +368,7 @@ data class SnakesRoomMeta(
     val hostUid: String = "",
     val maxPlayers: Int = 4,
     val mode: SnakesMode = SnakesMode.CLASSIC,
+    val gameMode: com.example.ludo.SnakesGameMode = com.example.ludo.SnakesGameMode.CLASSIC_100,
     val boardTheme: SnakesBoardTheme = SnakesBoardTheme.CLASSIC_MINT,
     val status: SnakesRoomStatus = SnakesRoomStatus.WAITING,
     val createdAt: Long = 0L,
@@ -339,6 +383,8 @@ data class SnakesRoomMeta(
 ) {
     val firstTurnModeEnum: com.example.games.FirstTurnMode
         get() = com.example.games.FirstTurnMode.fromWire(firstTurnMode)
+    val effectivePreset: SnakesBoardPreset
+        get() = SnakesBoardPresets.forGameMode(boardTheme, gameMode)
 }
 
 @Immutable
@@ -364,6 +410,7 @@ data class SnakesRoom(
     val meta: SnakesRoomMeta = SnakesRoomMeta(),
     val players: Map<String, SnakesPlayer> = emptyMap(),
     val positions: Map<String, Int> = emptyMap(),
+    val shields: Map<String, Int> = emptyMap(),
     val connectedUids: Set<String> = emptySet(),
     val game: SnakesGameState = SnakesGameState(),
     val reactions: Map<String, SnakesReaction> = emptyMap(),
@@ -378,7 +425,9 @@ data class SnakesRoom(
     val leftPlayers: List<SnakesPlayer>
         get() = orderedPlayers.filter { it.isLeft }
 
-    fun positionOf(uid: String): Int = (positions[uid] ?: 0).coerceIn(0, 100)
+    fun positionOf(uid: String): Int = (positions[uid] ?: 0).coerceIn(0, meta.gameMode.targetSquare)
+
+    fun shieldsOf(uid: String): Int = (shields[uid] ?: 0).coerceAtLeast(0)
 
     fun isLiveNow(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (meta.status == SnakesRoomStatus.CLOSED || meta.status == SnakesRoomStatus.FINISHED) return false
@@ -402,6 +451,7 @@ data class SnakesDiceEngineConfig(
 data class SnakesLobbyUiState(
     val selectedMaxPlayers: Int = 4,
     val selectedMode: SnakesMode = SnakesMode.CLASSIC,
+    val selectedGameMode: com.example.ludo.SnakesGameMode = com.example.ludo.SnakesGameMode.CLASSIC_100,
     val selectedTheme: SnakesBoardTheme = SnakesBoardTheme.CLASSIC_MINT,
     val joinCodeInput: String = "",
     val isBusy: Boolean = false,

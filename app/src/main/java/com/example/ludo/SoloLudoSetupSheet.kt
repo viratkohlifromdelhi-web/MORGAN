@@ -63,7 +63,7 @@ fun SoloLudoSetupSheet(
     var maxPlayers by remember { mutableIntStateOf(initialConfig.maxPlayers.coerceIn(2, 6)) }
     var selectedSeat by remember { mutableIntStateOf(initialConfig.humanSeat) }
     var selectedMode by remember { mutableStateOf(initialConfig.mode) }
-    var selectedGameMode by remember { mutableStateOf(initialConfig.gameMode) }
+    var selectedRules by remember { mutableStateOf(initialConfig.rules.normalized(initialConfig.maxPlayers)) }
 
     val availableSeats = remember(maxPlayers) { LudoEngine.seatOrderForMaxPlayers(maxPlayers) }
     val effectiveSeat = if (selectedSeat in availableSeats) selectedSeat else availableSeats.last()
@@ -266,55 +266,18 @@ fun SoloLudoSetupSheet(
                 }
             }
 
-            // 4. Ruleset: Classic vs Quick Ludo
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "GAME RULES",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textSecondary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    listOf(
-                        Triple(LudoGameMode.CLASSIC, "Classic", "Smart Dice • 4 to win"),
-                        Triple(LudoGameMode.QUICK, "Quick Ludo ⚡", "1 token out • 2 to win")
-                    ).forEach { (gMode, title, subtitle) ->
-                        val selected = selectedGameMode == gMode
-                        Surface(
-                            onClick = {
-                                FeedbackManager.playUiTap()
-                                selectedGameMode = gMode
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (selected) colors.primaryContainer else colors.surfaceElevated,
-                            border = if (selected) BorderStroke(1.5.dp, colors.primary) else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("solo_ludo_ruleset_${gMode.wire}")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (selected) colors.primary else colors.textPrimary
-                                )
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
+            // 4. House Rules Presets & Pill Toggles
+            LudoHouseRulesPanel(
+                rules = selectedRules,
+                maxPlayers = maxPlayers,
+                onRulesChanged = { next -> selectedRules = next.normalized(maxPlayers) },
+                onPresetSelected = { preset ->
+                    if (preset == LudoRulesPreset.TEAM_2V2) {
+                        maxPlayers = 4
                     }
+                    selectedRules = preset.toConfig(if (preset == LudoRulesPreset.TEAM_2V2) 4 else maxPlayers)
                 }
-            }
+            )
 
             Spacer(modifier = Modifier.height(2.dp))
 
@@ -326,16 +289,281 @@ fun SoloLudoSetupSheet(
                 },
                 icon = Icons.Rounded.PlayArrow,
                 onClick = {
+                    val finalRules = selectedRules.normalized(maxPlayers)
                     onLaunch(
                         LocalLudoConfig(
                             maxPlayers = maxPlayers,
                             humanSeat = effectiveSeat,
                             mode = selectedMode,
-                            gameMode = selectedGameMode
+                            gameMode = finalRules.legacyGameMode,
+                            rules = finalRules
                         )
                     )
                 },
                 modifier = Modifier.testTag("solo_ludo_launch_button")
+            )
+        }
+    }
+}
+
+/**
+ * Shared compact House Rules preset strip + pill toggles used by both [SoloLudoSetupSheet]
+ * and [LudoLobbyScreen]. Keeps >= 48.dp touch targets and Geist Mono micro-typography.
+ */
+@Composable
+fun LudoHouseRulesPanel(
+    rules: LudoRulesConfig,
+    maxPlayers: Int,
+    onRulesChanged: (LudoRulesConfig) -> Unit,
+    onPresetSelected: (LudoRulesPreset) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    val activePreset = remember(rules, maxPlayers) { rules.normalized(maxPlayers).matchingPreset() }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "HOUSE RULES",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = colors.textSecondary
+            )
+            Surface(
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    expanded = !expanded
+                },
+                shape = RoundedCornerShape(50),
+                color = colors.surfaceElevated,
+                modifier = Modifier
+                    .height(34.dp)
+                    .testTag("ludo_house_rules_expand")
+            ) {
+                Text(
+                    text = if (expanded) "HIDE ▲" else "CUSTOMIZE ▼",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.primary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        // 1-Tap Presets: Classic | Fast Blitz | Chaos Party | Team 2v2
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            LudoRulesPreset.entries.forEach { preset ->
+                val isSelected = activePreset == preset
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        onPresetSelected(preset)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isSelected) colors.primaryContainer else colors.surfaceElevated,
+                    border = if (isSelected) BorderStroke(1.5.dp, colors.primary) else null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("ludo_preset_${preset.wire}")
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (isSelected) colors.primary else colors.textPrimary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            rules.normalized(maxPlayers).summaryBadges().take(4).forEach { badge ->
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.hairline)
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                            fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        if (expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "DICE RNG",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DiceMode.entries.forEach { dMode ->
+                        RuleTogglePill(
+                            label = dMode.shortLabel,
+                            selected = rules.diceMode == dMode,
+                            onClick = { onRulesChanged(rules.copy(diceMode = dMode)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    RuleTogglePill(
+                        label = if (rules.tokensPerPlayer <= 2) "2 Tokens" else "4 Tokens",
+                        selected = rules.tokensPerPlayer <= 2,
+                        onClick = {
+                            onRulesChanged(rules.copy(tokensPerPlayer = if (rules.tokensPerPlayer <= 2) 4 else 2))
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    RuleTogglePill(
+                        label = if (rules.exitOnOneOrSix) "1 or 6 Exit" else "6 Only Exit",
+                        selected = rules.exitOnOneOrSix,
+                        onClick = { onRulesChanged(rules.copy(exitOnOneOrSix = !rules.exitOnOneOrSix)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    RuleTogglePill(
+                        label = if (rules.safeBlocks == SafeBlockMode.BLOCKADE) "Blockades ON" else "Passable Stack",
+                        selected = rules.safeBlocks == SafeBlockMode.BLOCKADE,
+                        onClick = {
+                            val next = if (rules.safeBlocks == SafeBlockMode.BLOCKADE) SafeBlockMode.PASSABLE else SafeBlockMode.BLOCKADE
+                            onRulesChanged(rules.copy(safeBlocks = next))
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    RuleTogglePill(
+                        label = if (rules.tripleSixRule == TripleSixRule.FORFEIT_TURN) "3×6 Skip" else "6→6→1–5",
+                        selected = rules.tripleSixRule == TripleSixRule.FORFEIT_TURN,
+                        onClick = {
+                            val next = if (rules.tripleSixRule == TripleSixRule.FORFEIT_TURN) TripleSixRule.BANNED else TripleSixRule.FORFEIT_TURN
+                            onRulesChanged(rules.copy(tripleSixRule = next))
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    RuleTogglePill(
+                        label = if (rules.bonusOnCapture) "Cut Bonus ON" else "No Cut Bonus",
+                        selected = rules.bonusOnCapture,
+                        onClick = { onRulesChanged(rules.copy(bonusOnCapture = !rules.bonusOnCapture)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    RuleTogglePill(
+                        label = if (rules.bonusOnHome) "Home Bonus ON" else "No Home Bonus",
+                        selected = rules.bonusOnHome,
+                        onClick = { onRulesChanged(rules.copy(bonusOnHome = !rules.bonusOnHome)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    RuleTogglePill(
+                        label = if (rules.finishMode == FinishMode.FIRST_ONLY) "1st Wins" else "All Ranks",
+                        selected = rules.finishMode == FinishMode.FIRST_ONLY,
+                        onClick = {
+                            val next = if (rules.finishMode == FinishMode.FIRST_ONLY) FinishMode.ALL_RANKS else FinishMode.FIRST_ONLY
+                            onRulesChanged(rules.copy(finishMode = next))
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    RuleTogglePill(
+                        label = "Shapes (CB)",
+                        selected = rules.colorblindShapes,
+                        onClick = { onRulesChanged(rules.copy(colorblindShapes = !rules.colorblindShapes)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (maxPlayers == 4) {
+                    RuleTogglePill(
+                        label = if (rules.teamMode2v2) "Team 2v2 ON (Opposite Seats)" else "Enable Team 2v2",
+                        selected = rules.teamMode2v2,
+                        onClick = { onRulesChanged(rules.copy(teamMode2v2 = !rules.teamMode2v2)) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RuleTogglePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    Surface(
+        onClick = {
+            FeedbackManager.playUiTap()
+            onClick()
+        },
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) colors.primaryContainer else colors.surfaceElevated,
+        border = BorderStroke(1.dp, if (selected) colors.primary else colors.hairline),
+        modifier = modifier.height(48.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = if (selected) colors.primary else colors.textSecondary,
+                maxLines = 1
             )
         }
     }

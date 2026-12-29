@@ -645,7 +645,8 @@ fun ModernRoomChatSheet(
                         ) {
                             itemsIndexed(
                                 items = presenceSnapshot.members,
-                                key = { _, m -> "presence_${m.uid}" }
+                                key = { _, m -> "presence_${m.uid}" },
+                                contentType = { _, _ -> "presence_pill" }
                             ) { _, member ->
                                 val ringColor = parseAccentColor(member.colorHex, emeraldTint)
                                 Surface(
@@ -750,7 +751,14 @@ fun ModernRoomChatSheet(
                         ) {
                             itemsIndexed(
                                 items = orderedReversed,
-                                key = { idx, m -> m.id.ifBlank { "msg_$idx" } }
+                                key = { idx, m -> m.id.ifBlank { "msg_$idx" } },
+                                contentType = { _, m ->
+                                    when {
+                                        m.isSystem -> "system"
+                                        m.stickerId.isNotBlank() || m.mediaUrl.isNotBlank() -> "media"
+                                        else -> "text"
+                                    }
+                                }
                             ) { idx, msg ->
                                 // In reverseLayout: index+1 is OLDER (above), index-1 is NEWER (below)
                                 val older = orderedReversed.getOrNull(idx + 1)
@@ -920,7 +928,8 @@ fun ModernRoomChatSheet(
                     ) {
                         itemsIndexed(
                             items = quickTaunts,
-                            key = { idx, t -> "taunt_${idx}_$t" }
+                            key = { idx, t -> "taunt_${idx}_$t" },
+                            contentType = { _, _ -> "quick_taunt_chip" }
                         ) { _, taunt ->
                             Surface(
                                 onClick = {

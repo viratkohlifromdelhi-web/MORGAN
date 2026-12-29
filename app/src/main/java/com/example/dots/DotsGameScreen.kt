@@ -134,7 +134,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -849,7 +849,7 @@ fun DotsGameScreen(
                     Text(
                         text = "${game.boxes.size}/${grid.totalBoxes}",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = GeistMonoFontFamily,
                             fontWeight = FontWeight.ExtraBold
                         ).withTabularDigits(),
                         color = boxCountInk
@@ -1155,9 +1155,9 @@ fun DotsGameScreen(
                                         Text(
                                             text = "#${idx + 1}",
                                             style = MaterialTheme.typography.labelLarge.copy(
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = GeistMonoFontFamily,
                                                 fontWeight = FontWeight.ExtraBold
-                                            ),
+                                            ).withTabularDigits(),
                                             color = if (idx == 0) colors.accentGold else colors.textSecondary
                                         )
                                         MorganSquircleAvatar(
@@ -1176,7 +1176,7 @@ fun DotsGameScreen(
                                         Text(
                                             text = "$score boxes",
                                             style = MaterialTheme.typography.labelLarge.copy(
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = GeistMonoFontFamily,
                                                 fontWeight = FontWeight.ExtraBold
                                             ).withTabularDigits(),
                                             color = player.color
@@ -1293,8 +1293,18 @@ fun DotsGameScreen(
         }
         AlertDialog(
             onDismissRequest = { showLeaveDialog = false },
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
-            title = { Text("Leave Dots & Boxes?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    "Leave Dots & Boxes?",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = DisplayFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textPrimary
+                )
+            },
             text = {
                 Text(
                     "If fewer than 2 players remain, this room will close.",
@@ -1376,12 +1386,15 @@ private fun DotsBoardCanvas(
         return Offset(pad + c * stepX, pad + r * stepY)
     }
 
+    val densityLocal = LocalDensity.current
+    val minEdgeHitPx = with(densityLocal) { 22.dp.toPx() }
+
     fun findClosestUnclaimedEdge(tap: Offset, boardPx: Float): String? {
         if (boardPx <= 0f) return null
         val pad = boardPx * 0.085f
         val usable = boardPx - pad * 2f
         val cellSize = usable / maxOf(grid.rows, grid.cols).toFloat()
-        val threshold = cellSize * 0.40f
+        val threshold = (cellSize * 0.46f).coerceAtLeast(minEdgeHitPx)
 
         var bestKey: String? = null
         var bestDist = threshold
@@ -1641,10 +1654,10 @@ private fun DotsBoardCanvas(
                 }
             }
             val animatedBoxSet = remember(animatedBoxes) { animatedBoxes.toSet() }
-            val densityLocal = LocalDensity.current
             val boxRimStroke = remember(densityLocal) { with(densityLocal) { Stroke(width = 1.dp.toPx()) } }
             val hatchStroke = remember(densityLocal) { with(densityLocal) { Stroke(width = 1.1.dp.toPx()) } }
-            val comboPulseStroke = remember(densityLocal) { with(densityLocal) { Stroke(width = 2.dp.toPx()) } }
+            val comboPulseStroke = remember(densityLocal) { with(densityLocal) { Stroke(width = 2.4.dp.toPx()) } }
+            val comboGlowStroke = remember(densityLocal) { with(densityLocal) { Stroke(width = 5.5.dp.toPx()) } }
 
             // Dynamic Claimed Boxes, Ink Edges & Beveled Metallic Studs Layer (reads Animatable States strictly in DrawScope)
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1733,23 +1746,33 @@ private fun DotsBoardCanvas(
                     }
                     drawContext.canvas.nativeCanvas.drawText(initial, cx, textY, monogramPaint)
 
-                    // Chain combo pulse ring + radial mini-sparks on newly claimed box
+                    // Chain combo pulse glow halo + crisp ring + radial mini-sparks on newly claimed box
                     if (isNewlyPopped && sparkProgress < 1f) {
                         val sparkAlpha = (1f - sparkProgress).coerceIn(0f, 1f)
-                        val pulseInset = inset * (1f - sparkProgress * 0.55f)
+                        val isMultiChain = animatedBoxSet.size >= 2
+                        val pulseInset = inset * (1f - sparkProgress * 0.65f)
+                        val glowColor = if (isMultiChain) Color(0xFFF59E0B) else ownerColor
                         drawRoundRect(
-                            color = ownerColor.copy(alpha = 0.55f * sparkAlpha),
+                            color = glowColor.copy(alpha = (if (isMultiChain) 0.34f else 0.22f) * sparkAlpha),
+                            topLeft = Offset(ptX(box.col) + pulseInset, ptY(box.row) + pulseInset),
+                            size = Size(stepX - pulseInset * 2f, stepY - pulseInset * 2f),
+                            cornerRadius = CornerRadius(cornerR * 1.15f, cornerR * 1.15f),
+                            style = comboGlowStroke
+                        )
+                        drawRoundRect(
+                            color = ownerColor.copy(alpha = 0.72f * sparkAlpha),
                             topLeft = Offset(ptX(box.col) + pulseInset, ptY(box.row) + pulseInset),
                             size = Size(stepX - pulseInset * 2f, stepY - pulseInset * 2f),
                             cornerRadius = CornerRadius(cornerR * 1.1f, cornerR * 1.1f),
                             style = comboPulseStroke
                         )
-                        val sparkDist = stepX * (0.18f + 0.40f * sparkProgress)
-                        for (k in 0 until 8) {
-                            val angle = (k * PI / 4.0).toFloat()
+                        val sparkDist = stepX * (0.18f + 0.42f * sparkProgress)
+                        val sparkCount = if (isMultiChain) 10 else 8
+                        for (k in 0 until sparkCount) {
+                            val angle = (k * (2.0 * PI / sparkCount)).toFloat()
                             drawCircle(
-                                color = ownerColor.copy(alpha = sparkAlpha),
-                                radius = (4.5f * (1f - sparkProgress * 0.5f)).coerceAtLeast(1.5f),
+                                color = (if (isMultiChain && k % 2 == 0) glowColor else ownerColor).copy(alpha = sparkAlpha),
+                                radius = (4.8f * (1f - sparkProgress * 0.45f)).coerceAtLeast(1.6f),
                                 center = Offset(cx + cos(angle) * sparkDist, cy + sin(angle) * sparkDist)
                             )
                         }
@@ -2106,7 +2129,17 @@ private fun DotsInGameChatOverlay(
                                 }
                             }
                         } else {
-                            items(reversedMessages, key = { it.id }) { msg ->
+                            items(
+                                items = reversedMessages,
+                                key = { it.id },
+                                contentType = { msg ->
+                                    when {
+                                        msg.isSystem || msg.senderUid == "system" || msg.senderUid.isBlank() -> "system"
+                                        msg.stickerId.isNotBlank() -> "sticker"
+                                        else -> "text"
+                                    }
+                                }
+                            ) { msg ->
                                 val isMine = msg.senderUid == currentUserId
                                 if (msg.isSystem || msg.senderUid == "system" || msg.senderUid.isBlank()) {
                                     Box(
@@ -2243,7 +2276,7 @@ private fun DotsInGameChatOverlay(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(KineticStickerPack.all.take(10), key = { it.id }) { st ->
+                        items(KineticStickerPack.all.take(10), key = { it.id }, contentType = { "sticker_chip" }) { st ->
                             Box(
                                 modifier = Modifier
                                     .size(64.dp)
@@ -2279,7 +2312,7 @@ private fun DotsInGameChatOverlay(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(gameEmojis, key = { it }) { emoji ->
+                        items(gameEmojis, key = { it }, contentType = { "emoji_chip" }) { emoji ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()
@@ -2294,7 +2327,7 @@ private fun DotsInGameChatOverlay(
                                 }
                             }
                         }
-                        items(DOTS_QUICK_BANTER, key = { it }) { banter ->
+                        items(DOTS_QUICK_BANTER, key = { it }, contentType = { "banter_chip" }) { banter ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()
@@ -2463,6 +2496,7 @@ private fun DotsInviteFriendSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -2480,7 +2514,7 @@ private fun DotsInviteFriendSheet(
                     .fillMaxWidth()
                     .height(300.dp)
             ) {
-                items(friends.take(25), key = { it.uid.ifBlank { it.id } }) { user ->
+                items(friends.take(25), key = { it.uid.ifBlank { it.id } }, contentType = { "invite_friend_row" }) { user ->
                     val targetUid = user.uid.ifBlank { user.id }
                     val matchingDm = availableChats.firstOrNull { !it.isGroup && targetUid in it.participantIds }
                     Surface(
@@ -2720,7 +2754,7 @@ private fun DotsPlayerScorePod(
                 Text(
                     text = "$score",
                     style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = GeistMonoFontFamily,
                         fontWeight = FontWeight.ExtraBold
                     ).withTabularDigits(),
                     color = player.color

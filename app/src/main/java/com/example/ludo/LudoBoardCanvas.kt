@@ -266,6 +266,9 @@ fun LudoBoardCanvas(
     offlineAiSeats: Set<Int> = emptySet(),
     onMotionChanged: (Boolean) -> Unit = {},
     pauseIdleAnimations: Boolean = false,
+    rules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
+    instantTapMove: Boolean = false,
+    showColorblindShapes: Boolean = rules.colorblindShapes,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -275,6 +278,12 @@ fun LudoBoardCanvas(
     val layoutDirection = LocalLayoutDirection.current
     val reducedMotion = LocalReducedMotion.current
     val rotationSteps = mySeatCorner.mod(4)
+    val effectiveMoveSeat = if (mySeat != null) {
+        LudoEngine.effectiveControllableSeat(game.tokens, mySeat, game.finishOrder, rules, isSixPlayer = false)
+    } else null
+    var previewTokenIdx by remember(game.seq, game.diceValue, effectiveMoveSeat, isMyMovePhase) {
+        mutableStateOf<Int?>(null)
+    }
 
     LaunchedEffect(context) {
         GameSoundEngine.warmUp(context)
@@ -1174,20 +1183,22 @@ fun LudoBoardCanvas(
                         val targetPt = LudoEngine.tokenBoardCenter(mySeat, tokenIdx, targetStep)
                         val targetCenter = transformGridOffset(targetPt.colF, targetPt.rowF, rotationSteps, cell)
 
+                        val isPreviewed = previewTokenIdx == tokenIdx
                         val willCapture = LudoEngine.findCapturableOpponent(
                             tokens = game.tokens,
-                            movingSeat = mySeat,
+                            movingSeat = effectiveMoveSeat ?: mySeat,
                             targetStep = targetStep,
-                            shieldedSeats = shieldedSeats
+                            shieldedSeats = shieldedSeats,
+                            rules = rules
                         ) != null
                         val willReachHome = targetStep == LudoEngine.HOME_STEP
-                        val targetGlobal = LudoEngine.toGlobalOuterIndex(mySeat, targetStep)
+                        val targetGlobal = LudoEngine.toGlobalOuterIndex(effectiveMoveSeat ?: mySeat, targetStep)
                         val willLandSafeStar = targetGlobal != null && targetGlobal in LudoEngine.STAR_GLOBAL_INDICES
 
                         // Curved dotted guide arc from source tile center to destination tile center when piece is on track
-                        if (fromStep >= LudoEngine.START_STEP) {
+                        if (fromStep >= LudoEngine.START_STEP && (previewTokenIdx == null || isPreviewed)) {
                             val midX = (fromCenter.x + targetCenter.x) * 0.5f
-                            val midY = (fromCenter.y + targetCenter.y) * 0.5f - cell * 0.55f
+                            val midY = (fromCenter.y + targetCenter.y) * 0.5f - cell * (if (isPreviewed) 0.72f else 0.55f)
                             val arcPath = Path().apply {
                                 moveTo(fromCenter.x, fromCenter.y)
                                 quadraticTo(midX, midY, targetCenter.x, targetCenter.y)
@@ -1195,13 +1206,14 @@ fun LudoBoardCanvas(
                             val arcColor = when {
                                 willCapture -> Color(0xFFFF4D5A)
                                 willReachHome || willLandSafeStar -> Color(0xFFFFD166)
+                                isPreviewed -> Color(0xFFFFFFFF)
                                 else -> seatPal.primary
                             }
                             drawPath(
                                 path = arcPath,
-                                color = arcColor.copy(alpha = 0.52f + 0.22f * pulseProgress.value),
+                                color = arcColor.copy(alpha = if (isPreviewed) 0.92f else (0.52f + 0.22f * pulseProgress.value)),
                                 style = Stroke(
-                                    width = cell * 0.065f,
+                                    width = cell * (if (isPreviewed) 0.095f else 0.065f),
                                     cap = StrokeCap.Round,
                                     pathEffect = dashEffect
                                 )
@@ -1614,11 +1626,75 @@ fun LudoBoardCanvas(
                                         indication = null
                                     ) {
                                         GameHaptics.onLineOrMove(latestView)
+                                        previewTokenIdx = null
                                         latestOnTokenTapped(tokenIdx)
                                     }
                                     .semantics {
                                         contentDescription = "Move token ${tokenIdx + 1} to destination"
                                     }
+                            )
+                        }
+                    }
+
+                    // Floating tap-to-preview destination pill badge ("CAPTURE!", "SAFE ★", "HOME!")
+                    val pIdx = previewTokenIdx
+                    if (pIdx != null && pIdx in validSet) {
+                        val moveSeat = effectiveMoveSeat ?: mySeat
+                        val pFrom = seatTokens.getOrElse(pIdx) { LudoEngine.BASE_STEP }
+                        val pTarget = if (pFrom == LudoEngine.BASE_STEP) LudoEngine.START_STEP else pFrom + game.diceValue
+                        val pCenter = transformGridOffset(
+                            LudoEngine.tokenBoardCenter(moveSeat, pIdx, pTarget).colF,
+                            LudoEngine.tokenBoardCenter(moveSeat, pIdx, pTarget).rowF,
+                            rotationSteps,
+                            cellPx
+                        )
+                        val pCapture = LudoEngine.findCapturableOpponent(
+                            tokens = game.tokens,
+                            movingSeat = moveSeat,
+                            targetStep = pTarget,
+                            shieldedSeats = shieldedSeats,
+                            rules = rules
+                        ) != null
+                        val pHome = pTarget == LudoEngine.HOME_STEP
+                        val pGlobal = LudoEngine.toGlobalOuterIndex(moveSeat, pTarget)
+                        val pSafe = pGlobal != null && pGlobal in LudoEngine.STAR_GLOBAL_INDICES
+                        val (badgeText, badgeBg) = when {
+                            pCapture -> "CAPTURE!" to Color(0xFFD71921)
+                            pHome -> "HOME!" to Color(0xFFB45309)
+                            pSafe -> "SAFE ★" to Color(0xFF0F766E)
+                            else -> "TAP TO MOVE" to Color(0xFF18181D)
+                        }
+                        val pillHalfW = with(density) { 44.dp.toPx() }
+                        val pillLift = with(density) { 30.dp.toPx() }
+                        val dotConfirm = remember { MutableInteractionSource() }
+                        androidx.compose.material3.Surface(
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                            color = badgeBg,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.85f)),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        (pCenter.x - pillHalfW).roundToInt().coerceAtLeast(4),
+                                        (pCenter.y - pillLift).roundToInt().coerceAtLeast(4)
+                                    )
+                                }
+                                .zIndex(40f)
+                                .clickable(interactionSource = dotConfirm, indication = null) {
+                                    GameHaptics.onLineOrMove(latestView)
+                                    previewTokenIdx = null
+                                    latestOnTokenTapped(pIdx)
+                                }
+                        ) {
+                            androidx.compose.material3.Text(
+                                text = badgeText,
+                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
                     }
@@ -1669,6 +1745,12 @@ fun LudoBoardCanvas(
                                 indication = null
                             ) {
                                 if (isSelectable) {
+                                    if (!instantTapMove && validSet.size > 1 && previewTokenIdx != placement.tokenIdx) {
+                                        GameHaptics.onLineOrMove(latestView)
+                                        previewTokenIdx = placement.tokenIdx
+                                        return@clickable
+                                    }
+                                    previewTokenIdx = null
                                     GameHaptics.onLineOrMove(latestView)
                                 }
                                 latestOnTokenTapped(placement.tokenIdx)
@@ -1732,6 +1814,27 @@ fun LudoBoardCanvas(
                                 alphaProvider = alphaProv,
                                 shadowScaleMultProvider = shadowProv
                             )
+                        }
+                        if (showColorblindShapes) {
+                            val badgeSizeDp = maxOf(10.dp, cellDp * 0.42f)
+                            val badgeHalfPx = with(density) { badgeSizeDp.toPx() } * 0.5f
+                            Canvas(
+                                modifier = Modifier
+                                    .offset {
+                                        IntOffset(
+                                            (placement.center.x - badgeHalfPx).roundToInt(),
+                                            (placement.center.y - badgeHalfPx * 0.55f).roundToInt()
+                                        )
+                                    }
+                                    .size(badgeSizeDp)
+                                    .zIndex(28f + yDepthBias)
+                            ) {
+                                drawLudoColorblindMicroShape(
+                                    seat = placement.seat,
+                                    center = Offset(size.width * 0.5f, size.height * 0.5f),
+                                    radius = size.minDimension * 0.36f
+                                )
+                            }
                         }
                     }
                 }
@@ -3358,6 +3461,71 @@ fun LudoTopBarEmblem(
                 radius = w * 0.11f,
                 center = Offset(w * 0.88f, h * 0.14f)
             )
+        }
+    }
+}
+
+private val cbMicroPath = Path()
+
+/**
+ * Embossed high-contrast colorblind micro-shape per seat (`0..5`):
+ * 0 = Dot, 1 = Triangle, 2 = Diamond, 3 = Square, 4 = Star, 5 = Ring.
+ * Zero per-frame allocation (reuses module path only on Compose UI thread).
+ */
+internal fun DrawScope.drawLudoColorblindMicroShape(
+    seat: Int,
+    center: Offset,
+    radius: Float,
+    color: Color = Color.White,
+    outlineColor: Color = Color(0xCC0D0D0F)
+) {
+    val r = radius.coerceAtLeast(1.5f)
+    when (seat.mod(6)) {
+        0 -> {
+            drawCircle(color = outlineColor, radius = r * 1.15f, center = center)
+            drawCircle(color = color, radius = r * 0.78f, center = center)
+        }
+        1 -> {
+            cbMicroPath.reset()
+            cbMicroPath.moveTo(center.x, center.y - r)
+            cbMicroPath.lineTo(center.x + r * 0.92f, center.y + r * 0.75f)
+            cbMicroPath.lineTo(center.x - r * 0.92f, center.y + r * 0.75f)
+            cbMicroPath.close()
+            drawPath(cbMicroPath, color = color)
+            drawPath(cbMicroPath, color = outlineColor, style = Stroke(width = (r * 0.25f).coerceAtLeast(0.8f)))
+        }
+        2 -> {
+            cbMicroPath.reset()
+            cbMicroPath.moveTo(center.x, center.y - r * 1.05f)
+            cbMicroPath.lineTo(center.x + r * 0.95f, center.y)
+            cbMicroPath.lineTo(center.x, center.y + r * 1.05f)
+            cbMicroPath.lineTo(center.x - r * 0.95f, center.y)
+            cbMicroPath.close()
+            drawPath(cbMicroPath, color = color)
+            drawPath(cbMicroPath, color = outlineColor, style = Stroke(width = (r * 0.25f).coerceAtLeast(0.8f)))
+        }
+        3 -> {
+            val s = r * 1.5f
+            val tl = Offset(center.x - s * 0.5f, center.y - s * 0.5f)
+            drawRect(color = color, topLeft = tl, size = Size(s, s))
+            drawRect(color = outlineColor, topLeft = tl, size = Size(s, s), style = Stroke(width = (r * 0.25f).coerceAtLeast(0.8f)))
+        }
+        4 -> {
+            cbMicroPath.reset()
+            for (i in 0 until 10) {
+                val ang = -PI / 2.0 + i * PI / 5.0
+                val rad = if (i % 2 == 0) r * 1.08f else r * 0.48f
+                val px = center.x + cos(ang).toFloat() * rad
+                val py = center.y + sin(ang).toFloat() * rad
+                if (i == 0) cbMicroPath.moveTo(px, py) else cbMicroPath.lineTo(px, py)
+            }
+            cbMicroPath.close()
+            drawPath(cbMicroPath, color = color)
+            drawPath(cbMicroPath, color = outlineColor, style = Stroke(width = (r * 0.22f).coerceAtLeast(0.75f)))
+        }
+        else -> {
+            drawCircle(color = outlineColor, radius = r * 1.02f, center = center, style = Stroke(width = (r * 0.55f).coerceAtLeast(1.2f)))
+            drawCircle(color = color, radius = r * 0.92f, center = center, style = Stroke(width = (r * 0.34f).coerceAtLeast(0.9f)))
         }
     }
 }

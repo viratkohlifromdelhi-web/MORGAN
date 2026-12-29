@@ -833,7 +833,7 @@ fun SnakesGameScreen(
             waitFrames++
         }
         val boardF = boardSizePx.coerceAtLeast(360).toFloat()
-        val cellPx = boardF / 10f
+        val cellPx = boardF / meta.gameMode.gridSize.toFloat()
 
         lastAnimatedRollId = roll.rollId
         isAnimatingTurn = true
@@ -871,7 +871,7 @@ fun SnakesGameScreen(
                     GameSoundEngine.play(GameSoundEngine.GameSfxCue.SNAKE_SLIDE, isRemote = !isMyRoll)
                     if (isMyRoll) GameHaptics.onMajorEvent(latestView)
                 }
-                roll.finalPos == 100 -> {
+                roll.finalPos == meta.gameMode.targetSquare -> {
                     GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_HOME, isRemote = !isMyRoll)
                     if (isMyRoll) GameHaptics.onMajorEvent(latestView)
                 }
@@ -890,7 +890,7 @@ fun SnakesGameScreen(
             if (square <= 0) {
                 return Offset(cellPx * 0.5f, boardF - cellPx * 0.08f) to 1.0f
             }
-            val center = SnakesBoardGeometry.squareCenterPx(square, boardF)
+            val center = SnakesBoardGeometry.squareCenterPx(square, boardF, meta.gameMode.gridSize)
             val occupants = latestRoom.orderedPlayers.filter { p ->
                 if (p.isLeft) return@filter false
                 val pPos = if (p.uid == moverUid) square else (displayedPositions[p.uid] ?: latestRoom.positionOf(p.uid))
@@ -1028,7 +1028,7 @@ fun SnakesGameScreen(
                     val (endPt, endScale) = if (isFinalWalkStep && !hasFollowUpSlideOrClimb) {
                         slotForSquare(targetSq, roll.rollerUid)
                     } else {
-                        SnakesBoardGeometry.squareCenterPx(targetSq, boardF) to 1.0f
+                        SnakesBoardGeometry.squareCenterPx(targetSq, boardF, meta.gameMode.gridSize) to 1.0f
                     }
                     val stepDurationMs = if (isUnlockFirstStep && stepIdx == 0) {
                         if (isRollerOfflineAi) 175 else 270
@@ -1057,7 +1057,7 @@ fun SnakesGameScreen(
                     displayedPositions[roll.rollerUid] = targetSq
 
                     if (isFinalWalkStep && !hasFollowUpSlideOrClimb && roll.bumpedVictimUid.isBlank()) {
-                        if (roll.finalPos == 100) {
+                        if (roll.finalPos == meta.gameMode.targetSquare) {
                             GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_HOME, isRemote = !isMyRoll)
                             if (isMyRoll) GameHaptics.onMajorEvent(latestView)
                         } else if (roll.fromPos == 0 && roll.finalPos == 1) {
@@ -1071,7 +1071,7 @@ fun SnakesGameScreen(
                 }
 
                 if (roll.eventType == SnakesEventType.OVERSHOOT) {
-                    displayedTickerText = "$rollerName needs exact ${100 - roll.fromPos} to win!"
+                    displayedTickerText = "$rollerName needs exact ${meta.gameMode.targetSquare - roll.fromPos} to win!"
                     displayedEventType = SnakesEventType.OVERSHOOT
                     FeedbackManager.playInvalidAction()
                     delay(460L)
@@ -1082,9 +1082,9 @@ fun SnakesGameScreen(
                 // --------------------------------------------------------------------------------
                 when (roll.eventType) {
                     SnakesEventType.LADDER -> {
-                        val ladderBaseCenter = SnakesBoardGeometry.squareCenterPx(roll.walkEndPos, boardF)
+                        val ladderBaseCenter = SnakesBoardGeometry.squareCenterPx(roll.walkEndPos, boardF, meta.gameMode.gridSize)
                         val (finalPt, finalScale) = slotForSquare(roll.finalPos, roll.rollerUid)
-                        val finalOffsetFromCenter = finalPt - SnakesBoardGeometry.squareCenterPx(roll.finalPos, boardF)
+                        val finalOffsetFromCenter = finalPt - SnakesBoardGeometry.squareCenterPx(roll.finalPos, boardF, meta.gameMode.gridSize)
 
                         activeMotionSegment = SnakesMotionSegment.LadderBaseWait(
                             uid = roll.rollerUid,
@@ -1132,7 +1132,7 @@ fun SnakesGameScreen(
                                 sparkleAnim.animateTo(1f, tween(durationMillis = 520, easing = easeInOutCubic))
                             }
                         }
-                        if (roll.finalPos == 100) {
+                        if (roll.finalPos == meta.gameMode.targetSquare) {
                             GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_HOME, isRemote = !isMyRoll)
                             if (isMyRoll) GameHaptics.onMajorEvent(latestView)
                         }
@@ -1151,9 +1151,9 @@ fun SnakesGameScreen(
                     }
 
                     SnakesEventType.SNAKE -> {
-                        val snakeHeadCenter = SnakesBoardGeometry.squareCenterPx(roll.walkEndPos, boardF)
+                        val snakeHeadCenter = SnakesBoardGeometry.squareCenterPx(roll.walkEndPos, boardF, meta.gameMode.gridSize)
                         val (finalPt, finalScale) = slotForSquare(roll.finalPos, roll.rollerUid)
-                        val finalOffsetFromCenter = finalPt - SnakesBoardGeometry.squareCenterPx(roll.finalPos, boardF)
+                        val finalOffsetFromCenter = finalPt - SnakesBoardGeometry.squareCenterPx(roll.finalPos, boardF, meta.gameMode.gridSize)
 
                         // Brief 180ms pause at snake head so players register the bite before sliding
                         activeMotionSegment = SnakesMotionSegment.LadderBaseWait(
@@ -1235,6 +1235,42 @@ fun SnakesGameScreen(
                         delay(240L)
                     }
 
+                    SnakesEventType.BOOST -> {
+                        displayedTickerText = "⚡ +2 Boost! ${roll.walkEndPos} → ${roll.finalPos}"
+                        displayedEventType = SnakesEventType.BOOST
+                        activeBurstSpec = TileBurstSpec(square = roll.finalPos, isLadder = true)
+                        burstAnim.snapTo(0f)
+                        burstAnim.animateTo(1f, tween(durationMillis = 360, easing = FastOutSlowInEasing))
+                        displayedPositions[roll.rollerUid] = roll.finalPos
+                        activeMotionSegment = null
+                        activeBurstSpec = null
+                        delay(110L)
+                    }
+
+                    SnakesEventType.SHIELD_PICKUP -> {
+                        displayedTickerText = "🛡 Shield gained at Sq ${roll.finalPos}!"
+                        displayedEventType = SnakesEventType.SHIELD_PICKUP
+                        activeBurstSpec = TileBurstSpec(square = roll.finalPos, isLadder = true)
+                        burstAnim.snapTo(0f)
+                        burstAnim.animateTo(1f, tween(durationMillis = 320, easing = FastOutSlowInEasing))
+                        displayedPositions[roll.rollerUid] = roll.finalPos
+                        activeMotionSegment = null
+                        activeBurstSpec = null
+                        delay(100L)
+                    }
+
+                    SnakesEventType.SHIELD_BLOCK -> {
+                        displayedTickerText = "🛡 Shield blocked snake at Sq ${roll.walkEndPos}!"
+                        displayedEventType = SnakesEventType.SHIELD_BLOCK
+                        activeBurstSpec = TileBurstSpec(square = roll.walkEndPos, isLadder = false)
+                        burstAnim.snapTo(0f)
+                        burstAnim.animateTo(1f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+                        displayedPositions[roll.rollerUid] = roll.finalPos
+                        activeMotionSegment = null
+                        activeBurstSpec = null
+                        delay(160L)
+                    }
+
                     else -> {
                         activeMotionSegment = null
                     }
@@ -1248,8 +1284,8 @@ fun SnakesGameScreen(
                     if (isMyRoll) GameHaptics.onMajorEvent(latestView)
                     displayedTickerText = "💥 $rollerName bumped $victimName to Sq ${roll.bumpedToPos}!"
                     displayedEventType = SnakesEventType.BUMP
-                    if (victimFromSq in 1..100 && roll.bumpedToPos in 1..100 && victimFromSq != roll.bumpedToPos) {
-                        val vStart = SnakesBoardGeometry.squareCenterPx(victimFromSq, boardF)
+                    if (victimFromSq in 1..meta.gameMode.targetSquare && roll.bumpedToPos in 1..meta.gameMode.targetSquare && victimFromSq != roll.bumpedToPos) {
+                        val vStart = SnakesBoardGeometry.squareCenterPx(victimFromSq, boardF, meta.gameMode.gridSize)
                         val (vEnd, vScale) = slotForSquare(roll.bumpedToPos, roll.bumpedVictimUid)
                         activeMotionSegment = SnakesMotionSegment.ReturnGlide(
                             uid = roll.bumpedVictimUid,
@@ -1573,8 +1609,8 @@ fun SnakesGameScreen(
                         }
                         .testTag("snakes_board_canvas")
                 ) {
-                    val boardBitmap = remember(boardSizePx, effectiveTheme) {
-                        if (boardSizePx > 0) SnakesBoardCache.getOrRender(boardSizePx, effectiveTheme) else null
+                    val boardBitmap = remember(boardSizePx, effectiveTheme, meta.gameMode) {
+                        if (boardSizePx > 0) SnakesBoardCache.getOrRender(boardSizePx, effectiveTheme, meta.gameMode) else null
                     }
                     // Static Board RenderNode — isolated from dynamic pawn/sparkle frames
                     Canvas(
@@ -1608,14 +1644,14 @@ fun SnakesGameScreen(
                     // Dynamic Gameplay Overlay Canvas (all Animatable/infinite reads happen strictly inside DrawScope!)
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val bSize = size.minDimension
-                        val cell = bSize / 10f
+                        val cell = bSize / meta.gameMode.gridSize.toFloat()
                         val localHaloPulse = localHaloPulseState.value
                         val movingUid = activeMotionSegment?.uid
 
                         // Golden ladder glow ring OR crimson snake bite pulse
                         activeBurstSpec?.let { burst ->
                             val burstT = burstAnim.value.coerceIn(0f, 1f)
-                            val center = SnakesBoardGeometry.squareCenterPx(burst.square, bSize)
+                            val center = SnakesBoardGeometry.squareCenterPx(burst.square, bSize, meta.gameMode.gridSize)
                             val ringColor = if (burst.isLadder) Color(0xFFFFD166) else Color(0xFFE63946)
                             val radius = cell * (0.34f + burstT * 0.42f)
                             val alpha = (1f - burstT * 0.75f).coerceIn(0.15f, 0.9f)
@@ -1656,13 +1692,13 @@ fun SnakesGameScreen(
                             }
                         }
 
-                        // Group stationary on-board pawns (`pos in 1..100`) by square; removed (LEFT) players vanish completely
+                        // Group stationary on-board pawns (`pos in 1..meta.gameMode.targetSquare`) by square; removed (LEFT) players vanish completely
                         val stationaryBySquare = linkedMapOf<Int, MutableList<SnakesPlayer>>()
                         orderedPlayers.forEach { p ->
                             if (p.isLeft) return@forEach
                             if (movingUid == p.uid) return@forEach
                             val pos = displayedPositions[p.uid] ?: room.positionOf(p.uid)
-                            if (pos in 1..100) {
+                            if (pos in 1..meta.gameMode.targetSquare) {
                                 stationaryBySquare.getOrPut(pos) { mutableListOf() }.add(p)
                             }
                         }
@@ -1671,8 +1707,8 @@ fun SnakesGameScreen(
                         orderedPlayers.forEach { p ->
                             if (!p.isLeft && !isFinished && game.turnUid == p.uid && movingUid != p.uid) {
                                 val pos = displayedPositions[p.uid] ?: room.positionOf(p.uid)
-                                if (pos in 1..100) {
-                                    val center = SnakesBoardGeometry.squareCenterPx(pos, bSize)
+                                if (pos in 1..meta.gameMode.targetSquare) {
+                                    val center = SnakesBoardGeometry.squareCenterPx(pos, bSize, meta.gameMode.gridSize)
                                     drawCircle(
                                         color = p.seatEnum.accentColor.copy(alpha = 0.30f),
                                         radius = cell * 0.44f,
@@ -1684,7 +1720,7 @@ fun SnakesGameScreen(
 
                         // Render stationary 3D sculpted pawns in multi-seat clusters (up to 6P) with pulsing local-player halo
                         stationaryBySquare.forEach { (sq, group) ->
-                            val baseCenter = SnakesBoardGeometry.squareCenterPx(sq, bSize)
+                            val baseCenter = SnakesBoardGeometry.squareCenterPx(sq, bSize, meta.gameMode.gridSize)
                             val count = group.size
                             val positioned = group.mapIndexed { idx, player ->
                                 val (slotOffset, slotScale) = SnakesBoardGeometry.pawnSlotLayout(idx, count, cell)
@@ -2532,6 +2568,8 @@ private fun SnakesStatusTicker(
     val colors = MorganTheme.colors
     val accent = when (eventType) {
         SnakesEventType.LADDER -> Color(0xFF315DA8) // cobalt: upward move
+        SnakesEventType.BOOST -> Color(0xFFD97706) // amber: +2 forward boost
+        SnakesEventType.SHIELD_PICKUP, SnakesEventType.SHIELD_BLOCK -> Color(0xFF0891B2) // cyan: snake shield
         SnakesEventType.SNAKE, SnakesEventType.TRIPLE_ONE, SnakesEventType.TRIPLE_SIX -> Color(0xFFD94836)
         SnakesEventType.BUMP, SnakesEventType.BOUNCE, SnakesEventType.LOCKED_NEED_ONE -> Color(0xFFC28A19)
         else -> Color(0xFF315DA8)

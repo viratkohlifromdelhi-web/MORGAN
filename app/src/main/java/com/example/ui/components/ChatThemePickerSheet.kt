@@ -205,7 +205,8 @@ fun ChatThemePickerSheet(
             ) {
                 items(
                     items = MorganChatTheme.entries,
-                    key = { it.name }
+                    key = { it.name },
+                    contentType = { "chat_theme_card" }
                 ) { option ->
                     ThemeGalleryCard(
                         option = option,

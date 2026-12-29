@@ -75,7 +75,7 @@ import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import com.example.ui.components.NothingMatrixLoader
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -666,7 +666,14 @@ fun LudoGameScreen(
         }
     }
 
-    // Recompute legal moves whenever turn phase, dice, tokens, or input lock changes (never stale emptyList!)
+    val activeRules = boardState.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC
+    var instantTapMove by remember { mutableStateOf(false) }
+    var showColorblindShapes by remember(activeRules.colorblindShapes, boardState.isSixPlayerBoard) {
+        mutableStateOf(activeRules.colorblindShapes || boardState.isSixPlayerBoard)
+    }
+    var showDiceLogDrawer by remember { mutableStateOf(false) }
+
+    // Recompute legal moves whenever turn phase, dice, tokens, rules, or input lock changes (never stale emptyList!)
     val validTokenIndices = remember(
         game.seq,
         game.actionSeq,
@@ -675,14 +682,18 @@ fun LudoGameScreen(
         game.phase,
         game.diceValue,
         isMyMovePhase,
-        boardState.isSixPlayerBoard
+        boardState.isSixPlayerBoard,
+        activeRules,
+        boardState.leftSeats
     ) {
         if (isMyMovePhase && effectiveSeat != null) {
             LudoEngine.getValidTokenIndices(
                 game = game,
                 seat = effectiveSeat,
                 dice = game.diceValue,
-                isSixPlayer = boardState.isSixPlayerBoard
+                isSixPlayer = boardState.isSixPlayerBoard,
+                rules = activeRules,
+                excludedSeats = boardState.leftSeats
             )
         } else {
             emptyList()
@@ -1036,6 +1047,8 @@ fun LudoGameScreen(
                             onDirectRollDice = { face -> onRollDice(face) },
                             onTokenTapped = onTokenTapped,
                             onTapPlayer = handleTapLudoPlayer,
+                            instantTapMove = instantTapMove,
+                            showColorblindShapes = showColorblindShapes,
                             statusTickerContent = {
                                 LudoOutOfBoardStatusTicker(
                                     boardState = boardState,
@@ -1070,6 +1083,8 @@ fun LudoGameScreen(
                             game = game,
                             mySeat = effectiveSeat,
                             mySeatCorner = mySeatCorner,
+                            instantTapMove = instantTapMove,
+                            showColorblindShapes = showColorblindShapes,
                             isMyRollPhase = isMyRollPhase,
                             isMyMovePhase = isMyMovePhase,
                             validTokenIndices = validTokenIndices,
@@ -1303,6 +1318,8 @@ fun LudoGameScreen(
                     onBubbleTapped = handleBubbleTapped,
                     isRoomHost = isRoomHost,
                     onTapPlayer = handleTapLudoPlayer,
+                    instantTapMove = instantTapMove,
+                    showColorblindShapes = showColorblindShapes,
                     statusTickerContent = {
                         LudoOutOfBoardStatusTicker(
                             boardState = boardState,
@@ -1625,6 +1642,8 @@ fun LudoGameScreen(
                         onDirectRollDice = { face -> onRollDice(face) },
                         onTokenTapped = onTokenTapped,
                         onTapPlayer = handleTapLudoPlayer,
+                        instantTapMove = instantTapMove,
+                        showColorblindShapes = showColorblindShapes,
                         statusTickerContent = {
                             LudoOutOfBoardStatusTicker(
                                 boardState = boardState,
@@ -1658,6 +1677,8 @@ fun LudoGameScreen(
                         game = game,
                         mySeat = effectiveSeat,
                         mySeatCorner = mySeatCorner,
+                        instantTapMove = instantTapMove,
+                        showColorblindShapes = showColorblindShapes,
                         isMyRollPhase = isMyRollPhase,
                         isMyMovePhase = isMyMovePhase,
                         validTokenIndices = validTokenIndices,
@@ -1801,11 +1822,7 @@ fun LudoGameScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        color = NoirGradientAmber,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    NothingMatrixLoader(sizeDp = 14.dp)
                     Text(
                         text = "Reconnecting… Tap to refresh",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
@@ -1813,6 +1830,28 @@ fun LudoGameScreen(
                     )
                 }
             }
+        }
+
+        // Compact Rule Badges + Endgame/Drought Hints + Collapsible Dice Log Drawer
+        if (!isMatchFinished && !isChatExpanded) {
+            LudoDiceLogAndHintsOverlay(
+                game = game,
+                boardState = boardState,
+                rules = activeRules,
+                mySeat = effectiveSeat,
+                effectiveUid = effectiveUid,
+                instantTapMove = instantTapMove,
+                showColorblindShapes = showColorblindShapes,
+                expanded = showDiceLogDrawer,
+                onToggleExpanded = { showDiceLogDrawer = !showDiceLogDrawer },
+                onToggleInstantTap = { instantTapMove = !instantTapMove },
+                onToggleShapes = { showColorblindShapes = !showColorblindShapes },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .safeCutoutTopPadding(extraTop = 8.dp)
+                    .padding(top = 50.dp, end = 8.dp)
+                    .zIndex(22f)
+            )
         }
 
         // Non-destructive top debug banner on any RTDB read/write error (keeps player inside match)
@@ -2126,10 +2165,9 @@ private fun LudoRoomStatusPlaceholder(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("ludo_room_loading_spinner")
+                        NothingMatrixLoader(
+                            sizeDp = 40.dp,
+                            modifier = Modifier.testTag("ludo_room_loading_spinner")
                         )
                         Text(
                             text = if (roomCode.isNotBlank()) {
@@ -2240,10 +2278,12 @@ private fun LudoArenaContent(
     onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     onTapPlayer: (LudoPlayer) -> Unit = {},
     chatPresence: GameChatPresenceSnapshot = GameChatPresenceSnapshot(),
+    instantTapMove: Boolean = false,
+    showColorblindShapes: Boolean = boardState.meta?.effectiveRules?.colorblindShapes ?: false,
     modifier: Modifier = Modifier
 ) {
     val showAdminDot = isAdmin && adminSettings.masterEnabled && !isMatchFinished
-    val tokensToWin = boardState.meta?.mode?.tokensToWin ?: LudoEngine.TOKENS_PER_SEAT
+    val tokensToWin = boardState.meta?.effectiveRules?.tokensPerPlayer ?: LudoEngine.TOKENS_PER_SEAT
     val topLeftSeatIdx = LudoEngine.visualCornerToCanonicalSeat(1, mySeatCorner)
     val topRightSeatIdx = LudoEngine.visualCornerToCanonicalSeat(2, mySeatCorner)
     val bottomLeftSeatIdx = LudoEngine.visualCornerToCanonicalSeat(0, mySeatCorner)
@@ -2463,6 +2503,9 @@ private fun LudoArenaContent(
                 offlineAiSeats = boardState.players.values.filter { !it.isLeft && !it.isEffectivelyOnline }.map { it.seat }.toSet(),
                 onMotionChanged = onMotionChanged,
                 pauseIdleAnimations = pauseIdleAnimations,
+                rules = boardState.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC,
+                instantTapMove = instantTapMove,
+                showColorblindShapes = showColorblindShapes,
                 modifier = Modifier.size(boardSize)
             )
         }
@@ -4377,6 +4420,362 @@ private fun VictoryStatChip(
                 style = MaterialTheme.typography.labelSmall,
                 color = Color(0xFF94A3B8)
             )
+        }
+    }
+}
+
+@Composable
+private fun LudoDiceLogAndHintsOverlay(
+    game: LudoGameState,
+    boardState: LudoBoardUiState,
+    rules: LudoRulesConfig,
+    mySeat: Int?,
+    effectiveUid: String,
+    instantTapMove: Boolean,
+    showColorblindShapes: Boolean,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onToggleInstantTap: () -> Unit,
+    onToggleShapes: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    val isSixBoard = boardState.isSixPlayerBoard
+    val homeStep = LudoEngine.homeStep(isSixBoard)
+    val rollLog = game.rollHistory
+
+    // Informational endgame hint (purely display — never influences RNG)
+    val endgameHint: String? = remember(game.tokens, game.diceValue, mySeat, isSixBoard, rules) {
+        if (mySeat == null) return@remember null
+        val seatTokens = game.tokensForSeat(mySeat)
+        val homeLaneStart = LudoEngine.homeLaneStartStep(isSixBoard)
+        val neededExact = seatTokens
+            .filter { it in homeLaneStart until homeStep }
+            .map { homeStep - it }
+            .minOrNull()
+        val hasCaptureChance = (1..6).any { d ->
+            LudoEngine.getValidTokenIndices(game, mySeat, d, isSixBoard, rules).any { idx ->
+                val from = seatTokens.getOrElse(idx) { LudoEngine.BASE_STEP }
+                val to = if (from == LudoEngine.BASE_STEP) LudoEngine.START_STEP else from + d
+                LudoEngine.findCapturableOpponent(game.tokens, mySeat, to, isSixPlayer = isSixBoard, rules = rules) != null
+            }
+        }
+        when {
+            neededExact != null && seatTokens.count { it == homeStep } >= (rules.tokensPerPlayer - 1).coerceAtLeast(1) ->
+                "NEED EXACT $neededExact!"
+            hasCaptureChance && game.phase == LudoGamePhase.ROLL && game.turnSeat == mySeat ->
+                "CAPTURE CHANCE!"
+            else -> null
+        }
+    }
+
+    // Drought / Streak banter pill (strictly informational telemetry)
+    val rollsSinceSix = game.rngState.rollsSinceSix[effectiveUid] ?: 0
+    val banterHint: String? = when {
+        game.consecutiveSixes >= 2 && game.turnSeat == mySeat -> "On Fire: back-to-back 6s!"
+        rollsSinceSix >= 8 -> "Dry spell: $rollsSinceSix rolls since a 6"
+        else -> null
+    }
+
+    // Live 1..6 histogram from rolling last 50 rolls
+    val histogram = remember(rollLog) {
+        IntArray(7).also { counts ->
+            for (entry in rollLog) {
+                if (entry.value in 1..6) counts[entry.value]++
+            }
+        }
+    }
+    val mySixesCount = game.rngState.sixCount[effectiveUid] ?: (mySeat?.let { game.sixes[it] } ?: 0)
+    val myTotalRolls = game.rngState.playerRollCount[effectiveUid] ?: rollLog.count { it.uid == effectiveUid }
+    val shoeDenom = if (rules.diceMode == DiceMode.SHARED_POOL) 36 else 18
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (endgameHint != null) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (endgameHint.startsWith("NEED")) Color(0xFFD97706) else Color(0xFFD71921),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f))
+                ) {
+                    Text(
+                        text = endgameHint,
+                        style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                            fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 9.sp
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Surface(
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    onToggleExpanded()
+                },
+                shape = RoundedCornerShape(50),
+                color = colors.surface.copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, if (expanded) colors.primary else colors.hairline),
+                modifier = Modifier.testTag("ludo_dice_log_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "🎲 ${rollLog.size}",
+                        style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                            fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = if (expanded) "▲" else "▼",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                        color = colors.textSecondary
+                    )
+                }
+            }
+        }
+
+        if (banterHint != null && !expanded) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = colors.surfaceElevated.copy(alpha = 0.90f),
+                border = BorderStroke(1.dp, colors.hairline)
+            ) {
+                Text(
+                    text = banterHint,
+                    style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                        fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = if (banterHint.startsWith("On Fire")) Color(0xFFFF3B30) else colors.textSecondary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface.copy(alpha = 0.96f),
+                border = BorderStroke(1.dp, colors.hairline),
+                shadowElevation = 8.dp,
+                modifier = Modifier.width(236.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Active rules badges strip
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        rules.summaryBadges().take(3).forEach { badge ->
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colors.surfaceElevated
+                            ) {
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                                        fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                        fontSize = 8.5.sp
+                                    ),
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Quick toggles: 1-Tap Move & Colorblind Shapes
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onToggleInstantTap()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (instantTapMove) colors.primaryContainer else colors.surfaceElevated,
+                            border = BorderStroke(1.dp, if (instantTapMove) colors.primary else colors.hairline),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = if (instantTapMove) "1-Tap ON" else "Preview ON",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp
+                                ),
+                                color = if (instantTapMove) colors.primary else colors.textSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onToggleShapes()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (showColorblindShapes) colors.primaryContainer else colors.surfaceElevated,
+                            border = BorderStroke(1.dp, if (showColorblindShapes) colors.primary else colors.hairline),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = if (showColorblindShapes) "Shapes ON" else "Shapes OFF",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp
+                                ),
+                                color = if (showColorblindShapes) colors.primary else colors.textSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    // Fairness badge ("🎲 6s: X/18")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "DICE LOG (${rollLog.size}/50)",
+                            style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                                fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp
+                            ),
+                            color = colors.textSecondary
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xFFD71921).copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "🎲 6s: $mySixesCount/${myTotalRolls.coerceAtLeast(shoeDenom)}",
+                                style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp
+                                ),
+                                color = Color(0xFFFF3B30),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    // Live 1–6 Mini Histogram
+                    val maxBucket = (1..6).maxOfOrNull { histogram[it] }?.coerceAtLeast(1) ?: 1
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        for (face in 1..6) {
+                            val count = histogram[face]
+                            val frac = (count.toFloat() / maxBucket.toFloat()).coerceIn(0.08f, 1f)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "$count",
+                                    style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                                        fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                        fontSize = 8.sp
+                                    ),
+                                    color = colors.textSecondary
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height((18f * frac).dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(if (face == 6) Color(0xFFD71921) else colors.primary.copy(alpha = 0.72f))
+                                )
+                                Text(
+                                    text = "$face",
+                                    style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                                        fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 8.5.sp
+                                    ),
+                                    color = if (face == 6) Color(0xFFFF3B30) else colors.textPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    // Recent 20 rolls compact chip trail
+                    if (rollLog.isNotEmpty()) {
+                        val recent = rollLog.takeLast(20).reversed()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            recent.take(10).forEach { entry ->
+                                val seatColor = LudoSeat.fromIndex(entry.seat).color
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = if (entry.value == 6) Color(0xFFD71921).copy(alpha = 0.22f) else colors.surfaceElevated,
+                                    border = BorderStroke(1.dp, seatColor.copy(alpha = 0.75f)),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = "${entry.value}",
+                                        style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                                            fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.sp
+                                        ),
+                                        color = if (entry.value == 6) Color(0xFFFF3B30) else colors.textPrimary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "No rolls yet — tap the 3D die to start!",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                fontSize = 9.sp
+                            ),
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+            }
         }
     }
 }

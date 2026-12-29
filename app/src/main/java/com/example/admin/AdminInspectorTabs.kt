@@ -109,11 +109,21 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val exactTimestampFormatLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault())
+}
+
+private val shortLogTimestampFormatLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("dd MMM, hh:mm:ss a", Locale.getDefault())
+}
+
 private val EXACT_TIMESTAMP_FORMAT: SimpleDateFormat
-    get() = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault())
+    get() = exactTimestampFormatLocal.get() ?: SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault())
 
 private val SHORT_LOG_TIMESTAMP_FORMAT: SimpleDateFormat
-    get() = SimpleDateFormat("dd MMM, hh:mm:ss a", Locale.getDefault())
+    get() = shortLogTimestampFormatLocal.get() ?: SimpleDateFormat("dd MMM, hh:mm:ss a", Locale.getDefault())
 
 // =========================================================================
 // TAB 1: USERS & DETAILS

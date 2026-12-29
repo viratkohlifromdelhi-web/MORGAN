@@ -291,15 +291,52 @@ object LudoEngine {
         isSixPlayer: Boolean = false
     ): Boolean {
         val seatTokens = tokens[seat] ?: return false
-        val required = tokensToWin.coerceIn(1, TOKENS_PER_SEAT)
+        val maxPossible = seatTokens.size.coerceAtLeast(1)
+        val required = tokensToWin.coerceIn(1, maxPossible)
         val goal = homeStep(isSixPlayer)
         return seatTokens.count { it == goal } >= required
     }
 
-    fun nextActiveSeat(currentSeat: Int, activeSeats: List<Int>, finishOrder: List<Int>): Int {
-        val unfinished = activeSeats.sorted().filter { it !in finishOrder }
+    fun nextActiveSeat(
+        currentSeat: Int,
+        activeSeats: List<Int>,
+        finishOrder: List<Int>,
+        rules: LudoRulesConfig = LudoRulesConfig.CLASSIC
+    ): Int {
+        val sorted = activeSeats.distinct().sorted()
+        if (sorted.isEmpty()) return currentSeat
+        val unfinished = sorted.filter { it !in finishOrder }
         if (unfinished.isEmpty()) return currentSeat
+        if (rules.teamMode2v2 && sorted.containsAll(listOf(0, 1, 2, 3))) {
+            // In 2v2 mode, a finished partner keeps rolling on their turn to help their teammate!
+            val eligible = sorted.filter { s ->
+                s !in finishOrder || (rules.partnerSeatOf(s)?.let { it !in finishOrder } == true)
+            }
+            if (eligible.isNotEmpty()) {
+                return eligible.firstOrNull { it > currentSeat } ?: eligible.first()
+            }
+        }
         return unfinished.firstOrNull { it > currentSeat } ?: unfinished.first()
+    }
+
+    /**
+     * In 2v2 mode, returns the teammate's seat if [seat] has already finished all their tokens;
+     * otherwise returns [seat] itself.
+     */
+    fun effectiveControllableSeat(
+        tokens: Map<Int, List<Int>>,
+        seat: Int,
+        finishOrder: List<Int>,
+        rules: LudoRulesConfig,
+        isSixPlayer: Boolean = false
+    ): Int {
+        if (!rules.teamMode2v2 || isSixPlayer) return seat
+        val partner = rules.partnerSeatOf(seat) ?: return seat
+        val seatFinished = seat in finishOrder ||
+            isSeatFinished(tokens, seat, rules.tokensPerPlayer, isSixPlayer)
+        val partnerFinished = partner in finishOrder ||
+            isSeatFinished(tokens, partner, rules.tokensPerPlayer, isSixPlayer)
+        return if (seatFinished && !partnerFinished) partner else seat
     }
 
     /**
@@ -320,25 +357,71 @@ object LudoEngine {
         return eligibleSeats.firstOrNull { it > currentSeat } ?: eligibleSeats.first()
     }
 
-    fun canTokenMove(step: Int, dice: Int, isSixPlayer: Boolean = false): Boolean {
+    fun isExitRoll(dice: Int, exitOnOneOrSix: Boolean = false): Boolean =
+        dice == 6 || (exitOnOneOrSix && dice == 1)
+
+    fun canTokenMove(
+        step: Int,
+        dice: Int,
+        isSixPlayer: Boolean = false,
+        exitOnOneOrSix: Boolean = false
+    ): Boolean {
         if (dice !in 1..6) return false
         val laneEnd = homeLaneEndStep(isSixPlayer)
         val goal = homeStep(isSixPlayer)
         return when {
-            step == BASE_STEP -> dice == 6
+            step == BASE_STEP -> isExitRoll(dice, exitOnOneOrSix)
             step in START_STEP..laneEnd -> step + dice <= goal
             else -> false
         }
     }
 
-    fun computeMovableTokens(tokens: List<Int>, dice: Int, isSixPlayer: Boolean = false): List<Int> {
+    /**
+     * Returns true if an opponent blockade (2+ same-color tokens on one outer-track square)
+     * sits on or between `(fromStep, toStep]` and blocks [movingSeat] from passing/landing.
+     */
+    fun isBlockedByOpponentWall(
+        tokens: Map<Int, List<Int>>,
+        movingSeat: Int,
+        fromStep: Int,
+        toStep: Int,
+        isSixPlayer: Boolean = false,
+        rules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
+        excludedSeats: Set<Int> = emptySet()
+    ): Boolean {
+        if (rules.safeBlocks != SafeBlockMode.BLOCKADE) return false
+        val lastOuter = outerLastStep(isSixPlayer)
+        val checkStart = if (fromStep == BASE_STEP) START_STEP else fromStep + 1
+        val checkEnd = minOf(toStep, lastOuter)
+        if (checkStart > checkEnd) return false
+
+        for (step in checkStart..checkEnd) {
+            val gIdx = toGlobalOuterIndex(movingSeat, step, isSixPlayer) ?: continue
+            for ((oppSeat, oppTokens) in tokens) {
+                if (oppSeat == movingSeat || oppSeat in excludedSeats) continue
+                if (rules.areTeammates(movingSeat, oppSeat)) continue
+                val stackCount = oppTokens.count { s ->
+                    toGlobalOuterIndex(oppSeat, s, isSixPlayer) == gIdx
+                }
+                if (stackCount >= 2) return true
+            }
+        }
+        return false
+    }
+
+    fun computeMovableTokens(
+        tokens: List<Int>,
+        dice: Int,
+        isSixPlayer: Boolean = false,
+        exitOnOneOrSix: Boolean = false
+    ): List<Int> {
         if (dice !in 1..6) return emptyList()
         val laneEnd = homeLaneEndStep(isSixPlayer)
         val goal = homeStep(isSixPlayer)
         return tokens.indices.filter { idx ->
             val pos = tokens[idx]
             when {
-                pos == BASE_STEP -> dice == 6
+                pos == BASE_STEP -> isExitRoll(dice, exitOnOneOrSix)
                 pos in START_STEP..laneEnd -> pos + dice <= goal
                 else -> false
             }
@@ -349,24 +432,46 @@ object LudoEngine {
         game: LudoGameState,
         seat: Int,
         dice: Int,
-        isSixPlayer: Boolean = false
-    ): List<Int> = computeMovableTokens(game.tokensForSeat(seat), dice, isSixPlayer)
+        isSixPlayer: Boolean = false,
+        rules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
+        excludedSeats: Set<Int> = emptySet()
+    ): List<Int> {
+        val controlSeat = effectiveControllableSeat(game.tokens, seat, game.finishOrder, rules, isSixPlayer)
+        val seatTokens = game.tokensForSeat(controlSeat)
+        val raw = computeMovableTokens(seatTokens, dice, isSixPlayer, rules.exitOnOneOrSix)
+        if (rules.safeBlocks != SafeBlockMode.BLOCKADE) return raw
+        return raw.filter { idx ->
+            val fromStep = seatTokens[idx]
+            val toStep = if (fromStep == BASE_STEP) START_STEP else fromStep + dice
+            !isBlockedByOpponentWall(
+                tokens = game.tokens,
+                movingSeat = controlSeat,
+                fromStep = fromStep,
+                toStep = toStep,
+                isSixPlayer = isSixPlayer,
+                rules = rules,
+                excludedSeats = excludedSeats
+            )
+        }
+    }
 
     /** Equivalent tokens have the same destination. Manual selection remains available in the UI. */
     fun findAutoMoveTokenIndex(
         game: LudoGameState,
         seat: Int,
         dice: Int,
-        isSixPlayer: Boolean = false
+        isSixPlayer: Boolean = false,
+        rules: LudoRulesConfig = LudoRulesConfig.CLASSIC
     ): Int? {
-        val valid = getValidTokenIndices(game, seat, dice, isSixPlayer)
-        val steps = game.tokensForSeat(seat)
+        val controlSeat = effectiveControllableSeat(game.tokens, seat, game.finishOrder, rules, isSixPlayer)
+        val valid = getValidTokenIndices(game, seat, dice, isSixPlayer, rules)
+        val steps = game.tokensForSeat(controlSeat)
         return valid.firstOrNull()?.takeIf { first -> valid.all { steps[it] == steps[first] } }
     }
 
     /**
      * Checks whether moving `seat`'s token onto `targetStep` captures an unprotected opponent token.
-     * Skips any opponent seat currently protected by `shieldedSeats` or removed via `excludedSeats`.
+     * Skips any opponent seat currently protected by `shieldedSeats`, `excludedSeats`, or teammate in 2v2 mode.
      * Returns Pair(capturedSeat, capturedTokenIdx) or null.
      */
     fun findCapturableOpponent(
@@ -375,7 +480,8 @@ object LudoEngine {
         targetStep: Int,
         shieldedSeats: Set<Int> = emptySet(),
         isSixPlayer: Boolean = false,
-        excludedSeats: Set<Int> = emptySet()
+        excludedSeats: Set<Int> = emptySet(),
+        rules: LudoRulesConfig = LudoRulesConfig.CLASSIC
     ): Pair<Int, Int>? {
         val targetGlobal = toGlobalOuterIndex(movingSeat, targetStep, isSixPlayer) ?: return null
         if (isSafeGlobalTile(targetGlobal, isSixPlayer)) return null
@@ -383,6 +489,7 @@ object LudoEngine {
         // Group opponent tokens on targetGlobal by opponent seat
         for ((oppSeat, oppTokens) in tokens) {
             if (oppSeat == movingSeat) continue
+            if (rules.areTeammates(movingSeat, oppSeat)) continue
             if (oppSeat in shieldedSeats || oppSeat in excludedSeats) continue
             val matchingIndices = oppTokens.indices.filter { idx ->
                 toGlobalOuterIndex(oppSeat, oppTokens[idx], isSixPlayer) == targetGlobal
@@ -533,24 +640,51 @@ object LudoEngine {
         activeSeats: List<Int>,
         nowMs: Long,
         ignoreTripleSixPenalty: Boolean = false,
-        isSixPlayer: Boolean = false
+        isSixPlayer: Boolean = false,
+        rules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
+        excludedSeats: Set<Int> = emptySet()
     ): RollOutcome? {
         if (game.phase != LudoGamePhase.ROLL || game.turnSeat != seat || dice !in 1..6) {
             return null
         }
 
         val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
-        val nextSixes = if (dice == 6) (game.consecutiveSixes + 1).coerceAtMost(2) else 0
         val updatedSixesMap = if (dice == 6) {
             game.sixes + (seat to ((game.sixes[seat] ?: 0) + 1))
         } else {
             game.sixes
         }
 
-        // Triple sixes (6 -> 6 -> 6) are strictly banned at RNG level (LudoDiceRng).
-        // The THREE_SIXES_FORFEIT turn-skip penalty is removed: any 1..5 roll after 6 -> 6
-        // resets consecutiveSixes = 0 and stays on the same player whenever movable tokens exist.
-        val valid = getValidTokenIndices(game, seat, dice, isSixPlayer)
+        // Optional House Rule: FORFEIT_TURN on 3rd consecutive 6.
+        // Default (BANNED) keeps triple sixes impossible at RNG level so 6->6->1..5 stays playable!
+        if (rules.tripleSixRule == TripleSixRule.FORFEIT_TURN &&
+            !ignoreTripleSixPenalty &&
+            game.consecutiveSixes >= 2 &&
+            dice == 6
+        ) {
+            val nextTurn = nextActiveSeat(seat, activeSeats, game.finishOrder, rules)
+            val forfeited = game.copy(
+                seq = nextSeq,
+                actionSeq = nextSeq,
+                turnSeat = nextTurn,
+                phase = LudoGamePhase.ROLL,
+                diceValue = 0,
+                consecutiveSixes = 0,
+                turnStartedAt = nowMs,
+                turnExpiresAt = nowMs + TURN_DURATION_MS,
+                sixes = updatedSixesMap,
+                lastAction = LudoLastAction(
+                    seq = nextSeq,
+                    type = LudoActionType.TRIPLE_SIX,
+                    seat = seat,
+                    dice = dice
+                )
+            )
+            return RollOutcome(forfeited, emptyList(), wasTripleSix = true)
+        }
+
+        val nextSixes = if (dice == 6) (game.consecutiveSixes + 1).coerceAtMost(2) else 0
+        val valid = getValidTokenIndices(game, seat, dice, isSixPlayer, rules, excludedSeats)
         val updated = game.copy(
             seq = nextSeq,
             actionSeq = nextSeq,
@@ -575,14 +709,16 @@ object LudoEngine {
         game: LudoGameState,
         activeSeats: List<Int>,
         nowMs: Long,
-        isSixPlayer: Boolean = false
+        isSixPlayer: Boolean = false,
+        rules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
+        excludedSeats: Set<Int> = emptySet()
     ): LudoGameState? {
         if (game.phase != LudoGamePhase.MOVE) return null
         val seat = game.turnSeat
-        if (getValidTokenIndices(game, seat, game.diceValue, isSixPlayer).isNotEmpty()) return null
+        if (getValidTokenIndices(game, seat, game.diceValue, isSixPlayer, rules, excludedSeats).isNotEmpty()) return null
 
         val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
-        val nextTurn = nextActiveSeat(seat, activeSeats, game.finishOrder)
+        val nextTurn = nextActiveSeat(seat, activeSeats, game.finishOrder, rules)
         return game.copy(
             seq = nextSeq,
             actionSeq = nextSeq,
@@ -619,31 +755,40 @@ object LudoEngine {
         grantExtraTurnOverride: Boolean = false,
         tokensToWin: Int = TOKENS_PER_SEAT,
         isSixPlayer: Boolean = false,
-        excludedSeats: Set<Int> = emptySet()
+        excludedSeats: Set<Int> = emptySet(),
+        rules: LudoRulesConfig = LudoRulesConfig.CLASSIC
     ): MoveOutcome? {
         if (game.phase != LudoGamePhase.MOVE || game.turnSeat != seat) return null
         val dice = game.diceValue
-        val seatTokens = game.tokensForSeat(seat)
+        val controlSeat = effectiveControllableSeat(game.tokens, seat, game.finishOrder, rules, isSixPlayer)
+        val seatTokens = game.tokensForSeat(controlSeat)
         if (tokenIdx !in seatTokens.indices) return null
 
         val fromStep = seatTokens[tokenIdx]
-        if (fromStep == BASE_STEP && dice != 6) return null
-        if (!canTokenMove(fromStep, dice, isSixPlayer)) return null
+        if (fromStep == BASE_STEP && !isExitRoll(dice, rules.exitOnOneOrSix)) return null
+        if (!canTokenMove(fromStep, dice, isSixPlayer, rules.exitOnOneOrSix)) return null
 
         val goal = homeStep(isSixPlayer)
         val toStep = if (fromStep == BASE_STEP) START_STEP else fromStep + dice
+        if (isBlockedByOpponentWall(game.tokens, controlSeat, fromStep, toStep, isSixPlayer, rules, excludedSeats)) {
+            return null
+        }
+
         val mutableTokens = game.tokens.mapValues { it.value.toMutableList() }.toMutableMap()
-        val updatedSeatTokens = mutableTokens.getOrPut(seat) { MutableList(4) { BASE_STEP } }
+        val updatedSeatTokens = mutableTokens.getOrPut(controlSeat) {
+            MutableList(seatTokens.size.coerceAtLeast(2)) { BASE_STEP }
+        }
         updatedSeatTokens[tokenIdx] = toStep
 
-        // Capture check on unprotected outer tile (respecting shielded Admin seats and removed players)
+        // Capture check on unprotected outer tile (respecting shielded Admin seats, teammates, and removed players)
         val captureTarget = findCapturableOpponent(
             tokens = mutableTokens.mapValues { it.value.toList() },
-            movingSeat = seat,
+            movingSeat = controlSeat,
             targetStep = toStep,
             shieldedSeats = shieldedSeats,
             isSixPlayer = isSixPlayer,
-            excludedSeats = excludedSeats
+            excludedSeats = excludedSeats,
+            rules = rules
         )
         var capturedSeat = -1
         var capturedTokenIdx = -1
@@ -658,36 +803,54 @@ object LudoEngine {
 
         val finalTokens = mutableTokens.mapValues { it.value.toList() }
         val updatedFinishOrder = game.finishOrder.toMutableList()
-        val seatFinishedNow = isSeatFinished(finalTokens, seat, tokensToWin, isSixPlayer) && seat !in updatedFinishOrder
+        val effectiveTokensToWin = if (rules.tokensPerPlayer <= 2) minOf(tokensToWin, 2) else tokensToWin
+        val seatFinishedNow = isSeatFinished(finalTokens, controlSeat, effectiveTokensToWin, isSixPlayer) &&
+            controlSeat !in updatedFinishOrder
         if (seatFinishedNow) {
-            updatedFinishOrder.add(seat)
+            updatedFinishOrder.add(controlSeat)
         }
 
         val sortedActive = activeSeats.sorted()
         val remainingUnfinished = sortedActive.filter { it !in updatedFinishOrder }
-        val matchFinished = sortedActive.size <= 1 || remainingUnfinished.size <= 1
+        val partnerOfControlled = rules.partnerSeatOf(controlSeat)
+        val teamWon = rules.teamMode2v2 &&
+            partnerOfControlled != null &&
+            controlSeat in updatedFinishOrder &&
+            partnerOfControlled in updatedFinishOrder
+
+        val matchFinished = when {
+            sortedActive.size <= 1 -> true
+            teamWon -> true
+            rules.finishMode == FinishMode.FIRST_ONLY && !rules.teamMode2v2 && seatFinishedNow -> true
+            else -> remainingUnfinished.size <= 1
+        }
         if (matchFinished) {
             remainingUnfinished.forEach { lastSeat ->
                 if (lastSeat !in updatedFinishOrder) updatedFinishOrder.add(lastSeat)
             }
         }
 
-        // Extra turn rules: rolled 6, captured opponent, reached Home, or Admin instant extra turn
-        val grantExtraTurn = !matchFinished && !seatFinishedNow &&
-            (dice == 6 || captured || reachedHome || grantExtraTurnOverride)
+        // Extra turn rules: rolled 6, optional capture bonus, optional home bonus, or Admin override
+        val canContinueTurn = !matchFinished &&
+            (!seatFinishedNow || (rules.teamMode2v2 && controlSeat != seat))
+        val grantExtraTurn = canContinueTurn &&
+            (dice == 6 ||
+                (captured && rules.bonusOnCapture) ||
+                (reachedHome && rules.bonusOnHome) ||
+                grantExtraTurnOverride)
         val nextTurnSeat = if (matchFinished) {
             seat
         } else if (grantExtraTurn) {
             seat
         } else {
-            nextActiveSeat(seat, sortedActive, updatedFinishOrder)
+            nextActiveSeat(seat, sortedActive, updatedFinishOrder, rules)
         }
 
         val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
         val nextConsecutiveSixes = if (grantExtraTurn && dice == 6) game.consecutiveSixes else 0
         val actionType = if (captured) LudoActionType.CAPTURE else LudoActionType.MOVE
         val updatedCaptures = if (captured) {
-            game.captures + (seat to ((game.captures[seat] ?: 0) + 1))
+            game.captures + (controlSeat to ((game.captures[controlSeat] ?: 0) + 1))
         } else {
             game.captures
         }
@@ -706,7 +869,7 @@ object LudoEngine {
             lastAction = LudoLastAction(
                 seq = nextSeq,
                 type = actionType,
-                seat = seat,
+                seat = controlSeat,
                 tokenIdx = tokenIdx,
                 fromStep = fromStep,
                 toStep = toStep,

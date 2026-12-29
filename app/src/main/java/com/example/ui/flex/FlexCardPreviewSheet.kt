@@ -41,7 +41,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -68,8 +67,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.FeedbackManager
+import com.example.ui.components.NothingMatrixLoader
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.NothingDarkTokens
 import com.example.ui.theme.morganBounceClick
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -251,10 +252,8 @@ fun FlexCardPreviewSheet(
                                         modifier = Modifier.fillMaxSize(),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        CircularProgressIndicator(
-                                            color = colors.primary,
-                                            strokeWidth = 2.5.dp,
-                                            modifier = Modifier.size(28.dp)
+                                        NothingMatrixLoader(
+                                            sizeDp = 30.dp
                                         )
                                     }
                                 }
@@ -269,12 +268,10 @@ fun FlexCardPreviewSheet(
                                     .align(Alignment.TopEnd)
                                     .padding(8.dp)
                             ) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier
-                                        .padding(6.dp)
-                                        .size(14.dp)
+                                NothingMatrixLoader(
+                                    sizeDp = 16.dp,
+                                    tokens = NothingDarkTokens,
+                                    modifier = Modifier.padding(6.dp)
                                 )
                             }
                         }
@@ -385,7 +382,7 @@ fun FlexCardPreviewSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // 1. Save PNG (Gallery MediaStore)
-                        val emerald = Color(0xFF22C55E)
+                        val emerald = colors.success
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = if (savedSuccess) emerald.copy(alpha = 0.16f) else colors.surfaceElevated,

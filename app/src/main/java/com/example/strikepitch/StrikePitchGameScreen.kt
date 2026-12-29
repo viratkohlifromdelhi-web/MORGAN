@@ -51,7 +51,6 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,7 +79,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -107,6 +105,8 @@ import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.RoomDjPalette
 import com.example.ui.components.RoomDjSheet
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.DotoDisplayFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.withTabularDigits
@@ -698,11 +698,12 @@ fun StrikePitchGameScreen(
                             scoreAccentRaw
                         }
                         Text(
-                            text = "$myScore  -  $oppScore",
+                            text = "$myScore  :  $oppScore",
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = DisplayFontFamily,
+                                fontFamily = if (colors.isNothing) DotoDisplayFontFamily else DisplayFontFamily,
                                 fontWeight = FontWeight.Black,
-                                fontSize = 18.sp
+                                fontSize = if (colors.isNothing) 20.sp else 18.sp,
+                                letterSpacing = if (colors.isNothing) 1.sp else 0.sp
                             ).withTabularDigits(),
                             color = readableScoreAccent
                         )
@@ -711,26 +712,49 @@ fun StrikePitchGameScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             val clockLabel = when {
-                                snapshot.isGoldenGoal -> "GOLDEN GOAL"
+                                snapshot.isGoldenGoal -> "OT • GOLDEN"
                                 launchConfig.matchFormat.durationSec > 0 -> {
                                     val totalSec = snapshot.timeRemainingSec.toInt().coerceAtLeast(0)
                                     "%d:%02d".format(totalSec / 60, totalSec % 60)
                                 }
                                 else -> "FT${launchConfig.matchFormat.targetGoals}"
                             }
-                            Text(
-                                text = clockLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp
-                                ).withTabularDigits(),
-                                color = if (snapshot.isGoldenGoal) colors.accentGold else colors.textSecondary
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (snapshot.isGoldenGoal) colors.accentGold.copy(alpha = 0.16f) else colors.surface,
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    if (snapshot.isGoldenGoal) colors.accentGold.copy(alpha = 0.55f) else colors.hairline.copy(alpha = 0.65f)
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .clip(CircleShape)
+                                            .background(if (snapshot.isGoldenGoal) colors.accentGold else colors.primary)
+                                    )
+                                    Text(
+                                        text = clockLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = GeistMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.5.sp,
+                                            letterSpacing = 0.4.sp
+                                        ).withTabularDigits(),
+                                        color = if (snapshot.isGoldenGoal) colors.accentGold else colors.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                             if (!isSoloMode) {
                                 val pingColor = when {
                                     !isRealtimeConnected || !opponentConnected -> colors.danger
-                                    (pingMs ?: 40) < 95 -> if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+                                    (pingMs ?: 40) < 95 -> colors.success
                                     else -> colors.accentGold
                                 }
                                 Row(
@@ -746,11 +770,12 @@ fun StrikePitchGameScreen(
                                     Text(
                                         text = if (!isRealtimeConnected) "Offline" else "${pingMs ?: 28}ms",
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = GeistMonoFontFamily,
                                             fontSize = 9.5.sp,
                                             fontWeight = FontWeight.Bold
                                         ).withTabularDigits(),
-                                        color = pingColor
+                                        color = pingColor,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -860,7 +885,7 @@ fun StrikePitchGameScreen(
                             Text(
                                 text = "$code $remaining",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = GeistMonoFontFamily,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 10.sp
                                 ).withTabularDigits(),
@@ -1447,7 +1472,7 @@ private fun MatchStatChip(
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleSmall.copy(
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = GeistMonoFontFamily,
                     fontWeight = FontWeight.ExtraBold
                 ).withTabularDigits(),
                 color = colors.textPrimary
@@ -1497,6 +1522,7 @@ private fun StrikePitchInGameChatOverlay(
                 .fillMaxWidth()
                 .height(420.dp)
                 .imePadding()
+                .navigationBarsPadding()
                 .clickable(enabled = false) {}
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -1529,7 +1555,17 @@ private fun StrikePitchInGameChatOverlay(
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    items(reversed, key = { it.id }) { msg ->
+                    items(
+                        items = reversed,
+                        key = { it.id },
+                        contentType = { msg ->
+                            when {
+                                msg.isSystem -> "system"
+                                msg.stickerId.isNotBlank() -> "sticker"
+                                else -> "text"
+                            }
+                        }
+                    ) { msg ->
                         val isMine = msg.senderUid == currentUserId
                         val align = if (msg.isSystem) Alignment.CenterHorizontally else if (isMine) Alignment.End else Alignment.Start
                         Column(
@@ -1543,7 +1579,9 @@ private fun StrikePitchInGameChatOverlay(
                                     color = colors.textSecondary
                                 )
                             } else if (msg.stickerId.isNotBlank()) {
-                                val sticker = KineticStickerPack.all.firstOrNull { it.id == msg.stickerId }
+                                val sticker = remember(msg.stickerId) {
+                                    KineticStickerPack.all.firstOrNull { it.id == msg.stickerId }
+                                }
                                 if (sticker != null) {
                                     KineticStickerCard(
                                         sticker = sticker,
@@ -1585,7 +1623,7 @@ private fun StrikePitchInGameChatOverlay(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(KineticStickerPack.all.take(8), key = { it.id }) { st ->
+                        items(KineticStickerPack.all.take(8), key = { it.id }, contentType = { "sticker_chip" }) { st ->
                             Box(
                                 modifier = Modifier
                                     .size(58.dp)
@@ -1606,7 +1644,7 @@ private fun StrikePitchInGameChatOverlay(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(STRIKE_QUICK_BANTER, key = { it }) { banter ->
+                    items(STRIKE_QUICK_BANTER, key = { it }, contentType = { "banter_chip" }) { banter ->
                         Surface(
                             onClick = {
                                 FeedbackManager.playEmojiPop()

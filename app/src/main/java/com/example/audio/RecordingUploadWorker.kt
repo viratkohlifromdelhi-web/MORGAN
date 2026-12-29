@@ -22,7 +22,9 @@ class RecordingUploadWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val allowUpload = SERVER_UPLOAD_ENABLED && inputData.getBoolean(KEY_ALLOW_SERVER_UPLOAD, false)
+        val explicitRetry = inputData.getBoolean(KEY_EXPLICIT_RETRY, false)
+        val allowUpload = explicitRetry ||
+            (SERVER_UPLOAD_ENABLED && inputData.getBoolean(KEY_ALLOW_SERVER_UPLOAD, false))
         if (!allowUpload) {
             val recordingId = inputData.getString(KEY_RECORDING_ID).orEmpty()
             val filePath = inputData.getString(KEY_FILE_PATH).orEmpty()
@@ -92,6 +94,16 @@ class RecordingUploadWorker(
             return Result.retry()
         }
 
+        VaultRecordingRepository.init(applicationContext)
+        val vaultDir = VaultRecordingRepository.vaultDir(applicationContext)
+        VaultRecordingRepository.markSyncStateInDir(
+            dir = vaultDir,
+            recordingId = recordingId,
+            syncState = RecordingSyncState.UPLOADING,
+            uploadProgress = 2,
+            errorMessage = ""
+        )
+
         val draftItem = VaultRecordingItem(
             id = recordingId,
             title = title,
@@ -111,9 +123,10 @@ class RecordingUploadWorker(
             recordedByPhotoUrl = recordedByPhotoUrl,
             participantNames = participants,
             createdAtMs = createdAtMs,
-            uploadStatus = "UPLOADING"
+            uploadStatus = "UPLOADING",
+            syncState = RecordingSyncState.UPLOADING.wire,
+            localFilePath = sourceFile.absolutePath
         )
-        VaultRecordingRepository.saveRecordingMetadata(draftItem, linkToMatch = false)
 
         val storage = MediaStorageService()
         val uploadRes = storage.uploadVaultRecordingStream(
@@ -122,9 +135,17 @@ class RecordingUploadWorker(
             fileExtension = fileExt,
             contentType = mimeType,
             onProgress = { pct ->
+                val intPct = (pct * 100).toInt().coerceIn(0, 100)
+                VaultRecordingRepository.markSyncStateInDir(
+                    dir = vaultDir,
+                    recordingId = recordingId,
+                    syncState = RecordingSyncState.UPLOADING,
+                    uploadProgress = intPct,
+                    errorMessage = ""
+                )
                 setProgressAsync(
                     androidx.work.Data.Builder()
-                        .putInt(KEY_PROGRESS, (pct * 100).toInt().coerceIn(0, 100))
+                        .putInt(KEY_PROGRESS, intPct)
                         .build()
                 )
             }
@@ -132,19 +153,37 @@ class RecordingUploadWorker(
 
         val uploaded = uploadRes.getOrElse { err ->
             Log.w(TAG, "Recording upload attempt failed for $recordingId: ${err.message}")
-            return if (runAttemptCount < 3) Result.retry() else {
-                VaultRecordingRepository.saveRecordingMetadata(draftItem.copy(uploadStatus = "FAILED"), false)
-                Result.failure()
-            }
+            VaultRecordingRepository.markSyncStateInDir(
+                dir = vaultDir,
+                recordingId = recordingId,
+                syncState = RecordingSyncState.UPLOAD_FAILED,
+                uploadProgress = 0,
+                errorMessage = err.message?.take(140) ?: "Upload failed — saved locally."
+            )
+            return if (runAttemptCount < 2) Result.retry() else Result.failure()
         }
 
         val readyItem = draftItem.copy(
             audioUrl = uploaded.publicUrl,
+            remoteUrl = uploaded.publicUrl,
             storageProvider = uploaded.storageProvider,
             storagePath = uploaded.storagePath,
-            uploadStatus = "READY"
+            storageKey = uploaded.storagePath,
+            uploadStatus = "READY",
+            syncState = RecordingSyncState.SYNCED.wire,
+            uploadProgress = 100,
+            errorMessage = ""
         )
         VaultRecordingRepository.saveRecordingMetadata(readyItem, linkToMatch = linkToMatch)
+        VaultRecordingRepository.markSyncStateInDir(
+            dir = vaultDir,
+            recordingId = recordingId,
+            syncState = RecordingSyncState.SYNCED,
+            uploadProgress = 100,
+            remoteUrl = uploaded.publicUrl,
+            storageKey = uploaded.storagePath,
+            errorMessage = ""
+        )
         return Result.success()
     }
 
@@ -152,6 +191,7 @@ class RecordingUploadWorker(
         private const val TAG = "RecordingUploadWorker"
         const val SERVER_UPLOAD_ENABLED = false
         const val KEY_ALLOW_SERVER_UPLOAD = "allow_server_upload"
+        const val KEY_EXPLICIT_RETRY = "explicit_retry"
         const val KEY_PROGRESS = "progress"
         private const val KEY_RECORDING_ID = "recording_id"
         private const val KEY_FILE_PATH = "file_path"

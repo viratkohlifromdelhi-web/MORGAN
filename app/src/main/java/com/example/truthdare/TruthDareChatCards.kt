@@ -28,7 +28,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.example.ui.components.NothingMatrixLoader
+import com.example.ui.theme.nothingTokensFor
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -286,10 +287,12 @@ internal fun TruthDareVoicePromptPill(
                 contentAlignment = Alignment.Center
             ) {
                 if (isBuffering) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp)
+                    NothingMatrixLoader(
+                        sizeDp = 18.dp,
+                        tokens = nothingTokensFor(isDark = true).copy(
+                            inkPrimary = Color.White,
+                            nothingRed = Color.White
+                        )
                     )
                 } else {
                     Icon(

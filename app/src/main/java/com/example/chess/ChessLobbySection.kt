@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Login
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -30,6 +31,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,24 +39,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FeedbackManager
 import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganTonalCard
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.morganDisplayFont
+import com.example.ui.theme.withTabularDigits
 
 /**
- * Friends-only 2-player Chess lobby inside Morgan's unified 4-game Games Hub.
- * Strictly multiplayer with friends (no bot/AI mode).
+ * Friends-only 2-player online Chess + offline Pass & Play + Solo vs Morgan AI lobby.
+ * AI is strictly offline-only (`isOnlinePvp == false`) and zero-touch on live PvP rooms.
  */
 @Composable
 fun ChessLobbySection(
@@ -67,10 +71,13 @@ fun ChessLobbySection(
     onStartLocalPassAndPlay: () -> Unit = {},
     onJoinRoom: (String) -> Unit,
     onDismissError: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onStartBotMatch: ((ChessAiDifficulty) -> Unit)? = null
 ) {
     val colors = MorganTheme.colors
     val context = LocalContext.current
+    val selectedTexture by ChessBoardThemePrefs.selectedTexture.collectAsStateWithLifecycle()
+    val selectedAiDifficulty by ChessAiPrefs.selectedDifficulty.collectAsStateWithLifecycle()
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -114,7 +121,7 @@ fun ChessLobbySection(
                         color = colors.secondaryContainer
                     ) {
                         Text(
-                            text = "Online & Local 2P",
+                            text = "PvP · Local · Solo AI",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp
@@ -147,16 +154,17 @@ fun ChessLobbySection(
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(44.dp)
+                                        .height(48.dp)
                                         .testTag("chess_tc_${tc.wire.lowercase()}")
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(
                                             text = if (tc.isUnlimited) "∞ Unlimited" else tc.label,
                                             style = MaterialTheme.typography.labelMedium.copy(
+                                                fontFamily = GeistMonoFontFamily,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 fontSize = 12.sp
-                                            ),
+                                            ).withTabularDigits(),
                                             color = if (selected) colors.primary else colors.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -194,7 +202,7 @@ fun ChessLobbySection(
                                     if (selected) colors.primary else colors.hairline.copy(alpha = 0.7f)
                                 ),
                                 modifier = Modifier
-                                    .height(34.dp)
+                                    .height(36.dp)
                                     .testTag("chess_side_${side.wire.lowercase()}")
                             ) {
                                 Row(
@@ -227,20 +235,61 @@ fun ChessLobbySection(
             }
         }
 
-        // 2. Curated Board Themes (Classic Green Neo default)
+        // 2. Curated Board Themes + Baked Surface Texture Switcher
         MorganTonalCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Board Theme",
+                    text = "Board Theme & Surface",
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary
                 )
+
+                // Texture Pills: Wood | Slate | Marble | Frosted OLED
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ChessBoardTexture.entries.forEach { texture ->
+                        val active = selectedTexture == texture
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                ChessBoardThemePrefs.selectTexture(context, texture)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) colors.primary.copy(alpha = 0.18f) else colors.surfaceElevated,
+                            border = BorderStroke(
+                                width = if (active) 1.4.dp else 0.9.dp,
+                                color = if (active) colors.primary else colors.hairline.copy(alpha = 0.65f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .testTag("chess_texture_${texture.wire.lowercase()}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                Text(
+                                    text = if (texture == ChessBoardTexture.FROSTED_OLED) "OLED" else texture.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = GeistMonoFontFamily,
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        fontSize = 10.5.sp
+                                    ),
+                                    color = if (active) colors.primary else colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
                 ChessBoardTheme.entries.forEach { theme ->
                     val selected = lobbyState.selectedTheme == theme
                     Surface(
@@ -344,6 +393,7 @@ fun ChessLobbySection(
                                     Text(
                                         text = "ACTIVE",
                                         style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = GeistMonoFontFamily,
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 10.sp
                                         ),
@@ -358,12 +408,13 @@ fun ChessLobbySection(
             }
         }
 
-        // 3. Create Room Primary CTA
+        // 3. Create Room Primary CTA (Online PvP)
         GradientActionButton(
             text = if (lobbyState.isBusy) "Creating Chess Room…" else "Create Chess Room",
             enabled = !lobbyState.isBusy,
             onClick = {
                 FeedbackManager.playUiTap()
+                ChessAiPrefs.clearPendingBotMode()
                 onCreateRoom()
             },
             modifier = Modifier
@@ -372,10 +423,132 @@ fun ChessLobbySection(
                 .testTag("chess_create_room_button")
         )
 
+        // 3a. Solo vs Morgan AI (100% offline — disabled on online PvP)
+        MorganTonalCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SmartToy,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Solo vs Morgan AI",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = morganDisplayFont(),
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = colors.textPrimary
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = "Offline Only",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 10.sp
+                        ),
+                        color = colors.textSecondary
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ChessAiDifficulty.entries.forEach { diff ->
+                        val active = selectedAiDifficulty == diff
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                ChessAiPrefs.selectDifficulty(context, diff)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) colors.primary else colors.surfaceElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) colors.primary else colors.hairline.copy(alpha = 0.65f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("chess_ai_diff_${diff.name.lowercase()}")
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = diff.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 11.sp
+                                    ),
+                                    color = if (active) colors.onPrimary else colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        if (onStartBotMatch != null) {
+                            onStartBotMatch(selectedAiDifficulty)
+                        } else {
+                            ChessAiPrefs.requestBotMatch(selectedAiDifficulty)
+                            onStartLocalPassAndPlay()
+                        }
+                    },
+                    shape = RoundedCornerShape(24.dp),
+                    color = colors.primary.copy(alpha = 0.16f),
+                    border = BorderStroke(1.2.dp, colors.primary.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("chess_play_ai_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SmartToy,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Play vs AI · ${selectedAiDifficulty.label}",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = GeistMonoFontFamily,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = colors.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
         // 3b. Offline Local Pass & Play (2P same phone)
         Surface(
             onClick = {
                 FeedbackManager.playUiTap()
+                ChessAiPrefs.clearPendingBotMode()
                 onStartLocalPassAndPlay()
             },
             shape = RoundedCornerShape(26.dp),
@@ -434,10 +607,10 @@ fun ChessLobbySection(
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         textStyle = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = GeistMonoFontFamily,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 6.sp
-                        ),
+                        ).withTabularDigits(),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Go
@@ -511,14 +684,14 @@ fun ChessLobbySection(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "${open.hostName} · #${open.roomCode}",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
                                         color = colors.textPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = "${open.timeControl.label} · Join as ${open.hostSide.opposite.label}",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMonoFontFamily).withTabularDigits(),
                                         color = colors.textSecondary
                                     )
                                 }

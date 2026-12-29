@@ -517,7 +517,9 @@ fun AdminLudoInspectorScreen(
     if (showCloseRoomConfirm) {
         AlertDialog(
             onDismissRequest = { showCloseRoomConfirm = false },
-            title = { Text("Force-Close Room $roomCode?") },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = colors.surfaceElevated,
+            title = { Text("Force-Close Room $roomCode?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text("This permanently deletes the room from Realtime Database and disconnects any remaining players.")
             },

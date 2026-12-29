@@ -32,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -44,8 +43,10 @@ import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganTonalCard
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.morganDisplayFont
+import com.example.ui.theme.withTabularDigits
 
 /**
  * Friends-only 2–4 player Dots & Boxes lobby for Morgan's 4-game Hub.
@@ -381,10 +382,10 @@ fun DotsLobbySection(
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         textStyle = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = GeistMonoFontFamily,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 6.sp
-                        ),
+                        ).withTabularDigits(),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Go

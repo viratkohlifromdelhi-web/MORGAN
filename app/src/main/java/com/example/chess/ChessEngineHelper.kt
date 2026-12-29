@@ -53,9 +53,66 @@ object ChessEngineHelper {
         }
     }
 
+    /**
+     * Vertically mirrors a FEN position (swapping ranks 1..8 <-> 8..1, flipping piece colors,
+     * side to move, castling rights KQkq <-> kqKQ, and en passant rank 3 <-> 6).
+     * Used to verify exact evaluation mirror symmetry: `evaluate(board) == evaluate(mirror(board))`.
+     */
+    fun mirrorFen(fen: String): String {
+        val parts = fen.trim().split(Regex("\\s+"))
+        if (parts.isEmpty()) return INITIAL_FEN
+        val ranks = parts[0].split("/")
+        if (ranks.size != 8) return fen
+        val mirroredPlacement = ranks.asReversed().joinToString("/") { rankStr ->
+            buildString(rankStr.length) {
+                for (ch in rankStr) {
+                    append(
+                        when {
+                            ch.isUpperCase() -> ch.lowercaseChar()
+                            ch.isLowerCase() -> ch.uppercaseChar()
+                            else -> ch
+                        }
+                    )
+                }
+            }
+        }
+        val side = parts.getOrNull(1)?.lowercase() ?: "w"
+        val mirroredSide = if (side == "w") "b" else "w"
+        val castleRaw = parts.getOrNull(2) ?: "-"
+        val mirroredCastle = if (castleRaw == "-") {
+            "-"
+        } else {
+            val whiteRights = buildString {
+                if ('k' in castleRaw) append('K')
+                if ('q' in castleRaw) append('Q')
+            }
+            val blackRights = buildString {
+                if ('K' in castleRaw) append('k')
+                if ('Q' in castleRaw) append('q')
+            }
+            (whiteRights + blackRights).ifEmpty { "-" }
+        }
+        val epRaw = parts.getOrNull(3) ?: "-"
+        val mirroredEp = if (epRaw.length == 2 && epRaw[1] in '1'..'8') {
+            val mirroredRank = ('1' + ('8' - epRaw[1]))
+            "${epRaw[0].lowercaseChar()}$mirroredRank"
+        } else {
+            "-"
+        }
+        val halfMove = parts.getOrNull(4) ?: "0"
+        val fullMove = parts.getOrNull(5) ?: "1"
+        return "$mirroredPlacement $mirroredSide $mirroredCastle $mirroredEp $halfMove $fullMove"
+    }
+
     private fun loadBoard(fen: String): Board {
         val board = Board()
-        val safeFen = fen.trim().ifBlank { INITIAL_FEN }
+        val raw = fen.trim().ifBlank { INITIAL_FEN }
+        val parts = raw.split(Regex("\\s+"))
+        val safeFen = when (parts.size) {
+            4 -> "$raw 0 1"
+            5 -> "$raw 1"
+            else -> raw
+        }
         runCatching { board.loadFromFen(safeFen) }
             .onFailure { board.loadFromFen(INITIAL_FEN) }
         return board

@@ -483,7 +483,7 @@ fun GifStickerSheet(
                                 .heightIn(min = 310.dp, max = 420.dp)
                                 .testTag("gif_remote_grid")
                         ) {
-                            items(state.items, key = { it.id }) { gif ->
+                            items(state.items, key = { it.id }, contentType = { "gif_tile" }) { gif ->
                                 val cardShape = RoundedCornerShape(14.dp)
                                 val clampedRatio = gif.aspectRatio.coerceIn(0.65f, 1.8f)
                                 Box(
@@ -593,7 +593,7 @@ fun GifStickerSheet(
                             .fillMaxWidth()
                             .heightIn(min = 280.dp, max = 390.dp)
                     ) {
-                        items(filteredStickers, key = { it.id }) { sticker ->
+                        items(filteredStickers, key = { it.id }, contentType = { "sticker_tile" }) { sticker ->
                             KineticStickerCard(
                                 sticker = sticker,
                                 compact = true,

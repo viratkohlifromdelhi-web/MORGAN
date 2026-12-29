@@ -374,6 +374,9 @@ object GameAudioRecorder {
         var stopFailed = false
 
         if (current.mode == RecordingCaptureMode.CHANNEL_MIX) {
+            // Defer MediaStore export until SaveRecordingSheet so the user can edit the title,
+            // toggle "Also save copy to device Music/Recordings", and export with sanitized
+            // metadata (TITLE/ARTIST/ALBUM/DURATION + IS_PENDING) via MediaStoreAudioExporter.
             val saved = VoiceCallManager.stopCallRecording(exportToMediaStore = false)
             if (saved != null) {
                 finalPath = saved.filePath
@@ -421,6 +424,14 @@ object GameAudioRecorder {
             return null
         }
 
+        val probed = if (file.exists() && file.length() > 0L) {
+            VaultRecordingRepository.extractAudioMetadata(file)
+        } else {
+            VaultAudioMetadata()
+        }
+        val resolvedDurationMs = probed.durationMs.takeIf { it > 0L } ?: elapsedMs
+        val resolvedMime = probed.mimeType.takeIf { it.startsWith("audio/") } ?: finalMime
+
         _sessionState.value = ActiveRecordingSessionState()
 
         val cleanGameLabel = current.gameType.replace('_', ' ').lowercase(Locale.US)
@@ -434,12 +445,14 @@ object GameAudioRecorder {
             matchId = current.matchId,
             captureMode = current.mode,
             quality = current.quality,
-            durationMs = elapsedMs,
+            durationMs = resolvedDurationMs,
             fileSizeBytes = sizeBytes,
-            mimeType = finalMime,
+            mimeType = resolvedMime,
             fileExtension = finalExt,
             recordedAtMs = nowMs,
-            participantNames = currentParticipantNames
+            participantNames = currentParticipantNames,
+            bitrateKbps = probed.bitrateKbps.takeIf { it > 0 } ?: current.quality.bitrateKbps,
+            sampleRateHz = probed.sampleRateHz.takeIf { it > 0 } ?: current.quality.sampleRateHz
         )
         _pendingSave.value = staged
         return staged

@@ -199,10 +199,12 @@ internal fun LudoClassicArenaPanel(
     onTapPlayer: (LudoPlayer) -> Unit = {},
     statusTickerContent: @Composable () -> Unit,
     adminOverlayContent: @Composable () -> Unit,
+    instantTapMove: Boolean = false,
+    showColorblindShapes: Boolean = boardState.meta?.effectiveRules?.colorblindShapes ?: false,
     modifier: Modifier = Modifier
 ) {
     val theme = LudoBoardTheme.CLASSIC_ARENA
-    val tokensToWin = boardState.meta?.mode?.tokensToWin ?: LudoEngine.TOKENS_PER_SEAT
+    val tokensToWin = boardState.meta?.effectiveRules?.tokensPerPlayer ?: LudoEngine.TOKENS_PER_SEAT
 
     val localSeatIdx = LudoEngine.visualCornerToCanonicalSeat(0, mySeatCorner)
     val topLeftSeatIdx = LudoEngine.visualCornerToCanonicalSeat(1, mySeatCorner)
@@ -301,6 +303,9 @@ internal fun LudoClassicArenaPanel(
                 offlineAiSeats = boardState.players.values.filter { !it.isLeft && !it.isEffectivelyOnline }.map { it.seat }.toSet(),
                 onMotionChanged = onMotionChanged,
                 pauseIdleAnimations = isChatExpanded,
+                rules = boardState.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC,
+                instantTapMove = instantTapMove,
+                showColorblindShapes = showColorblindShapes,
                 modifier = Modifier.size(boardSize)
             )
         }

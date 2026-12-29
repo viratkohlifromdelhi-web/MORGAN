@@ -93,6 +93,66 @@ fun StrikePitchBoardCanvas(
     val pentPath = remember { Path() }
     val spinDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f) }
 
+    // Preallocated ring buffer for hit/miss impact sparks (zero GC allocs during 60fps play).
+    val sparkCap = 18
+    val sparkX = remember { FloatArray(sparkCap) }
+    val sparkY = remember { FloatArray(sparkCap) }
+    val sparkVx = remember { FloatArray(sparkCap) }
+    val sparkVy = remember { FloatArray(sparkCap) }
+    val sparkLife = remember { FloatArray(sparkCap) } // 1f -> 0f
+    val sparkKind = remember { IntArray(sparkCap) } // 0 = hit accent, 1 = miss amber/red
+    val sparkCursor = remember { intArrayOf(0) }
+    val prevBallVel = remember { floatArrayOf(0f, 0f, 0f) } // vx, vy, initialized(0/1)
+
+    androidx.compose.runtime.LaunchedEffect(snapshot.seq) {
+        val vx = snapshot.ballVx
+        val vy = snapshot.ballVy
+        if (prevBallVel[2] == 0f) {
+            prevBallVel[0] = vx
+            prevBallVel[1] = vy
+            prevBallVel[2] = 1f
+            return@LaunchedEffect
+        }
+        val dvx = vx - prevBallVel[0]
+        val dvy = vy - prevBallVel[1]
+        val deltaSq = dvx * dvx + dvy * dvy
+        prevBallVel[0] = vx
+        prevBallVel[1] = vy
+
+        // Decay existing sparks smoothly per physics snapshot tick.
+        for (i in 0 until sparkCap) {
+            if (sparkLife[i] > 0f) {
+                sparkX[i] += sparkVx[i]
+                sparkY[i] += sparkVy[i]
+                sparkVx[i] *= 0.88f
+                sparkVy[i] *= 0.88f
+                sparkLife[i] = (sparkLife[i] - 0.14f).coerceAtLeast(0f)
+            }
+        }
+
+        // Spawn crisp radial sparks on strong impacts (striker hit, wall bank, or near-goal miss).
+        if (deltaSq > 160_000f && snapshot.goalCelebrationTimer <= 0f) {
+            val nearGoalLine = snapshot.ballY <= 48f || snapshot.ballY >= StrikePitchPhysicsConstants.PITCH_H - 48f
+            val outsideMouth = snapshot.ballX < StrikePitchPhysicsConstants.GOAL_LEFT || snapshot.ballX > StrikePitchPhysicsConstants.GOAL_RIGHT
+            val isMiss = nearGoalLine && outsideMouth
+            val burstCount = if (isMiss) 8 else 6
+            val baseAngle = kotlin.math.atan2(dvy, dvx)
+            for (k in 0 until burstCount) {
+                val idx = sparkCursor[0] % sparkCap
+                sparkCursor[0]++
+                val spread = (k - burstCount / 2f) * 0.48f + ((snapshot.seq + k) % 3) * 0.12f
+                val angle = baseAngle + spread
+                val spd = if (isMiss) (4.5f + (k % 3) * 1.6f) else (3.6f + (k % 3) * 1.4f)
+                sparkX[idx] = snapshot.ballX
+                sparkY[idx] = snapshot.ballY
+                sparkVx[idx] = cos(angle) * spd
+                sparkVy[idx] = sin(angle) * spd
+                sparkLife[idx] = 1f
+                sparkKind[idx] = if (isMiss) 1 else 0
+            }
+        }
+    }
+
     // Precomputed local-origin radial gradients applied via DrawScope.withTransform { translate(...) }.
     val ballSphereBrush = remember {
         Brush.radialGradient(
@@ -698,6 +758,23 @@ fun StrikePitchBoardCanvas(
                     radius = br * 0.2f,
                     center = Offset(bx - br * 0.32f, by - br * 0.34f)
                 )
+
+                // 11. Impact & Post-Miss Feedback Sparks (zero per-frame allocations)
+                val hitSparkColor = if (isNothing) nothingTokens.inkPrimary else accentColor
+                val missSparkColor = if (isNothing) nothingTokens.nothingRed else Color(0xFFF59E0B)
+                for (i in 0 until sparkCap) {
+                    val life = sparkLife[i]
+                    if (life <= 0f) continue
+                    val sx = mapX(sparkX[i])
+                    val sy = mapY(sparkY[i])
+                    val sparkCol = if (sparkKind[i] == 1) missSparkColor else hitSparkColor
+                    val radius = (if (sparkKind[i] == 1) 4.2f else 3.2f) * life * scaleX.coerceAtLeast(0.75f)
+                    drawCircle(
+                        color = sparkCol.copy(alpha = (life * 0.92f).coerceIn(0f, 1f)),
+                        radius = radius.coerceAtLeast(1.2f),
+                        center = Offset(sx, sy)
+                    )
+                }
             }
 
             // Goal Slow-Mo Celebration Overlay Banner (theme-adapted surface)

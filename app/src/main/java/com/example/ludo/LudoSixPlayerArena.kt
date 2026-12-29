@@ -82,10 +82,12 @@ internal fun LudoSixPlayerArenaContent(
     onTokenTapped: (Int) -> Unit,
     onTapPlayer: (LudoPlayer) -> Unit,
     statusTickerContent: @Composable () -> Unit,
+    instantTapMove: Boolean = false,
+    showColorblindShapes: Boolean = boardState.meta?.effectiveRules?.colorblindShapes ?: false,
     modifier: Modifier = Modifier
 ) {
     val anchorSeat = (mySeat ?: 0).mod(6)
-    val tokensToWin = boardState.meta?.mode?.tokensToWin ?: LudoEngine.TOKENS_PER_SEAT
+    val tokensToWin = boardState.meta?.effectiveRules?.tokensPerPlayer ?: LudoEngine.TOKENS_PER_SEAT
     val homeStep = LudoEngine.SIX_HOME_STEP
 
     // Clockwise from Bottom (6 o'clock = anchorSeat):
@@ -213,6 +215,9 @@ internal fun LudoSixPlayerArenaContent(
                     .toSet(),
                 onMotionChanged = onMotionChanged,
                 pauseIdleAnimations = pauseIdleAnimations,
+                rules = boardState.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC,
+                instantTapMove = instantTapMove,
+                showColorblindShapes = showColorblindShapes,
                 modifier = Modifier.size(boardSize)
             )
         }

@@ -30,7 +30,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SmartToy
-import androidx.compose.material3.CircularProgressIndicator
+import com.example.ui.components.NothingMatrixLoader
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -84,6 +84,7 @@ fun SnakesLobbySection(
     availableChats: List<ChatRoom>,
     onSelectMaxPlayers: (Int) -> Unit,
     onSelectMode: (SnakesMode) -> Unit,
+    onSelectGameMode: (com.example.ludo.SnakesGameMode) -> Unit = {},
     onSelectTheme: (SnakesBoardTheme) -> Unit,
     onJoinCodeChanged: (String) -> Unit,
     onCreateRoom: () -> Unit,
@@ -150,7 +151,7 @@ fun SnakesLobbySection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                    NothingMatrixLoader(sizeDp = 22.dp)
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = "Connecting to Snakes room #${uiState.activeRoomCode.orEmpty()}…",
@@ -387,6 +388,66 @@ fun SnakesLobbySection(
                                 }
                             }
                         }
+                    }
+
+                    // Board Variant Selector: Classic 100 | Fast 64 | Shields & Boosts
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "BOARD VARIANT",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = GeistMonoFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            com.example.ludo.SnakesGameMode.entries.forEach { gMode ->
+                                val selected = lobbyState.selectedGameMode == gMode
+                                Surface(
+                                    onClick = {
+                                        FeedbackManager.playUiTap()
+                                        onSelectGameMode(gMode)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) colors.primaryContainer else colors.surfaceElevated,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) colors.primary else colors.hairline.copy(alpha = 0.7f)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("snakes_gamemode_${gMode.wire.lowercase()}")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = gMode.shortLabel,
+                                            style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                                                fontFamily = GeistMonoFontFamily,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = if (selected) colors.primary else colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = lobbyState.selectedGameMode.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
                     }
 
                     // Player Count Row (2–6 Players)

@@ -1076,7 +1076,8 @@ private fun SoloMiniProgressSubtitle(
     Text(
         text = text,
         style = MaterialTheme.typography.labelSmall.copy(
-            fontSize = 11.sp,
+            fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+            fontSize = 10.5.sp,
             fontFeatureSettings = "tnum"
         ),
         color = color,

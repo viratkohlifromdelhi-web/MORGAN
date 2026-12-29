@@ -46,18 +46,25 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Shader
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import com.example.data.SurfaceStyle
 import com.example.games.GameHaptics
 import com.example.games.GameSoundEngine
+import com.example.ui.theme.LocalAppearanceStudioPrefs
 import com.example.ui.theme.LocalReducedMotion
+import com.example.ui.theme.MorganTheme
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -92,9 +99,10 @@ private const val PIP_RADIUS_ONE_NORM = 0.19f
 private const val FACE_PLATE_INSET = 0.055f
 private const val FACE_CORNER_ROUND = 0.22f
 
-private val TERRACOTTA_SIX_PIP = Color(0xFFE4582E)
+private val NOTHING_RED_SIX_PIP = Color(0xFFD71921)
 private val CRIMSON_ONE_PIP = Color(0xFFD93829)
 private val CHARCOAL_PIP = Color(0xFF1F2430)
+private val FROST_PIP_LIGHT = Color(0xFFF4F4F1)
 private val GOLD_SIX_BORDER = Color(0xFFF59E0B)
 private val GOLD_SIX_DEEP = Color(0xFFEA580C)
 private val GOLD_SIX_HALO = Color(0xFFFFC93C)
@@ -105,6 +113,10 @@ private val CUBE_IVORY_LIGHT = Color(0xFFFFFFFF)
 private val CUBE_IVORY_SHADE = Color(0xFFECEAE3)
 private val CUBE_GOLD_LIGHT = Color(0xFFFFFCEF)
 private val CUBE_GOLD_TINT = Color(0xFFFFE59E)
+private val CUBE_OLED_SHELL_DARK = Color(0xFF16161B)
+private val CUBE_OLED_SHELL_MID = Color(0xFF282830)
+private val CUBE_OLED_PLATE_TOP = Color(0xFF2E2E36)
+private val CUBE_OLED_PLATE_BOT = Color(0xFF18181D)
 
 private data class Vec3(val x: Float, val y: Float, val z: Float)
 
@@ -224,6 +236,16 @@ private class DiceCubeScratchBuffer {
     private var cachedPlateStroke = Stroke(width = 1f, join = StrokeJoin.Round)
     private var cachedNeutralStrokeWidth = -1f
     private var cachedNeutralStroke = Stroke(width = 1f)
+    private var cachedDustStrokeWidth = -1f
+    private var cachedDustStroke = Stroke(width = 1f)
+
+    fun dustStroke(width: Float): Stroke {
+        if (cachedDustStrokeWidth != width) {
+            cachedDustStrokeWidth = width
+            cachedDustStroke = Stroke(width = width)
+        }
+        return cachedDustStroke
+    }
 
     fun shellStroke(width: Float): Stroke {
         if (cachedShellStrokeWidth != width) {
@@ -542,6 +564,11 @@ fun Ludo3DTumbleDice(
 ) {
     val reducedMotion = LocalReducedMotion.current
     val view = LocalView.current
+    val isDarkTheme = MorganTheme.colors.isDark
+    val surfaceStyle = LocalAppearanceStudioPrefs.current.surfaceStyle
+    val useOledCubeFinish = !tintBody && isDarkTheme &&
+        (surfaceStyle == SurfaceStyle.OLED_MATTE || surfaceStyle == SurfaceStyle.HARDWARE_GRID)
+    val useFrostedCubeFinish = !tintBody && surfaceStyle == SurfaceStyle.LUCENT_FROSTED
     val spinning = isRolling || isLocalRollPending
 
     val readyScale = if (canRoll && !spinning && !reducedMotion && !pauseIdleAnimations) {
@@ -569,10 +596,13 @@ fun Ludo3DTumbleDice(
     val rotZ = remember { Animatable(0f) }
     val hopScale = remember { Animatable(1f) }
     val settleShake = remember { Animatable(0f) }
+    val dustRingProgress = remember { Animatable(0f) }
+    val chargeLevel = remember { Animatable(0f) }
     val bouncePhase = remember { mutableFloatStateOf(0f) }
     val specialGlowAlpha = remember { Animatable(0f) }
     val scratch = remember { DiceCubeScratchBuffer() }
     var wasSpinning by remember { mutableStateOf(false) }
+    var lastChargeBoost by remember { mutableFloatStateOf(1f) }
 
     val specialFace = if (highlightOneAsSpecial) 1 else 6
     val settledHasValidFace = !spinning && hasRolled && diceValue in 1..6
@@ -589,7 +619,9 @@ fun Ludo3DTumbleDice(
         if (spinning) {
             wasSpinning = true
             specialGlowAlpha.snapTo(0f)
+            dustRingProgress.snapTo(0f)
             if (!reducedMotion) {
+                val spinSpeedMult = lastChargeBoost.coerceIn(1f, 1.85f)
                 coroutineScope {
                     launch {
                         hopScale.animateTo(1.04f, tween(durationMillis = 90, easing = FastOutSlowInEasing))
@@ -606,9 +638,9 @@ fun Ludo3DTumbleDice(
                             val dtSec = ((nowNanos - prevNanos) / 1_000_000_000f).coerceIn(0f, 0.034f)
                             prevNanos = nowNanos
                             val elapsedSec = (nowNanos - startNanos) / 1_000_000_000f
-                            curX += dtSec * CUBE_ROT_SPEED_X_DEG_PER_SEC
-                            curY += dtSec * CUBE_ROT_SPEED_Y_DEG_PER_SEC
-                            curZ += dtSec * CUBE_ROT_SPEED_Z_DEG_PER_SEC
+                            curX += dtSec * CUBE_ROT_SPEED_X_DEG_PER_SEC * spinSpeedMult
+                            curY += dtSec * CUBE_ROT_SPEED_Y_DEG_PER_SEC * spinSpeedMult
+                            curZ += dtSec * CUBE_ROT_SPEED_Z_DEG_PER_SEC * spinSpeedMult
                             rotX.snapTo(curX)
                             rotY.snapTo(curY)
                             rotZ.snapTo(curZ)
@@ -620,6 +652,7 @@ fun Ludo3DTumbleDice(
         } else {
             val landedFromSpin = wasSpinning
             wasSpinning = false
+            lastChargeBoost = 1f
 
             if (hasRolled && diceValue in 1..6) {
                 val (targetX, targetY) = targetCubeAnglesForFace(diceValue)
@@ -663,6 +696,14 @@ fun Ludo3DTumbleDice(
                                 animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
                             )
                         }
+                        launch {
+                            dustRingProgress.snapTo(0.01f)
+                            dustRingProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = if (isSpecial) 420 else 280, easing = FastOutSlowInEasing)
+                            )
+                            dustRingProgress.snapTo(0f)
+                        }
                         if (isSpecial) {
                             launch {
                                 specialGlowAlpha.snapTo(0.95f)
@@ -682,6 +723,7 @@ fun Ludo3DTumbleDice(
                     bouncePhase.floatValue = 0f
                     hopScale.snapTo(1f)
                     settleShake.snapTo(0f)
+                    dustRingProgress.snapTo(0f)
                     specialGlowAlpha.snapTo(if (isSpecial) 0.48f else 0f)
                 }
             } else {
@@ -692,6 +734,7 @@ fun Ludo3DTumbleDice(
                 bouncePhase.floatValue = 0f
                 hopScale.snapTo(1f)
                 settleShake.snapTo(0f)
+                dustRingProgress.snapTo(0f)
                 specialGlowAlpha.snapTo(0f)
             }
         }
@@ -705,26 +748,53 @@ fun Ludo3DTumbleDice(
         else -> 0.88f
     }
     val slotSize = touchTargetSize.coerceAtLeast(48.dp)
-    val interactionSource = remember { MutableInteractionSource() }
+    val rollEnabled = canRoll && !spinning
 
     Box(
         modifier = modifier
             .size(slotSize)
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .graphicsLayer { clip = false }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = canRoll && !spinning
-            ) {
-                GameHaptics.onDiceTap(view)
-                GameSoundEngine.play(GameSoundEngine.GameSfxCue.DICE_SHAKE)
-                onRoll()
+            .pointerInput(rollEnabled, reducedMotion) {
+                if (!rollEnabled) return@pointerInput
+                detectTapGestures(
+                    onPress = {
+                        coroutineScope {
+                            val chargeJob = launch {
+                                if (reducedMotion) return@launch
+                                val startNanos = System.nanoTime()
+                                var nextTickMs = 140L
+                                var tickIntervalMs = 160L
+                                while (isActive) {
+                                    val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+                                    val pct = (elapsedMs / 850f).coerceIn(0f, 1f)
+                                    chargeLevel.snapTo(pct)
+                                    if (elapsedMs >= nextTickMs && pct > 0.1f) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        tickIntervalMs = (tickIntervalMs * 0.78f).toLong().coerceAtLeast(55L)
+                                        nextTickMs = elapsedMs + tickIntervalMs
+                                    }
+                                    delay(16L)
+                                }
+                            }
+                            val released = tryAwaitRelease()
+                            chargeJob.cancel()
+                            val finalCharge = chargeLevel.value
+                            chargeLevel.snapTo(0f)
+                            if (released) {
+                                lastChargeBoost = 1f + finalCharge * 0.80f
+                                GameHaptics.onDiceTap(view)
+                                GameSoundEngine.play(GameSoundEngine.GameSfxCue.DICE_SHAKE)
+                                onRoll()
+                            }
+                        }
+                    }
+                )
             }
             .semantics {
                 contentDescription = when {
                     spinning -> "Rolling dice"
-                    showNeutral && canRoll -> "Roll dice"
+                    showNeutral && canRoll -> "Roll dice (hold to charge spin)"
                     showNeutral -> "Waiting for turn"
                     else -> "Dice showing $diceValue"
                 }
@@ -738,21 +808,23 @@ fun Ludo3DTumbleDice(
                 .graphicsLayer { clip = false }
         ) {
             val canvasMin = size.minDimension
+            val charge = chargeLevel.value
             val shakeP = settleShake.value
-            val shakeOffsetX = if (shakeP > 0.01f) {
-                sin((1f - shakeP) * 20f) * shakeP * 1.15.dp.toPx()
-            } else {
-                0f
+            val shakeOffsetX = when {
+                shakeP > 0.01f -> sin((1f - shakeP) * 20f) * shakeP * 1.15.dp.toPx()
+                charge > 0.05f -> sin(charge * 48f) * charge * 0.9.dp.toPx()
+                else -> 0f
             }
             val cx = size.width * 0.5f + shakeOffsetX
             val cyBase = size.height * 0.5f
-            val liftFactor = if (spinning) bouncePhase.floatValue else 0f
+            val liftFactor = if (spinning) bouncePhase.floatValue else (charge * 0.35f)
             val liftPx = liftFactor * 2.2.dp.toPx()
             val cy = cyBase - liftPx
 
             // Single unified 3D cube size across spin, landing, AND resting — ZERO size jump!
             val baseHalf = canvasMin * CUBE_HALF_SIZE_RATIO
-            val effectiveScale = (readyScale * hopScale.value).coerceIn(0.94f, 1.05f)
+            val chargeCompression = 1f - charge * 0.055f
+            val effectiveScale = (readyScale * hopScale.value * chargeCompression).coerceIn(0.92f, 1.05f)
             val cubeHalf = baseHalf * effectiveScale
             val frontFaceHalf = cubeHalf * (CUBE_CAMERA_DIST / (CUBE_CAMERA_DIST - 1f))
 
@@ -772,6 +844,39 @@ fun Ludo3DTumbleDice(
                 topLeft = Offset(cx - shadowWidth * 0.42f, shadowCenterY - shadowHeight * 0.38f),
                 size = Size(shadowWidth * 0.84f, shadowHeight * 0.76f)
             )
+
+            // Hold-to-charge subtle power ring
+            if (charge > 0.04f && !spinning) {
+                val ringR = frontFaceHalf * (1.18f + charge * 0.16f)
+                drawArc(
+                    color = NOTHING_RED_SIX_PIP.copy(alpha = 0.75f * charge),
+                    startAngle = -90f,
+                    sweepAngle = 360f * charge,
+                    useCenter = false,
+                    topLeft = Offset(cx - ringR, cy - ringR),
+                    size = Size(ringR * 2f, ringR * 2f),
+                    style = scratch.dustStroke(2.2.dp.toPx())
+                )
+            }
+
+            // Touchdown dust ring expanding from beneath the landed cube (zero allocations!)
+            val dustP = dustRingProgress.value
+            if (dustP > 0.01f) {
+                val ringColor = if (isSpecialSettled) {
+                    if (highlightOneAsSpecial) CRIMSON_ONE_PIP else NOTHING_RED_SIX_PIP
+                } else {
+                    Color.White
+                }
+                val dustAlpha = (1f - dustP) * (if (isSpecialSettled) 0.55f else 0.32f)
+                val rx = frontFaceHalf * (0.95f + dustP * 0.78f)
+                val ry = shadowHeight * (0.85f + dustP * 1.25f)
+                drawOval(
+                    color = ringColor.copy(alpha = dustAlpha),
+                    topLeft = Offset(cx - rx, shadowCenterY - ry * 0.5f),
+                    size = Size(rx * 2f, ry),
+                    style = scratch.dustStroke((if (isSpecialSettled) 2.2f else 1.4f).dp.toPx())
+                )
+            }
 
             // Breathing turn-ready aura (zero extra InfiniteTransition — rides existing readyScale).
             val canRollNow = canRoll && !spinning
@@ -808,6 +913,8 @@ fun Ludo3DTumbleDice(
                 highlightCanRoll = canRollNow,
                 highlightSpecialFace = isSpecialSettled,
                 tintBody = tintBody,
+                useOledCubeFinish = useOledCubeFinish,
+                useFrostedCubeFinish = useFrostedCubeFinish,
                 accentColor = accentColor,
                 accentHighlight = accentHighlight,
                 accentDark = accentDark,
@@ -830,6 +937,8 @@ private fun DrawScope.drawProjected3DCube(
     highlightCanRoll: Boolean,
     highlightSpecialFace: Boolean,
     tintBody: Boolean,
+    useOledCubeFinish: Boolean,
+    useFrostedCubeFinish: Boolean,
     accentColor: Color,
     accentHighlight: Color,
     accentDark: Color,
@@ -924,6 +1033,10 @@ private fun DrawScope.drawProjected3DCube(
         // 1. Solid rounded-edge outer cube shell — seals edges cleanly so zero cracks appear while spinning.
         val shellColor = if (tintBody) {
             lerp(accentDark.copy(alpha = 1f), accentColor, shadeT * 0.55f)
+        } else if (useOledCubeFinish) {
+            lerp(CUBE_OLED_SHELL_DARK, CUBE_OLED_SHELL_MID, shadeT)
+        } else if (useFrostedCubeFinish) {
+            lerp(Color(0xFFC2C8D6), Color(0xFFE4E8F2), shadeT)
         } else {
             if (isSpecialFace && !highlightOneAsSpecial && !showNeutralEmblem) {
                 lerp(Color(0xFFD5A94E), Color(0xFFF3D27C), shadeT)
@@ -944,7 +1057,11 @@ private fun DrawScope.drawProjected3DCube(
         drawPath(path = shellPath, color = shellColor)
         drawPath(
             path = shellPath,
-            color = if (tintBody) Color.Black.copy(alpha = 0.34f * alpha) else CUBE_BEVEL_STROKE.copy(alpha = 0.52f * alpha),
+            color = when {
+                tintBody -> Color.Black.copy(alpha = 0.34f * alpha)
+                useOledCubeFinish -> Color.White.copy(alpha = 0.18f * alpha)
+                else -> CUBE_BEVEL_STROKE.copy(alpha = 0.52f * alpha)
+            },
             style = shellSealStroke
         )
 
@@ -955,6 +1072,14 @@ private fun DrawScope.drawProjected3DCube(
             tintBody -> {
                 plateStartColor = lerp(accentColor, accentHighlight, 0.35f + 0.50f * shadeT)
                 plateEndColor = lerp(accentDark, accentColor, 0.25f + 0.55f * shadeT)
+            }
+            useOledCubeFinish -> {
+                plateStartColor = lerp(CUBE_OLED_PLATE_BOT, CUBE_OLED_PLATE_TOP, 0.38f + 0.62f * shadeT)
+                plateEndColor = lerp(Color(0xFF101014), Color(0xFF202026), 0.35f + 0.65f * shadeT)
+            }
+            useFrostedCubeFinish -> {
+                plateStartColor = lerp(Color(0xFFE7ECF5), Color(0xFFFDFEFF), 0.42f + 0.58f * shadeT)
+                plateEndColor = lerp(Color(0xFFD2DAEA), Color(0xFFECF1FA), 0.40f + 0.60f * shadeT)
             }
             isSpecialFace && !highlightOneAsSpecial && !showNeutralEmblem -> {
                 plateStartColor = lerp(Color(0xFFF4E4BA), CUBE_GOLD_LIGHT, shadeT)
@@ -984,13 +1109,15 @@ private fun DrawScope.drawProjected3DCube(
         // Specular bevel rim highlight / accent outline.
         val rimColor = when {
             isFrontMost && highlightSpecialFace && !highlightOneAsSpecial ->
-                lerp(GOLD_SIX_BORDER, GOLD_SIX_DEEP, 0.25f)
+                lerp(GOLD_SIX_BORDER, NOTHING_RED_SIX_PIP, 0.35f)
             isFrontMost && highlightSpecialFace && highlightOneAsSpecial ->
                 CRIMSON_ONE_PIP
             isFrontMost && highlightCanRoll ->
                 accentColor
             tintBody ->
                 Color.White.copy(alpha = 0.28f + 0.16f * shadeT)
+            useOledCubeFinish ->
+                Color.White.copy(alpha = 0.16f + 0.18f * shadeT)
             else ->
                 Color.White.copy(alpha = 0.40f + 0.30f * shadeT)
         }.copy(alpha = alpha)
@@ -1011,7 +1138,7 @@ private fun DrawScope.drawProjected3DCube(
 
         if (showNeutralEmblem && isFrontMost) {
             bilerp3DInto(item.v0, item.v1, item.v2, item.v3, 0.50f, 0.50f, tmpCenter)
-            val emblemColor = if (!tintBody && (0.299f * accentColor.red + 0.587f * accentColor.green + 0.114f * accentColor.blue) > 0.62f) {
+            val emblemColor = if (!tintBody && !useOledCubeFinish && (0.299f * accentColor.red + 0.587f * accentColor.green + 0.114f * accentColor.blue) > 0.62f) {
                 accentDark
             } else {
                 accentColor
@@ -1046,8 +1173,9 @@ private fun DrawScope.drawProjected3DCube(
             tintBody && tintedPlateLuma > 0.62f -> CHARCOAL_PIP
             tintBody -> if (faceVal == 6) Color(0xFFFFF3B0) else Color(0xFFFFFDF7)
             highlightOneAsSpecial && faceVal == 1 -> CRIMSON_ONE_PIP
-            !highlightOneAsSpecial && faceVal == 1 -> if (accentLuma > 0.62f) accentDark else accentColor
-            !highlightOneAsSpecial && faceVal == 6 -> TERRACOTTA_SIX_PIP
+            !highlightOneAsSpecial && faceVal == 1 -> if (!useOledCubeFinish && accentLuma > 0.62f) accentDark else accentColor
+            !highlightOneAsSpecial && faceVal == 6 -> NOTHING_RED_SIX_PIP
+            useOledCubeFinish -> FROST_PIP_LIGHT
             else -> CHARCOAL_PIP
         }.copy(alpha = alpha * (0.82f + 0.18f * shadeT))
 

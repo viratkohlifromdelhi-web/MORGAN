@@ -1004,7 +1004,7 @@ fun ForwardMessageSheet(
                         .weight(1f, fill = false),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
-                    items(availableChats, key = { "fwd_${it.id}" }) { targetChat ->
+                    items(availableChats, key = { "fwd_${it.id}" }, contentType = { "forward_chat_row" }) { targetChat ->
                         val canSend = targetChat.canSendMessages(currentUserId, isSuperAdmin)
                         val title = targetChat.displayTitle(currentUserId)
                         Row(
@@ -1123,7 +1123,7 @@ fun PollVotesDialog(
                     .heightIn(max = 380.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item(key = "poll_question_header") {
+                item(key = "poll_question_header", contentType = "poll_header") {
                     Text(
                         text = poll.question,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -1136,7 +1136,7 @@ fun PollVotesDialog(
                     )
                 }
 
-                items(poll.options, key = { "votes_${it.id}" }) { option ->
+                items(poll.options, key = { "votes_${it.id}" }, contentType = { "poll_option_row" }) { option ->
                     val pct = if (totalVotes > 0) ((option.votes.size.toFloat() / totalVotes) * 100f).roundToInt() else 0
                     Surface(
                         shape = RoundedCornerShape(14.dp),

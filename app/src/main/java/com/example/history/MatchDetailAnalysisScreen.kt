@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.FlipCameraAndroid
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
@@ -50,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,12 +63,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.VaultRecordingItem
 import com.example.audio.VaultRecordingRepository
+import com.example.chess.ChessAi
+import com.example.chess.ChessAiDifficulty
+import com.example.chess.ChessAiResult
 import com.example.data.FeedbackManager
 import com.example.ui.components.HardwareProgressBar
 import com.example.ui.components.NothingMatrixLoader
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.nothingTokensFor
+import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Full-screen Match Detail Analysis view with Key Analysis charts, player comparisons,
@@ -593,10 +601,14 @@ private fun ReplayTimelineTabContent(
     }
 
     val isChessWithFen = match.gameEnum == MatchGameType.CHESS && events.any { it.fenAfter.isNotBlank() }
+    val scope = rememberCoroutineScope()
     var chessStepIndex by remember(match.matchId) { mutableIntStateOf(0) }
     var isPlaying by remember(match.matchId) { mutableStateOf(false) }
     var boardFlipped by remember(match.matchId) { mutableStateOf(false) }
     var keyMomentsOnly by remember { mutableStateOf(false) }
+    var hintResult by remember(match.matchId, chessStepIndex) { mutableStateOf<ChessAiResult?>(null) }
+    var isComputingHint by remember(match.matchId, chessStepIndex) { mutableStateOf(false) }
+    var hintUnavailable by remember(match.matchId, chessStepIndex) { mutableStateOf(false) }
 
     LaunchedEffect(isPlaying, chessStepIndex, events.size) {
         if (isPlaying && isChessWithFen) {
@@ -664,14 +676,148 @@ private fun ReplayTimelineTabContent(
                             }
                         }
                     }
-                    Text(
-                        text = "Move ${chessStepIndex + 1}/${events.size}: ${events.getOrNull(chessStepIndex)?.summary.orEmpty()}",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = colors.textPrimary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Move ${chessStepIndex + 1}/${events.size}: ${events.getOrNull(chessStepIndex)?.summary.orEmpty()}",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            onClick = {
+                                if (isComputingHint) return@Surface
+                                isPlaying = false
+                                hintUnavailable = false
+                                isComputingHint = true
+                                FeedbackManager.playUiTap()
+                                val targetFen = activeFen
+                                val stepSnapshot = chessStepIndex
+                                scope.launch {
+                                    // Completed/history replay only — strictly never called during live online PvP.
+                                    val result = ChessAi.findBestMove(
+                                        fen = targetFen,
+                                        difficulty = ChessAiDifficulty.TACTICAL,
+                                        isOnlinePvp = false
+                                    )
+                                    if (chessStepIndex == stepSnapshot) {
+                                        hintResult = result
+                                        hintUnavailable = result == null
+                                        isComputingHint = false
+                                    }
+                                }
+                            },
+                            enabled = !isComputingHint,
+                            shape = CircleShape,
+                            color = if (hintResult != null) colors.primary.copy(alpha = 0.16f) else colors.surfaceElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (hintResult != null) colors.primary else colors.hairline.copy(alpha = 0.75f)
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("match_detail_best_move_hint_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isComputingHint) {
+                                    NothingMatrixLoader(
+                                        sizeDp = 16.dp,
+                                        tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode).copy(
+                                            dotMatrixActive = colors.primary,
+                                            dotMatrixInactive = colors.primary.copy(alpha = 0.25f)
+                                        )
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lightbulb,
+                                        contentDescription = "Best Move Hint",
+                                        tint = if (hintResult != null) colors.primary else colors.accentGold,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isComputingHint) "Analyzing…" else "Best Move Hint",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (hintResult != null) colors.primary else colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    val activeHint = hintResult
+                    if (activeHint != null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.primary.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("match_detail_best_move_hint_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Best: ${activeHint.san} (${activeHint.fromSquare}→${activeHint.toSquare})",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontFamily = GeistMonoFontFamily,
+                                            fontWeight = FontWeight.ExtraBold
+                                        ).withTabularDigits(),
+                                        color = colors.primary
+                                    )
+                                    Text(
+                                        text = activeHint.formatEval(),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontFamily = GeistMonoFontFamily,
+                                            fontWeight = FontWeight.Bold
+                                        ).withTabularDigits(),
+                                        color = colors.accentGold
+                                    )
+                                }
+                                val pvPreview = activeHint.pvSan.take(4).joinToString(" ")
+                                val metaLine = buildString {
+                                    if (activeHint.fromOpeningBook) append("Book")
+                                    else append("Depth ${activeHint.depth}")
+                                    if (pvPreview.isNotBlank()) append(" • Line: $pvPreview")
+                                }
+                                Text(
+                                    text = metaLine,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = GeistMonoFontFamily,
+                                        fontSize = 10.5.sp
+                                    ).withTabularDigits(),
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else if (hintUnavailable) {
+                        Text(
+                            text = "No legal moves available from this final position.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
                 }
             }
         } else {

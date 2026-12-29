@@ -889,6 +889,7 @@ fun GroupInfoScreen(
         var descInput by remember(chat.groupDescription) { mutableStateOf(chat.groupDescription) }
         AlertDialog(
             onDismissRequest = { isEditInfoOpen = false },
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
             title = {
                 Text(
@@ -1097,9 +1098,14 @@ fun GroupInfoScreen(
     confirmRemoveMember?.let { target ->
         AlertDialog(
             onDismissRequest = { confirmRemoveMember = null },
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
             title = {
-                Text("Remove ${target.displayName}?", color = colors.textPrimary, fontWeight = FontWeight.Bold)
+                Text(
+                    "Remove ${target.displayName}?",
+                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = DisplayFontFamily, fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
             },
             text = {
                 Text(
@@ -1130,8 +1136,15 @@ fun GroupInfoScreen(
     if (confirmExitGroup) {
         AlertDialog(
             onDismissRequest = { confirmExitGroup = false },
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
-            title = { Text("Exit $groupTitle?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    "Exit $groupTitle?",
+                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = DisplayFontFamily, fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+            },
             text = {
                 val extraNote = if (chat.isGroupAdmin(currentUserId) && chat.adminIds.size <= 1 && chat.participantIds.size > 1) {
                     " Another member will automatically become group admin."
@@ -1166,8 +1179,15 @@ fun GroupInfoScreen(
     if (confirmDeleteGroup) {
         AlertDialog(
             onDismissRequest = { confirmDeleteGroup = false },
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
-            title = { Text("Delete $groupTitle?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    "Delete $groupTitle?",
+                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = DisplayFontFamily, fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+            },
             text = {
                 Text(
                     text = "This permanently closes the group for everyone and removes it from all chat lists.",
@@ -1378,7 +1398,7 @@ private fun AddGroupMembersSheet(
                         .fillMaxWidth()
                         .heightIn(max = 340.dp)
                 ) {
-                    items(filtered, key = { "add_${it.uid.ifBlank { it.id }}" }) { user ->
+                    items(filtered, key = { "add_${it.uid.ifBlank { it.id }}" }, contentType = { "add_member_row" }) { user ->
                         val uid = user.uid.ifBlank { user.id }
                         val selected = uid in pickedIds
                         MemberSelectionRow(

@@ -10,12 +10,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -34,24 +36,39 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,8 +78,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
@@ -75,12 +95,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.audio.VaultRecordingPlayer
+import com.example.audio.VaultRecordingRepository
+import com.example.audio.VaultStorageSummary
+import com.example.audio.formatPlaybackSpeed
+import com.example.audio.formatRecordingBytes
 import com.example.data.DjPlaybackStatus
-import com.example.data.DjSourceType
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
 import com.example.data.LocalDjControlState
 import com.example.data.PickedMp3Draft
+import com.example.data.RepeatMode
 import com.example.data.RoomDjRepository
 import com.example.data.RoomDjState
 import com.example.data.SharedMusicRepository
@@ -91,21 +116,27 @@ import com.example.data.VaultUploadProgress
 import com.example.data.VoiceCallManager
 import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
-import com.example.ui.theme.NothingTextStyles
+import com.example.ui.theme.NothingPaletteTokens
+import com.example.ui.theme.morganLucentPanel
 import com.example.ui.theme.nothingTokensFor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Collaborative Community Music Vault tab inside [RoomDjSheet].
+ * Hardware-deck Community Music Vault & Local Game Recordings tab inside [RoomDjSheet].
  *
- * - Dual-Mode Playback: broadcasts live via Agora when connected to voice/GC/game room,
- *   or plays immediately in Solo Listening mode via [SoloMusicPlayer] when outside a call.
- * - Any signed-in user can pick a local `.mp3` (`<= 15 MB`) via zero-permission SAF
- *   [ActivityResultContracts.OpenDocument], review Title & Artist, and upload to Backblaze B2
- *   (with Supabase Storage fallback) + Firestore `shared_music`.
- * - ONLY Admin (`jbycNE0K3rT07ZJvW8fksmkRyUz2`) sees the Crimson delete button.
+ * - Phone (`< 600.dp`): segmented pill (`SONGS [N]` | `GAME RECORDINGS [N]` with fixed-width `tnum` count slots).
+ * - Tablet (`>= 600.dp`): side-by-side dual column with independent scroll & search.
+ * - Hero Mini-Deck header (`morganLucentPanel`) with procedural deterministic cover art,
+ *   live 7-column `NothingEqualizerBars`, `NothingSeekSlider`, Prev/Play-Pause/Next, Shuffle,
+ *   Repeat (`OFF`/`ALL`/`ONE`), Speed (`1×`/`1.25×`/`1.5×`/`2×`), Queue sheet, and Room DJ handoff.
+ * - Storage telemetry pill (`Local Vault: X clips • Y MB`) -> storage manager dialog.
+ * - ONLY Admin (`jbycNE0K3rT07ZJvW8fksmkRyUz2`) sees the delete button on Community Vault songs.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MusicVaultTab(
     djUsername: String,
@@ -118,6 +149,7 @@ fun MusicVaultTab(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val tokens = nothingTokensFor(palette.isDark, MorganTheme.appearanceStudio.accentMode)
 
     val currentUid = remember {
         FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
@@ -129,6 +161,15 @@ fun MusicVaultTab(
         initialValue = SharedMusicRepository.getLastCachedTracks()
     )
 
+    remember(context) {
+        VaultRecordingRepository.init(context)
+        true
+    }
+    val vaultRecordingsFlow = remember { VaultRecordingRepository.observeRecordings() }
+    val allVaultRecordings by vaultRecordingsFlow.collectAsStateWithLifecycle(
+        initialValue = VaultRecordingRepository.getLastCached()
+    )
+
     var searchQuery by remember { mutableStateOf("") }
     var isInspectingFile by remember { mutableStateOf(false) }
     var pendingDraft by remember { mutableStateOf<PickedMp3Draft?>(null) }
@@ -138,6 +179,20 @@ fun MusicVaultTab(
     var failedUploadInfo by remember { mutableStateOf<Triple<PickedMp3Draft, String, String>?>(null) }
     var trackPendingDelete by remember { mutableStateOf<SharedTrack?>(null) }
     var isDeletingTrack by remember { mutableStateOf(false) }
+    var selectedVaultSection by remember { mutableStateOf(0) } // 0 = Songs, 1 = Game Recordings
+
+    // Storage manager & Queue sheet state
+    var storageDialogVisible by remember { mutableStateOf(false) }
+    var storageSummary by remember { mutableStateOf(VaultStorageSummary()) }
+    var isClearingCache by remember { mutableStateOf(false) }
+    var isUploadingAll by remember { mutableStateOf(false) }
+    var queueSheetVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(allVaultRecordings, storageDialogVisible) {
+        storageSummary = withContext(Dispatchers.IO) {
+            VaultRecordingRepository.computeStorageSummary(context)
+        }
+    }
 
     val filteredTracks = remember(allTracks, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -154,7 +209,7 @@ fun MusicVaultTab(
         }
     }
 
-    // Zero-permission Storage Access Framework MP3 document picker
+    // Zero-permission Storage Access Framework audio picker
     val openMp3Launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -197,121 +252,113 @@ fun MusicVaultTab(
         }
     }
 
-    remember(context) {
-        com.example.audio.VaultRecordingRepository.init(context)
-        true
-    }
-    val vaultRecordingsFlow = remember { com.example.audio.VaultRecordingRepository.observeRecordings() }
-    val allVaultRecordings by vaultRecordingsFlow.collectAsStateWithLifecycle(
-        initialValue = com.example.audio.VaultRecordingRepository.getLastCached()
-    )
-    var selectedVaultSection by remember { mutableStateOf(0) } // 0 = Songs, 1 = Game Recordings
-
-    androidx.compose.foundation.layout.BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isDualColumn = maxWidth >= 600.dp
         Column(modifier = Modifier.fillMaxSize()) {
+            // 1. Hero Mini-Deck Now-Playing Header (translucent Lucent panel + procedural art + transport)
+            VaultHeroMiniDeckHeader(
+                allTracks = allTracks,
+                isInActiveVoice = isInActiveVoice,
+                soloState = soloState,
+                palette = palette,
+                tokens = tokens,
+                onOpenQueue = { queueSheetVisible = true },
+                onShareActiveToRoomDj = {
+                    val activeId = soloState.activeTrack?.id
+                    val matchingTrack = allTracks.firstOrNull { it.id == activeId }
+                    if (matchingTrack != null && isInActiveVoice) {
+                        VoiceCallManager.playVaultTrack(track = matchingTrack, djUsername = djUsername)
+                    } else {
+                        Toast.makeText(context, "Join a voice channel to broadcast to Room DJ.", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+            )
+
+            // 2. Storage Telemetry Pill (opens Storage Manager Dialog)
+            Surface(
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    storageDialogVisible = true
+                },
+                shape = CircleShape,
+                color = palette.surfaceInput,
+                border = BorderStroke(1.dp, palette.borderSubtle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 2.dp)
+                    .heightIn(min = 38.dp)
+                    .testTag("vault_storage_telemetry_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Storage,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Local Vault: ${storageSummary.localClipCount} clips • ${formatRecordingBytes(storageSummary.localTotalBytes)}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.5.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "MANAGE",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.6.sp
+                        ),
+                        color = palette.accent
+                    )
+                }
+            }
+
+            // 3. Phone < 600.dp Segmented Pill with fixed-width tnum count slots
             if (!isDualColumn) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Surface(
+                    VaultSegmentPill(
+                        label = "SONGS",
+                        count = allTracks.size,
+                        selected = selectedVaultSection == 0,
+                        palette = palette,
                         onClick = { selectedVaultSection = 0 },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selectedVaultSection == 0) palette.accent.copy(alpha = 0.16f) else palette.surfaceInput,
-                        border = BorderStroke(
-                            1.dp,
-                            if (selectedVaultSection == 0) palette.accent else Color.Transparent
-                        ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
                             .testTag("music_vault_section_songs")
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                            Text(
-                                text = "Songs (${allTracks.size})",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = if (selectedVaultSection == 0) palette.accent else palette.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Surface(
+                    )
+                    VaultSegmentPill(
+                        label = "GAME RECORDINGS",
+                        count = allVaultRecordings.size,
+                        selected = selectedVaultSection == 1,
+                        palette = palette,
                         onClick = { selectedVaultSection = 1 },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selectedVaultSection == 1) palette.accent.copy(alpha = 0.16f) else palette.surfaceInput,
-                        border = BorderStroke(
-                            1.dp,
-                            if (selectedVaultSection == 1) palette.accent else Color.Transparent
-                        ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
                             .testTag("music_vault_section_recordings")
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                            Text(
-                                text = "Game Recordings (${allVaultRecordings.size})",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = if (selectedVaultSection == 1) palette.accent else palette.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-            if (MorganTheme.colors.isNothing) {
-                // Follow the sheet palette polarity so dark chat sheets never get a white Nothing card.
-                val tokens = nothingTokensFor(palette.isDark, MorganTheme.appearanceStudio.accentMode)
-                val soloPlaying = SoloMusicPlayer.state.collectAsStateWithLifecycle().value.isPlaying
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(tokens.surfaceCard)
-                        .border(1.dp, tokens.hairline, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    NothingEqualizerBars(
-                        isPlaying = soloPlaying,
-                        columns = 7,
-                        rows = 5,
-                        tokens = tokens,
-                        modifier = Modifier.width(68.dp).height(26.dp)
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (soloPlaying) "VAULT OUTPUT • LIVE" else "AUDIO VAULT • READY",
-                            style = NothingTextStyles.MonoPill,
-                            color = if (soloPlaying) tokens.nothingRed else tokens.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${allTracks.size} SONGS • ${allVaultRecordings.size} RECORDINGS",
-                            style = NothingTextStyles.MonoTimestamp,
-                            color = tokens.inkTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
 
+            // 4. Body: single column on phone, dual side-by-side column on tablet >= 600.dp
             if (!isDualColumn && selectedVaultSection == 1) {
                 GameRecordingsColumn(
                     palette = palette,
@@ -320,424 +367,546 @@ fun MusicVaultTab(
                         .weight(1f)
                 )
             } else {
-    Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
-    Column(modifier = Modifier.weight(1f).fillMaxSize()) {
-        // 1. Borderless Tonal Search Bar + Accented "+ Add MP3" Pill
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = palette.surfaceInput,
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 13.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search Vault songs or uploaders...",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                                color = palette.textSecondary.copy(alpha = 0.72f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = palette.textPrimary,
-                                fontSize = 13.sp
-                            ),
-                            cursorBrush = SolidColor(palette.accent),
+                Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                        // Search Bar + "+ Add Audio" Pill
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("vault_search_input")
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { searchQuery = "" }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear vault search",
-                                tint = palette.textSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    } else {
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                }
-            }
-
-            Surface(
-                onClick = launchMp3Picker,
-                enabled = !isInspectingFile && uploadProgress == null,
-                shape = RoundedCornerShape(14.dp),
-                color = palette.accent.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("vault_add_mp3_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (isInspectingFile) {
-                        NothingMatrixLoader(
-                            sizeDp = 16.dp,
-                            tokens = remember(palette) { palette.toNothingTokens() }
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Add MP3 to Vault",
-                            tint = palette.accent,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                    Text(
-                        text = "Add Audio",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp
-                        ),
-                        color = palette.accent,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-
-        // 2. Animated Upload Progress Banner
-        AnimatedVisibility(
-            visible = uploadProgress != null,
-            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-            exit = shrinkVertically(tween(160)) + fadeOut(tween(140))
-        ) {
-            val activeUpload = uploadProgress ?: return@AnimatedVisibility
-            val pct = (activeUpload.progress * 100f).roundToInt().coerceIn(0, 100)
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = palette.accentSoft,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 6.dp)
-                    .testTag("vault_upload_progress_banner")
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudUpload,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Uploading \"${activeUpload.fileName}\" · $pct%",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    HardwareProgressBar(
-                        progress = activeUpload.progress.coerceIn(0f, 1f),
-                        fillColor = palette.accent,
-                        trackColor = palette.borderSubtle,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                    )
-                }
-            }
-        }
-
-        // 2b. Inline retry chip when an upload drops so user can retry immediately
-        val retryUpload = failedUploadInfo
-        AnimatedVisibility(
-            visible = retryUpload != null && uploadProgress == null,
-            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-            exit = shrinkVertically(tween(160)) + fadeOut(tween(140))
-        ) {
-            val info = retryUpload ?: return@AnimatedVisibility
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MorganTheme.colors.danger.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, MorganTheme.colors.danger.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 4.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Upload failed: \"${info.second}\"",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = {
-                            failedUploadInfo = null
-                            uploadProgress = VaultUploadProgress(fileName = info.first.fileName, progress = 0.02f)
-                            scope.launch {
-                                val res = SharedMusicRepository.uploadMp3ToVault(
-                                    context = context,
-                                    draft = info.first,
-                                    editedTitle = info.second,
-                                    editedArtist = info.third,
-                                    uploadedByUsername = djUsername,
-                                    onProgress = { p ->
-                                        uploadProgress = VaultUploadProgress(fileName = info.first.fileName, progress = p)
-                                    }
-                                )
-                                uploadProgress = null
-                                res.fold(
-                                    onSuccess = { saved ->
-                                        Toast.makeText(context, "Added \"${saved.title}\" to Vault!", Toast.LENGTH_SHORT).show()
-                                    },
-                                    onFailure = { err ->
-                                        failedUploadInfo = info
-                                        Toast.makeText(context, err.message ?: "Upload failed.", Toast.LENGTH_LONG).show()
-                                    }
-                                )
-                            }
-                        }
-                    ) {
-                        Text("Retry", color = palette.accent, fontWeight = FontWeight.ExtraBold)
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // 3. Community Vault Track List or Empty State (crafted vinyl/cassette hardware deck)
-        if (filteredTracks.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 28.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                VaultEmptyDeckArtwork(
-                    palette = palette,
-                    modifier = Modifier.size(116.dp)
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = if (searchQuery.isNotBlank()) {
-                        "No Vault tracks match \"$searchQuery\""
-                    } else {
-                        "No tracks in the Vault yet — upload the first .MP3 for your squad!"
-                    },
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 20.sp
-                    ),
-                    color = palette.textSecondary,
-                    textAlign = TextAlign.Center
-                )
-                if (searchQuery.isBlank()) {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Surface(
-                        onClick = launchMp3Picker,
-                        shape = CircleShape,
-                        color = palette.accent,
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("vault_upload_first_cta")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudUpload,
-                                contentDescription = null,
-                                tint = palette.onAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Upload HQ Audio",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                                color = palette.onAccent
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            val dividerColor = if (palette.isDark) {
-                Color.White.copy(alpha = 0.05f)
-            } else {
-                palette.borderSubtle.copy(alpha = 0.55f)
-            }
-            LazyColumn(
-                contentPadding = PaddingValues(
-                    start = 10.dp,
-                    end = 10.dp,
-                    top = 4.dp,
-                    bottom = 14.dp
-                ),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                itemsIndexed(
-                    items = filteredTracks,
-                    key = { _, it -> it.id },
-                    contentType = { _, _ -> "vault_track_row" }
-                ) { index, track ->
-                    val isCurrentVoice = isInActiveVoice && (
-                        localDj.activeTrack?.id == track.id ||
-                            (roomDjState?.trackId == track.id && roomDjState.isActive)
-                        )
-                    val isCurrentSolo = !isInActiveVoice &&
-                        soloState.isActive &&
-                        soloState.activeTrack?.id == track.id
-                    val isCurrent = isCurrentVoice || isCurrentSolo
-
-                    val isBufferingThis = if (isInActiveVoice) {
-                        (localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.BUFFERING) ||
-                            (localDj.activeTrack?.id != track.id && roomDjState?.trackId == track.id && roomDjState.isBuffering)
-                    } else {
-                        isCurrentSolo && soloState.isBuffering
-                    }
-                    val isPlayingThis = if (isInActiveVoice) {
-                        (localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.PLAYING) ||
-                            (localDj.activeTrack?.id != track.id && roomDjState?.trackId == track.id && roomDjState.isPlaying)
-                    } else {
-                        isCurrentSolo && soloState.isPlaying
-                    }
-
-                    VaultTrackRowCard(
-                        track = track,
-                        isCurrent = isCurrent,
-                        isPlaying = isPlayingThis,
-                        isBuffering = isBufferingThis,
-                        showAdminDelete = isAdmin,
-                        palette = palette,
-                        onPlayClick = {
-                            FeedbackManager.playUiTap()
-                            if (isInActiveVoice) {
-                                val isSameLocal = localDj.activeTrack?.id == track.id &&
-                                    (localDj.status == DjPlaybackStatus.PLAYING || localDj.status == DjPlaybackStatus.PAUSED)
-                                val isSameRemote = roomDjState?.trackId == track.id &&
-                                    roomDjState.isActive &&
-                                    !roomDjState.isBuffering
-                                if (isSameLocal || isSameRemote) {
-                                    VoiceCallManager.toggleRoomDjPauseResume(roomDjState)
-                                } else {
-                                    VoiceCallManager.playVaultTrack(track = track, djUsername = djUsername)
-                                }
-                            } else {
-                                if (isCurrentSolo &&
-                                    (soloState.status == DjPlaybackStatus.PLAYING || soloState.status == DjPlaybackStatus.PAUSED)
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = palette.surfaceInput,
+                                border = BorderStroke(1.dp, palette.borderSubtle),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 13.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    SoloMusicPlayer.togglePauseResume()
-                                } else {
-                                    SoloMusicPlayer.playVaultTrack(context = context, track = track)
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = palette.textSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier.weight(1f),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(
+                                                text = "Search Vault songs or uploaders...",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                                color = palette.textSecondary.copy(alpha = 0.72f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = searchQuery,
+                                            onValueChange = { searchQuery = it },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                color = palette.textPrimary,
+                                                fontSize = 13.sp
+                                            ),
+                                            cursorBrush = SolidColor(palette.accent),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("vault_search_input")
+                                        )
+                                    }
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Clear vault search",
+                                                tint = palette.textSecondary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
                                 }
                             }
-                        },
-                        onAdminDeleteClick = {
-                            FeedbackManager.playUiTap()
-                            trackPendingDelete = track
+
+                            Surface(
+                                onClick = launchMp3Picker,
+                                enabled = !isInspectingFile && uploadProgress == null,
+                                shape = RoundedCornerShape(14.dp),
+                                color = palette.accent.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("vault_add_mp3_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (isInspectingFile) {
+                                        NothingMatrixLoader(
+                                            sizeDp = 16.dp,
+                                            tokens = remember(palette) { palette.toNothingTokens() }
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "Add MP3 to Vault",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "Add Audio",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp
+                                        ),
+                                        color = palette.accent,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
-                    )
 
-                    if (!isCurrent && index < filteredTracks.lastIndex) {
-                        HorizontalDivider(
-                            thickness = 0.8.dp,
-                            color = dividerColor,
-                            modifier = Modifier.padding(start = 70.dp, end = 12.dp)
-                        )
+                        // Upload progress banner
+                        AnimatedVisibility(
+                            visible = uploadProgress != null,
+                            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                            exit = shrinkVertically(tween(160)) + fadeOut(tween(140))
+                        ) {
+                            val activeUpload = uploadProgress ?: return@AnimatedVisibility
+                            val pct = (activeUpload.progress * 100f).roundToInt().coerceIn(0, 100)
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = palette.accentSoft,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    .testTag("vault_upload_progress_banner")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CloudUpload,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Uploading \"${activeUpload.fileName}\" · $pct%",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontFamily = GeistMonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    HardwareProgressBar(
+                                        progress = activeUpload.progress.coerceIn(0f, 1f),
+                                        fillColor = palette.accent,
+                                        trackColor = palette.borderSubtle,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(5.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Upload retry chip
+                        val retryUpload = failedUploadInfo
+                        AnimatedVisibility(
+                            visible = retryUpload != null && uploadProgress == null,
+                            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                            exit = shrinkVertically(tween(160)) + fadeOut(tween(140))
+                        ) {
+                            val info = retryUpload ?: return@AnimatedVisibility
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MorganTheme.colors.danger.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, MorganTheme.colors.danger.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Upload failed: \"${info.second}\"",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            failedUploadInfo = null
+                                            uploadProgress = VaultUploadProgress(fileName = info.first.fileName, progress = 0.02f)
+                                            scope.launch {
+                                                val res = SharedMusicRepository.uploadMp3ToVault(
+                                                    context = context,
+                                                    draft = info.first,
+                                                    editedTitle = info.second,
+                                                    editedArtist = info.third,
+                                                    uploadedByUsername = djUsername,
+                                                    onProgress = { p ->
+                                                        uploadProgress = VaultUploadProgress(fileName = info.first.fileName, progress = p)
+                                                    }
+                                                )
+                                                uploadProgress = null
+                                                res.fold(
+                                                    onSuccess = { saved ->
+                                                        Toast.makeText(context, "Added \"${saved.title}\" to Vault!", Toast.LENGTH_SHORT).show()
+                                                    },
+                                                    onFailure = { err ->
+                                                        failedUploadInfo = info
+                                                        Toast.makeText(context, err.message ?: "Upload failed.", Toast.LENGTH_LONG).show()
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Text("Retry", color = palette.accent, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        // Songs list or Empty State
+                        if (filteredTracks.isEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 28.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                ProceduralAudioArtwork(
+                                    seedKey = "empty_vault_deck",
+                                    accentColor = palette.accent,
+                                    isDark = palette.isDark,
+                                    forceMotif = 0,
+                                    modifier = Modifier.size(104.dp)
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Text(
+                                    text = if (searchQuery.isNotBlank()) {
+                                        "No Vault tracks match \"$searchQuery\""
+                                    } else {
+                                        "Upload HQ audio for your squad"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = palette.textPrimary,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = if (searchQuery.isNotBlank()) {
+                                        "Try another keyword or clear search."
+                                    } else {
+                                        "MP3, M4A, AAC, WAV, FLAC, OGG • plays solo or live in Room DJ."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                                if (searchQuery.isBlank()) {
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Surface(
+                                        onClick = launchMp3Picker,
+                                        shape = CircleShape,
+                                        color = palette.accent,
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("vault_upload_first_cta")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CloudUpload,
+                                                contentDescription = null,
+                                                tint = palette.onAccent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "Upload HQ Audio",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                                color = palette.onAccent
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val dividerColor = if (palette.isDark) {
+                                Color.White.copy(alpha = 0.05f)
+                            } else {
+                                palette.borderSubtle.copy(alpha = 0.55f)
+                            }
+                            LazyColumn(
+                                contentPadding = PaddingValues(
+                                    start = 10.dp,
+                                    end = 10.dp,
+                                    top = 4.dp,
+                                    bottom = 14.dp
+                                ),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                itemsIndexed(
+                                    items = filteredTracks,
+                                    key = { _, it -> it.id },
+                                    contentType = { _, _ -> "vault_track_row" }
+                                ) { index, track ->
+                                    val isCurrentVoice = isInActiveVoice && (
+                                        localDj.activeTrack?.id == track.id ||
+                                            (roomDjState?.trackId == track.id && roomDjState.isActive)
+                                        )
+                                    val isCurrentSolo = !isInActiveVoice &&
+                                        soloState.isActive &&
+                                        soloState.activeTrack?.id == track.id
+                                    val isCurrent = isCurrentVoice || isCurrentSolo
+
+                                    val isBufferingThis = if (isInActiveVoice) {
+                                        (localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.BUFFERING) ||
+                                            (localDj.activeTrack?.id != track.id && roomDjState?.trackId == track.id && roomDjState.isBuffering)
+                                    } else {
+                                        isCurrentSolo && soloState.isBuffering
+                                    }
+                                    val isPlayingThis = if (isInActiveVoice) {
+                                        (localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.PLAYING) ||
+                                            (localDj.activeTrack?.id != track.id && roomDjState?.trackId == track.id && roomDjState.isPlaying)
+                                    } else {
+                                        isCurrentSolo && soloState.isPlaying
+                                    }
+
+                                    VaultTrackRowCard(
+                                        track = track,
+                                        isCurrent = isCurrent,
+                                        isPlaying = isPlayingThis,
+                                        isBuffering = isBufferingThis,
+                                        showAdminDelete = isAdmin,
+                                        palette = palette,
+                                        onPlayClick = {
+                                            FeedbackManager.playUiTap()
+                                            if (isInActiveVoice) {
+                                                val isSameLocal = localDj.activeTrack?.id == track.id &&
+                                                    (localDj.status == DjPlaybackStatus.PLAYING || localDj.status == DjPlaybackStatus.PAUSED)
+                                                val isSameRemote = roomDjState?.trackId == track.id &&
+                                                    roomDjState.isActive &&
+                                                    !roomDjState.isBuffering
+                                                if (isSameLocal || isSameRemote) {
+                                                    VoiceCallManager.toggleRoomDjPauseResume(roomDjState)
+                                                } else {
+                                                    VoiceCallManager.playVaultTrack(track = track, djUsername = djUsername)
+                                                }
+                                            } else {
+                                                if (isCurrentSolo &&
+                                                    (soloState.status == DjPlaybackStatus.PLAYING || soloState.status == DjPlaybackStatus.PAUSED)
+                                                ) {
+                                                    SoloMusicPlayer.togglePauseResume()
+                                                } else {
+                                                    SoloMusicPlayer.playVaultTrackFromQueue(
+                                                        context = context,
+                                                        tracks = filteredTracks,
+                                                        track = track
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onAdminDeleteClick = {
+                                            FeedbackManager.playUiTap()
+                                            trackPendingDelete = track
+                                        }
+                                    )
+
+                                    if (!isCurrent && index < filteredTracks.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.8.dp,
+                                            color = dividerColor,
+                                            modifier = Modifier.padding(start = 70.dp, end = 12.dp)
+                                        )
+                                    }
+                                }
+
+                                if (allTracks.size < 5 && searchQuery.isBlank()) {
+                                    item(key = "vault_squad_upload_drop_zone") {
+                                        SquadUploadDropZoneCard(
+                                            palette = palette,
+                                            enabled = !isInspectingFile && uploadProgress == null,
+                                            onClick = launchMp3Picker,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
 
-                // Dashed Squad Upload Drop-Zone whenever Vault has fewer than 5 tracks
-                if (allTracks.size < 5 && searchQuery.isBlank()) {
-                    item(key = "vault_squad_upload_drop_zone") {
-                        SquadUploadDropZoneCard(
+                    // Tablet dual column right pane: independent GameRecordingsColumn
+                    if (isDualColumn) {
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxSize()
+                                .background(palette.textPrimary.copy(alpha = 0.08f))
+                        )
+                        GameRecordingsColumn(
                             palette = palette,
-                            enabled = !isInspectingFile && uploadProgress == null,
-                            onClick = launchMp3Picker,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp)
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
                         )
                     }
                 }
             }
         }
     }
-            if (isDualColumn) {
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxSize()
-                        .background(palette.textPrimary.copy(alpha = 0.08f))
-                )
-                GameRecordingsColumn(
-                    palette = palette,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxSize()
-                )
-            }
-            } // end Row
-            } // end else
-        } // end outer Column
-    } // end BoxWithConstraints
 
-    // 4. Upload Confirmation Dialog (Edit Title & Artist before uploading)
+    // Storage Manager Dialog
+    if (storageDialogVisible) {
+        AlertDialog(
+            onDismissRequest = { if (!isClearingCache && !isUploadingAll) storageDialogVisible = false },
+            shape = RoundedCornerShape(20.dp),
+            containerColor = palette.sheetBg,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = {
+                Text(
+                    text = "Local Vault Storage",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StorageMetricRow("Local Recordings", "${storageSummary.localClipCount} clips • ${formatRecordingBytes(storageSummary.localTotalBytes)}", palette)
+                    StorageMetricRow("Device Free Space", formatRecordingBytes(storageSummary.freeSpaceBytes), palette)
+                    StorageMetricRow("Cached Stream Files", formatRecordingBytes(storageSummary.cacheBytes), palette)
+                    StorageMetricRow("Pending Cloud Backup", "${storageSummary.pendingUploadCount} clips", palette)
+
+                    Button(
+                        enabled = !isClearingCache && !isUploadingAll,
+                        onClick = {
+                            isClearingCache = true
+                            scope.launch {
+                                val cleared = VaultRecordingRepository.clearCachedStreamFiles(context)
+                                storageSummary = withContext(Dispatchers.IO) {
+                                    VaultRecordingRepository.computeStorageSummary(context)
+                                }
+                                isClearingCache = false
+                                Toast.makeText(
+                                    context,
+                                    "Cleared ${formatRecordingBytes(cleared)} of stream cache (recordings untouched).",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.surfaceInput,
+                            contentColor = palette.textPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        if (isClearingCache) {
+                            NothingMatrixLoader(sizeDp = 16.dp, tokens = tokens)
+                            Spacer(modifier = Modifier.width(8.dp))
+                        } else {
+                            Icon(Icons.Rounded.CleaningServices, null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text("Clear Cached Stream Files", fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        enabled = !isClearingCache && !isUploadingAll && storageSummary.pendingUploadCount > 0,
+                        onClick = {
+                            isUploadingAll = true
+                            scope.launch {
+                                val (ok, fail) = VaultRecordingRepository.uploadAllPending(context)
+                                storageSummary = withContext(Dispatchers.IO) {
+                                    VaultRecordingRepository.computeStorageSummary(context)
+                                }
+                                isUploadingAll = false
+                                Toast.makeText(
+                                    context,
+                                    "Uploaded $ok • Failed $fail (all local clips preserved)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.7f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        if (isUploadingAll) {
+                            NothingMatrixLoader(sizeDp = 16.dp, tokens = tokens)
+                            Spacer(modifier = Modifier.width(8.dp))
+                        } else {
+                            Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text("Upload All Pending", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isClearingCache && !isUploadingAll,
+                    onClick = { storageDialogVisible = false }
+                ) {
+                    Text("Done", color = palette.accent, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    // Queue / Up Next Sheet
+    if (queueSheetVisible) {
+        VaultQueueSheet(
+            soloState = soloState,
+            palette = palette,
+            onDismiss = { queueSheetVisible = false }
+        )
+    }
+
+    // Upload Confirmation Dialog
     val draft = pendingDraft
     if (draft != null) {
         AlertDialog(
@@ -777,6 +946,7 @@ fun MusicVaultTab(
                                     append(SharedMusicRepository.formatFileSize(draft.fileSizeBytes))
                                 },
                                 style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = GeistMonoFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontFeatureSettings = "tnum"
                                 ),
@@ -889,7 +1059,7 @@ fun MusicVaultTab(
         )
     }
 
-    // 5. Admin-Only Delete Confirmation Dialog
+    // Admin-Only Delete Confirmation Dialog
     val deleteTarget = trackPendingDelete
     if (isAdmin && deleteTarget != null) {
         AlertDialog(
@@ -965,6 +1135,562 @@ fun MusicVaultTab(
     }
 }
 
+@Composable
+private fun VaultSegmentPill(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    palette: RoomDjPalette,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) palette.accent.copy(alpha = 0.16f) else palette.surfaceInput,
+        border = BorderStroke(1.dp, if (selected) palette.accent else palette.borderSubtle),
+        modifier = modifier.height(48.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = GeistMonoFontFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.4.sp
+                ),
+                color = if (selected) palette.accent else palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .widthIn(min = 24.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (selected) palette.accent.copy(alpha = 0.22f) else palette.textPrimary.copy(alpha = 0.08f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "$count",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = GeistMonoFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 10.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = if (selected) palette.accent else palette.textPrimary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultHeroMiniDeckHeader(
+    allTracks: List<SharedTrack>,
+    isInActiveVoice: Boolean,
+    soloState: SoloPlaybackState,
+    palette: RoomDjPalette,
+    tokens: NothingPaletteTokens,
+    onOpenQueue: () -> Unit,
+    onShareActiveToRoomDj: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeTrack = soloState.activeTrack
+    val isPlaying = soloState.isPlaying
+    val isBuffering = soloState.isBuffering
+    val progress by SoloMusicPlayer.progress.collectAsStateWithLifecycle()
+    val durationMs = progress.durationMs.takeIf { it > 0L } ?: soloState.durationMs
+    val positionMs = progress.positionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
+    val deckTokens = remember(palette) { palette.toNothingTokens() }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .morganLucentPanel(
+                shape = RoundedCornerShape(18.dp),
+                isDark = palette.isDark,
+                borderColor = if (isPlaying) palette.accent.copy(alpha = 0.55f) else palette.borderSubtle,
+                accentTint = palette.accent
+            )
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ProceduralAudioArtwork(
+                    seedKey = activeTrack?.id ?: "vault_hero_idle",
+                    accentColor = palette.accent,
+                    isDark = palette.isDark,
+                    modifier = Modifier.size(52.dp)
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = activeTrack?.let { cleanTrackDisplayName(it.title).ifBlank { it.title } }
+                            ?: "HARDWARE AUDIO DECK",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.5.sp
+                        ),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = activeTrack?.let { cleanTrackDisplayName(it.subtitle).ifBlank { "Community Vault" } }
+                            ?: "${allTracks.size} tracks ready • tap any song",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = if (isPlaying) palette.accent else palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                NothingEqualizerBars(
+                    isPlaying = isPlaying,
+                    columns = 7,
+                    rows = 5,
+                    tokens = deckTokens,
+                    modifier = Modifier.width(62.dp).height(24.dp)
+                )
+            }
+
+            if (activeTrack != null && !activeTrack.isRadio) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = SoloMusicPlayer.formatMillis(positionMs),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = palette.textSecondary
+                    )
+                    NothingSeekSlider(
+                        progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                        onSeek = { frac -> if (durationMs > 0L) SoloMusicPlayer.seekTo((frac * durationMs).toLong()) },
+                        enabled = soloState.isSeekable,
+                        tokens = deckTokens,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 6.dp)
+                    )
+                    Text(
+                        text = if (durationMs > 0L) SoloMusicPlayer.formatMillis(durationMs) else "--:--",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = palette.textSecondary
+                    )
+                }
+            }
+
+            // Transport row: Shuffle, Prev, Play/Pause, Next, Repeat, Speed, Queue, Share to Room DJ
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = { SoloMusicPlayer.toggleShuffle() }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = "Toggle shuffle",
+                        tint = if (soloState.shuffleEnabled) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(onClick = { SoloMusicPlayer.playPrevious() }) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipPrevious,
+                        contentDescription = "Previous track",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        if (activeTrack != null) {
+                            SoloMusicPlayer.togglePauseResume()
+                        } else if (allTracks.isNotEmpty()) {
+                            SoloMusicPlayer.setQueue(allTracks.map { it.toDjTrack() }, 0)
+                            SoloMusicPlayer.playTrack(allTracks.first().toDjTrack())
+                        }
+                    },
+                    shape = CircleShape,
+                    color = palette.accent,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isBuffering) {
+                            NothingMatrixLoader(
+                                sizeDp = 18.dp,
+                                tokens = palette.toNothingTokens(invertForAccentButton = true)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = palette.onAccent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+                IconButton(onClick = { SoloMusicPlayer.playNext() }) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Next track",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                IconButton(onClick = { SoloMusicPlayer.cycleRepeatMode() }) {
+                    Icon(
+                        imageVector = if (soloState.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        contentDescription = "Repeat mode ${soloState.repeatMode.label}",
+                        tint = if (soloState.repeatMode != RepeatMode.OFF) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Surface(
+                    onClick = { SoloMusicPlayer.cyclePlaybackSpeed() },
+                    shape = RoundedCornerShape(8.dp),
+                    color = palette.surfaceInput,
+                    modifier = Modifier.heightIn(min = 32.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)) {
+                        Text(
+                            text = formatPlaybackSpeed(soloState.playbackSpeed),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = GeistMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = palette.textPrimary
+                        )
+                    }
+                }
+                IconButton(onClick = onOpenQueue) {
+                    Icon(
+                        imageVector = Icons.Rounded.QueueMusic,
+                        contentDescription = "Open Up Next queue",
+                        tint = if (soloState.queue.isNotEmpty()) palette.textPrimary else palette.textSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                if (isInActiveVoice && activeTrack != null) {
+                    IconButton(onClick = onShareActiveToRoomDj) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cast,
+                            contentDescription = "Share to Room DJ",
+                            tint = palette.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageMetricRow(
+    label: String,
+    value: String,
+    palette: RoomDjPalette
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.textSecondary
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = GeistMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum"
+            ),
+            color = palette.textPrimary
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun VaultQueueSheet(
+    soloState: SoloPlaybackState,
+    palette: RoomDjPalette,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.sheetBg,
+        contentColor = palette.textPrimary,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = palette.textSecondary.copy(alpha = 0.4f)) }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Up Next (${soloState.queue.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = palette.textPrimary
+                )
+                if (soloState.queue.size > 1) {
+                    TextButton(onClick = { SoloMusicPlayer.clearQueue() }) {
+                        Text("Clear", color = palette.accent, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            if (soloState.queue.isEmpty()) {
+                Text(
+                    text = "Queue is empty. Tap any track to populate Up Next.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(vertical = 18.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(
+                        items = soloState.queue,
+                        key = { idx, t -> "${t.id}_$idx" },
+                        contentType = { _, _ -> "queue_track_row" }
+                    ) { idx, track ->
+                        val isCurrent = idx == soloState.queueIndex || track.id == soloState.activeTrack?.id
+                        Surface(
+                            onClick = { SoloMusicPlayer.jumpToQueueIndex(idx) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isCurrent) palette.cardActiveBg else palette.cardBg,
+                            border = BorderStroke(1.dp, if (isCurrent) palette.accent else palette.borderSubtle),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = GeistMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = if (isCurrent) palette.accent else palette.textSecondary,
+                                    modifier = Modifier.width(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = cleanTrackDisplayName(track.title).ifBlank { track.title },
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isCurrent) palette.accent else palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(onClick = { SoloMusicPlayer.removeFromQueue(track.id) }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Remove from queue",
+                                        tint = palette.textSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Deterministic procedural Canvas cover art keyed by track/recording ID — zero generic flat icons!
+ * Alternates cleanly across Vinyl Groove Disc (0), Cassette Dual-Reel Deck (1), and Dot-Matrix VU Cover (2).
+ */
+@Composable
+internal fun ProceduralAudioArtwork(
+    seedKey: String,
+    accentColor: Color,
+    isDark: Boolean,
+    modifier: Modifier = Modifier,
+    forceMotif: Int? = null
+) {
+    val hash = remember(seedKey) { abs(seedKey.hashCode()) }
+    val motif = forceMotif ?: (hash % 3)
+    val baseA = remember(hash, isDark) {
+        val palettes = if (isDark) {
+            listOf(
+                Color(0xFF1A1F26),
+                Color(0xFF20191C),
+                Color(0xFF16201D),
+                Color(0xFF1D1A24),
+                Color(0xFF221D15)
+            )
+        } else {
+            listOf(
+                Color(0xFFE7E8EA),
+                Color(0xFFECE6E7),
+                Color(0xFFE4ECE9),
+                Color(0xFFE9E6F0),
+                Color(0xFFEEE9E1)
+            )
+        }
+        palettes[hash % palettes.size]
+    }
+    val ink = if (isDark) Color.White else Color(0xFF0B0B0D)
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(baseA, accentColor.copy(alpha = if (isDark) 0.28f else 0.20f))
+                )
+            )
+            .border(0.8.dp, ink.copy(alpha = if (isDark) 0.14f else 0.12f), RoundedCornerShape(12.dp))
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val minD = size.minDimension
+                val center = Offset(w / 2f, h / 2f)
+                onDrawBehind {
+                    when (motif) {
+                        0 -> {
+                            // Vinyl groove disc + spindle label + corner screw
+                            val rOuter = minD * 0.42f
+                            drawCircle(color = ink.copy(alpha = 0.10f), radius = rOuter, center = center)
+                            drawCircle(
+                                color = ink.copy(alpha = 0.24f),
+                                radius = rOuter * 0.78f,
+                                center = center,
+                                style = Stroke(width = 1.dp.toPx())
+                            )
+                            drawCircle(
+                                color = ink.copy(alpha = 0.18f),
+                                radius = rOuter * 0.56f,
+                                center = center,
+                                style = Stroke(width = 0.9.dp.toPx())
+                            )
+                            drawCircle(color = accentColor, radius = rOuter * 0.32f, center = center)
+                            drawCircle(color = baseA, radius = rOuter * 0.10f, center = center)
+                        }
+                        1 -> {
+                            // Cassette dual-reel hardware deck
+                            val bodyInsetX = w * 0.12f
+                            val bodyInsetY = h * 0.20f
+                            val bw = w - bodyInsetX * 2f
+                            val bh = h - bodyInsetY * 2f
+                            drawRoundRect(
+                                color = ink.copy(alpha = 0.14f),
+                                topLeft = Offset(bodyInsetX, bodyInsetY),
+                                size = Size(bw, bh),
+                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                                style = Stroke(width = 1.1.dp.toPx())
+                            )
+                            val reelY = bodyInsetY + bh * 0.48f
+                            val leftX = bodyInsetX + bw * 0.30f
+                            val rightX = bodyInsetX + bw * 0.70f
+                            val reelR = bh * 0.20f
+                            drawLine(
+                                color = accentColor.copy(alpha = 0.75f),
+                                start = Offset(leftX, reelY),
+                                end = Offset(rightX, reelY),
+                                strokeWidth = 1.5.dp.toPx()
+                            )
+                            drawCircle(color = ink.copy(alpha = 0.85f), radius = reelR, center = Offset(leftX, reelY))
+                            drawCircle(color = ink.copy(alpha = 0.85f), radius = reelR, center = Offset(rightX, reelY))
+                            drawCircle(color = baseA, radius = reelR * 0.42f, center = Offset(leftX, reelY))
+                            drawCircle(color = baseA, radius = reelR * 0.42f, center = Offset(rightX, reelY))
+                            drawCircle(color = accentColor, radius = 1.8.dp.toPx(), center = Offset(bodyInsetX + bw * 0.5f, bodyInsetY + bh * 0.82f))
+                        }
+                        else -> {
+                            // 7x7 Dot-Matrix VU pattern keyed deterministically from hash bits
+                            val cols = 5
+                            val rows = 5
+                            val pad = minD * 0.14f
+                            val stepX = (w - pad * 2f) / cols
+                            val stepY = (h - pad * 2f) / rows
+                            val r = (minOf(stepX, stepY) * 0.28f).coerceAtLeast(1.dp.toPx())
+                            for (c in 0 until cols) {
+                                val level = ((hash ushr (c * 3)) % rows) + 1
+                                for (row in 0 until rows) {
+                                    val fromBottom = rows - 1 - row
+                                    val lit = fromBottom < level
+                                    val isPeak = lit && fromBottom == level - 1 && level >= 4
+                                    drawCircle(
+                                        color = when {
+                                            isPeak -> accentColor
+                                            lit -> ink.copy(alpha = 0.82f)
+                                            else -> ink.copy(alpha = 0.14f)
+                                        },
+                                        radius = r,
+                                        center = Offset(pad + c * stepX + stepX / 2f, pad + row * stepY + stepY / 2f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+    )
+}
+
 private val WEB_RIP_BRACKETED_TAG_REGEX = Regex(
     """(?i)[\(\[]([^)\]]*(?:\.(?:com|co|in|org|net|fm|pk|cc|me|info|xyz)|kbps|320k|128k|djpunjab|pagalworld|pagalnew|mp3song|songspk|mr[-_\s]?jatt|pendujatt|koshalworld|djjohal|wapking|downloadming|webmusic|mrjatt|sensongs|masstamilan|naasongs)[^)\]]*)[\)\]]"""
 )
@@ -976,11 +1702,6 @@ private val WEB_RIP_BARE_TOKEN_REGEX = Regex(
 )
 private val AUDIO_EXT_REGEX = Regex("""(?i)\.(?:mp3|m4a|wav|aac|flac|ogg)$""")
 
-/**
- * Display-only formatter that strips common web-rip MP3 suffixes such as
- * `(DjPunjab.CoM)`, `(Pagalworld.Com.co)`, `[320kbps]`, `(Mp3Song)`, `.mp3`,
- * and trailing separator clutter without modifying stored Firestore records.
- */
 internal fun cleanTrackDisplayName(raw: String): String {
     if (raw.isBlank()) return ""
     var cleaned = raw.trim()
@@ -1017,62 +1738,6 @@ internal fun HardwareProgressBar(
                 .clip(CircleShape)
                 .background(fillColor)
         )
-    }
-}
-
-@Composable
-private fun VaultEmptyDeckArtwork(
-    palette: RoomDjPalette,
-    modifier: Modifier = Modifier
-) {
-    val ringColor = palette.textSecondary.copy(alpha = 0.25f)
-    val rimColor = palette.borderSubtle
-    val housingColor = palette.cardBg
-    val accent = palette.accent
-    val ink = palette.textPrimary
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(housingColor)
-            .border(BorderStroke(1.dp, rimColor), RoundedCornerShape(24.dp))
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-            val center = Offset(size.width * 0.44f, size.height * 0.54f)
-            val vinylR = size.minDimension * 0.40f
-            // Vinyl grooves
-            drawCircle(color = ink.copy(alpha = 0.14f), radius = vinylR, center = center)
-            drawCircle(
-                color = ringColor,
-                radius = vinylR * 0.80f,
-                center = center,
-                style = Stroke(width = 1.4.dp.toPx())
-            )
-            drawCircle(
-                color = ringColor,
-                radius = vinylR * 0.62f,
-                center = center,
-                style = Stroke(width = 1.2.dp.toPx())
-            )
-            // Center label & spindle
-            drawCircle(color = accent, radius = vinylR * 0.34f, center = center)
-            drawCircle(color = housingColor, radius = vinylR * 0.11f, center = center)
-            // Corner machined tonearm pivot + arm
-            val pivot = Offset(size.width * 0.84f, size.height * 0.18f)
-            drawCircle(color = ink.copy(alpha = 0.5f), radius = 4.dp.toPx(), center = pivot)
-            drawLine(
-                color = ink.copy(alpha = 0.68f),
-                start = pivot,
-                end = Offset(size.width * 0.72f, size.height * 0.56f),
-                strokeWidth = 2.4.dp.toPx()
-            )
-            drawCircle(color = accent, radius = 2.6.dp.toPx(), center = Offset(size.width * 0.72f, size.height * 0.56f))
-            // Corner screw dots
-            val screwR = 1.8.dp.toPx()
-            val inset = 4.dp.toPx()
-            drawCircle(color = ringColor, radius = screwR, center = Offset(inset, inset))
-            drawCircle(color = ringColor, radius = screwR, center = Offset(size.width - inset, size.height - inset))
-        }
     }
 }
 
@@ -1119,7 +1784,7 @@ private fun SquadUploadDropZoneCard(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.CloudUpload,
-                    contentDescription = "Upload an MP3 for your squad",
+                    contentDescription = "Upload audio for your squad",
                     tint = palette.accent,
                     modifier = Modifier.size(20.dp)
                 )
@@ -1136,7 +1801,8 @@ private fun SquadUploadDropZoneCard(
             Text(
                 text = "MP3, M4A, AAC, WAV, FLAC, OGG · Up to 50 MB lossless",
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.5.sp,
+                    fontFamily = GeistMonoFontFamily,
+                    fontSize = 10.5.sp,
                     fontFeatureSettings = "tnum"
                 ),
                 color = palette.textSecondary,
@@ -1163,15 +1829,6 @@ private fun VaultTrackRowCard(
     val displayArtist = remember(track.artist) {
         cleanTrackDisplayName(track.artist).ifBlank { "Community Vault" }
     }
-    val artStyle = remember(track.id, displayTitle) {
-        resolveGenreArtStyle(
-            title = displayTitle,
-            subtitle = displayArtist,
-            tags = "vault",
-            sourceType = DjSourceType.VAULT,
-            seedKey = track.id
-        )
-    }
     val durationLabel = if (track.durationSec > 0) RoomDjRepository.formatDuration(track.durationSec) else ""
     val rowTokens = remember(palette) { palette.toNothingTokens() }
 
@@ -1191,52 +1848,32 @@ private fun VaultTrackRowCard(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 46.dp Crafted Vinyl Badge (Live Equalizer overlay when playing)
             Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(artStyle.brush),
+                modifier = Modifier.size(46.dp),
                 contentAlignment = Alignment.Center
             ) {
-                // Subtle etched vinyl groove rings behind badge glyph
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val c = Offset(size.width / 2f, size.height / 2f)
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.14f),
-                        radius = size.minDimension * 0.42f,
-                        center = c,
-                        style = Stroke(width = 1.dp.toPx())
-                    )
-                    drawCircle(
-                        color = Color.Black.copy(alpha = 0.16f),
-                        radius = size.minDimension * 0.28f,
-                        center = c,
-                        style = Stroke(width = 0.9.dp.toPx())
-                    )
-                }
-                when {
-                    isBuffering -> {
-                        NothingMatrixLoader(
-                            sizeDp = 20.dp,
-                            tokens = remember(palette) { palette.toNothingTokens(invertForAccentButton = true) }
-                        )
-                    }
-                    isPlaying -> {
+                ProceduralAudioArtwork(
+                    seedKey = "${track.id}_$displayTitle",
+                    accentColor = palette.accent,
+                    isDark = palette.isDark,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (isBuffering) {
+                    NothingMatrixLoader(sizeDp = 20.dp, tokens = rowTokens)
+                } else if (isPlaying) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.35f)),
+                        contentAlignment = Alignment.Center
+                    ) {
                         AnimatedEqualizerBars(
                             isPlaying = true,
                             barColor = Color.White,
                             barCount = 4,
                             barWidth = 2.8.dp,
                             maxHeight = 16.dp
-                        )
-                    }
-                    else -> {
-                        Icon(
-                            imageVector = artStyle.icon,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.94f),
-                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1318,6 +1955,7 @@ private fun VaultTrackRowCard(
                             Text(
                                 text = badgeLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = GeistMonoFontFamily,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFeatureSettings = "tnum"
@@ -1329,7 +1967,8 @@ private fun VaultTrackRowCard(
                     Text(
                         text = "▶ ${track.playCount}",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             fontFeatureSettings = "tnum"
                         ),
@@ -1338,7 +1977,6 @@ private fun VaultTrackRowCard(
                 }
             }
 
-            // Active-only equalizer / buffering / paused badge (no repetitive idle Play circles!)
             if (isBuffering || isPlaying || isCurrent) {
                 Spacer(modifier = Modifier.width(8.dp))
                 when {
@@ -1388,7 +2026,7 @@ private fun VaultTrackRowCard(
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Delete track (Admin only)",
-                        tint = if (palette.isDark) Color(0xFFEF4444) else Color(0xFFD71921),
+                        tint = if (palette.isDark) Color(0xFFFF453A) else Color(0xFFD71921),
                         modifier = Modifier.size(19.dp)
                     )
                 }

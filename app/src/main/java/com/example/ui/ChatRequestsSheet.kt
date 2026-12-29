@@ -27,7 +27,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.example.ui.components.NothingMatrixLoader
+import com.example.ui.theme.nothingTokensFor
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -200,7 +201,8 @@ fun ChatRequestsSheet(
                 ) {
                     items(
                         items = incomingRequests,
-                        key = { it.pairId.ifBlank { "${it.fromUid}_${it.toUid}" } }
+                        key = { it.pairId.ifBlank { "${it.fromUid}_${it.toUid}" } },
+                    contentType = { "chat_request" }
                     ) { request ->
                         val senderUid = request.fromUid
                         val profile = resolveCachedProfile(senderUid) ?: fetchedProfiles[senderUid]
@@ -290,10 +292,12 @@ fun ChatRequestsSheet(
                                             .testTag("chat_request_accept_$senderUid")
                                     ) {
                                         if (isBusy) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = colors.onPrimary
+                                            NothingMatrixLoader(
+                                                sizeDp = 18.dp,
+                                                tokens = nothingTokensFor(colors.isDark).copy(
+                                                    inkPrimary = colors.onPrimary,
+                                                    nothingRed = colors.onPrimary
+                                                )
                                             )
                                         } else {
                                             Icon(

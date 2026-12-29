@@ -1150,7 +1150,7 @@ fun GameVoiceControlSheet(
                             }
                         }
 
-                        items(selectableOpponents, key = { "speak_${it.uid}" }) { opp ->
+                        items(selectableOpponents, key = { "speak_${it.uid}" }, contentType = { "opponent_chip" }) { opp ->
                             val selected = opp.uid in speakTargetUids
                             Surface(
                                 onClick = {
@@ -1250,7 +1250,7 @@ fun GameVoiceControlSheet(
                     .fillMaxWidth()
                     .weight(1f, fill = false)
             ) {
-                items(activePlayers, key = { it.uid }) { player ->
+                items(activePlayers, key = { it.uid }, contentType = { "active_player" }) { player ->
                     val isLocallyMuted = player.uid in locallyMutedUids
                     val isHostMuted = player.uid in hostMutedUids
 

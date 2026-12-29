@@ -44,12 +44,13 @@ data class SnakesRollResolution(
     val winnerUid: String,
     val finishOrder: List<String>,
     val statusText: String,
-    val grantedExtraTurn: Boolean
+    val grantedExtraTurn: Boolean,
+    val updatedShields: Map<String, Int> = emptyMap()
 )
 
 /**
  * Pure, deterministic Snakes & Ladders turn-resolution engine supporting
- * [SnakesMode.CLASSIC] and [SnakesMode.RIVAL_CHAOS].
+ * [SnakesMode.CLASSIC], [SnakesMode.RIVAL_CHAOS], and [com.example.ludo.SnakesGameMode] presets.
  */
 object SnakesRulesEngine {
     val SNAKES: Map<Int, Int> get() = SnakesBoardPresets.SNAKES
@@ -65,10 +66,12 @@ object SnakesRulesEngine {
         val roller = room.players[rollerUid]
         val rollerName = roller?.bestName ?: "Player"
         val ordered = room.activePlayers.ifEmpty { room.orderedPlayers.filter { !it.isLeft && !it.removedByHost } }
+        val targetSquare = preset.targetSquare.coerceAtLeast(1)
         val currentPositions = room.positions.toMutableMap()
-        val fromPos = (currentPositions[rollerUid] ?: 0).coerceIn(0, 100)
+        val currentShields = room.shields.toMutableMap()
+        val fromPos = (currentPositions[rollerUid] ?: 0).coerceIn(0, targetSquare)
         val consecutiveOnes = room.game.consecutiveSixes.coerceAtLeast(0)
-        val turnStartPos = if (consecutiveOnes == 0) fromPos else room.game.turnStartPos.coerceIn(0, 100)
+        val turnStartPos = if (consecutiveOnes == 0) fromPos else room.game.turnStartPos.coerceIn(0, targetSquare)
         val rollId = "${nowMs}_${UUID.randomUUID().toString().take(6)}"
 
         // 1. Home Unlock Rule: while at Start (pos == 0), ONLY rolling 1 unlocks onto Sq 1 (+ extra roll).
@@ -97,7 +100,8 @@ object SnakesRulesEngine {
                     winnerUid = room.game.winnerUid,
                     finishOrder = room.game.finishOrder,
                     statusText = "$rollerName rolled $diceValue • Need 1 to unlock!",
-                    grantedExtraTurn = false
+                    grantedExtraTurn = false,
+                    updatedShields = currentShields
                 )
             } else {
                 currentPositions[rollerUid] = 1
@@ -122,7 +126,8 @@ object SnakesRulesEngine {
                     winnerUid = room.game.winnerUid,
                     finishOrder = room.game.finishOrder,
                     statusText = "$rollerName rolled 1! Unlocked onto Sq 1 • Roll again!",
-                    grantedExtraTurn = true
+                    grantedExtraTurn = true,
+                    updatedShields = currentShields
                 )
             }
         }
@@ -154,7 +159,8 @@ object SnakesRulesEngine {
                 winnerUid = room.game.winnerUid,
                 finishOrder = room.game.finishOrder,
                 statusText = "$rollerName rolled 3 ONES! Turn burned • Back to $destLabel",
-                grantedExtraTurn = false
+                grantedExtraTurn = false,
+                updatedShields = currentShields
             )
         }
 
@@ -162,11 +168,14 @@ object SnakesRulesEngine {
         var walkEndPos: Int
         var finalPos: Int
         var eventType: SnakesEventType
-        var bouncedOff100 = false
+        var bouncedOffFinish = false
+        var shieldBlockedSnake = false
+        var shieldPickedUp = false
+        var boostedForward = false
 
-        if (tentative > 100) {
+        if (tentative > targetSquare) {
             if (room.meta.mode == SnakesMode.CLASSIC) {
-                // Classic exact-100 rule: overshoot stays put
+                // Classic exact-target rule: overshoot stays put
                 val nextUid = nextPlayerUid(ordered, rollerUid)
                 val nextStart = currentPositions[nextUid] ?: 0
                 val lastRoll = SnakesLastRoll(
@@ -189,19 +198,28 @@ object SnakesRulesEngine {
                     nextStatus = SnakesRoomStatus.PLAYING,
                     winnerUid = room.game.winnerUid,
                     finishOrder = room.game.finishOrder,
-                    statusText = "$rollerName needs exact ${100 - fromPos} to crown 100",
-                    grantedExtraTurn = false
+                    statusText = "$rollerName needs exact ${targetSquare - fromPos} to crown $targetSquare",
+                    grantedExtraTurn = false,
+                    updatedShields = currentShields
                 )
             } else {
-                // Rival Chaos bounce-back off 100
-                bouncedOff100 = true
-                walkEndPos = (100 - (tentative - 100)).coerceIn(1, 99)
+                // Rival Chaos bounce-back off target finish square
+                bouncedOffFinish = true
+                walkEndPos = (targetSquare - (tentative - targetSquare)).coerceIn(1, targetSquare - 1)
                 val snakeTail = preset.snakes[walkEndPos]
                 val ladderTop = preset.ladders[walkEndPos]
                 when {
                     snakeTail != null -> {
-                        finalPos = snakeTail
-                        eventType = SnakesEventType.SNAKE
+                        val heldShield = (currentShields[rollerUid] ?: 0) > 0
+                        if (heldShield) {
+                            currentShields[rollerUid] = (currentShields[rollerUid] ?: 1) - 1
+                            finalPos = walkEndPos
+                            eventType = SnakesEventType.SHIELD_BLOCK
+                            shieldBlockedSnake = true
+                        } else {
+                            finalPos = snakeTail
+                            eventType = SnakesEventType.SNAKE
+                        }
                     }
                     ladderTop != null -> {
                         finalPos = ladderTop
@@ -223,8 +241,27 @@ object SnakesRulesEngine {
                     eventType = SnakesEventType.LADDER
                 }
                 snakeTail != null -> {
-                    finalPos = snakeTail
-                    eventType = SnakesEventType.SNAKE
+                    val heldShield = (currentShields[rollerUid] ?: 0) > 0
+                    if (heldShield) {
+                        currentShields[rollerUid] = (currentShields[rollerUid] ?: 1) - 1
+                        finalPos = walkEndPos
+                        eventType = SnakesEventType.SHIELD_BLOCK
+                        shieldBlockedSnake = true
+                    } else {
+                        finalPos = snakeTail
+                        eventType = SnakesEventType.SNAKE
+                    }
+                }
+                walkEndPos in preset.boostTiles -> {
+                    finalPos = (walkEndPos + 2).coerceAtMost(targetSquare)
+                    eventType = SnakesEventType.BOOST
+                    boostedForward = true
+                }
+                walkEndPos in preset.shieldTiles -> {
+                    finalPos = walkEndPos
+                    currentShields[rollerUid] = 1
+                    eventType = SnakesEventType.SHIELD_PICKUP
+                    shieldPickedUp = true
                 }
                 else -> {
                     finalPos = walkEndPos
@@ -235,17 +272,17 @@ object SnakesRulesEngine {
 
         currentPositions[rollerUid] = finalPos
 
-        // Rival Chaos Tile Bump: landing on another player's tile (2..99) nudges them back 2 tiles
+        // Rival Chaos Tile Bump: landing on another player's tile nudges them back 2 tiles
         var bumpedVictimUid = ""
         var bumpedToPos = 0
         var bumpedVictimName = ""
-        if (room.meta.mode == SnakesMode.RIVAL_CHAOS && finalPos in 2..99) {
+        if (room.meta.mode == SnakesMode.RIVAL_CHAOS && finalPos in 2 until targetSquare) {
             val victim = ordered.firstOrNull { p ->
                 p.uid != rollerUid && (currentPositions[p.uid] ?: 0) == finalPos
             }
             if (victim != null) {
                 val rawNudge = (finalPos - 2).coerceAtLeast(1)
-                val resolvedNudge = preset.ladders[rawNudge]?.takeIf { it < 100 }
+                val resolvedNudge = preset.ladders[rawNudge]?.takeIf { it < targetSquare }
                     ?: preset.snakes[rawNudge]
                     ?: rawNudge
                 currentPositions[victim.uid] = resolvedNudge
@@ -272,7 +309,7 @@ object SnakesRulesEngine {
         )
 
         // Victory check
-        if (finalPos >= 100) {
+        if (finalPos >= targetSquare) {
             val updatedFinish = (room.game.finishOrder + rollerUid).distinct()
             val remainingByPos = ordered
                 .filter { it.uid !in updatedFinish }
@@ -284,13 +321,14 @@ object SnakesRulesEngine {
                 updatedPositions = currentPositions,
                 nextTurnUid = rollerUid,
                 nextConsecutiveSixes = 0,
-                nextTurnStartPos = 100,
+                nextTurnStartPos = targetSquare,
                 nextPhase = SnakesGamePhase.FINISHED,
                 nextStatus = SnakesRoomStatus.FINISHED,
                 winnerUid = rollerUid,
                 finishOrder = finalRankings,
-                statusText = "$rollerName reached Crown 100 and won!",
-                grantedExtraTurn = false
+                statusText = "$rollerName reached Crown $targetSquare and won!",
+                grantedExtraTurn = false,
+                updatedShields = currentShields
             )
         }
 
@@ -304,11 +342,17 @@ object SnakesRulesEngine {
         val nextStart = if (extraRollForOne) turnStartPos else (currentPositions[nextUid] ?: 0)
 
         val statusText = when {
+            shieldBlockedSnake ->
+                "🛡 Shield saved $rollerName from snake at Sq $walkEndPos!"
+            shieldPickedUp ->
+                "🛡 $rollerName gained a 1× Snake Shield at Sq $finalPos!"
+            boostedForward ->
+                "⚡ +2 Boost! $rollerName zoomed $walkEndPos → $finalPos!"
             eventType == SnakesEventType.LADDER && grantedExtraTurn ->
                 "$rollerName climbed $walkEndPos → $finalPos! Bonus roll!"
             eventType == SnakesEventType.LADDER ->
                 "$rollerName climbed ladder $walkEndPos → $finalPos!"
-            eventType == SnakesEventType.SNAKE && bouncedOff100 ->
+            eventType == SnakesEventType.SNAKE && bouncedOffFinish ->
                 "$rollerName bounced to $walkEndPos & slid down to $finalPos!"
             eventType == SnakesEventType.SNAKE && extraRollForOne ->
                 "Ouch! $rollerName slid $walkEndPos → $finalPos • Bonus 1 roll!"
@@ -319,7 +363,7 @@ object SnakesRulesEngine {
             eventType == SnakesEventType.BUMP ->
                 "$rollerName bumped $bumpedVictimName back to Sq $bumpedToPos!"
             eventType == SnakesEventType.BOUNCE ->
-                "$rollerName bounced off 100 back to Sq $finalPos"
+                "$rollerName bounced off $targetSquare back to Sq $finalPos"
             bumpedVictimUid.isNotBlank() ->
                 "$rollerName hit Sq $finalPos & bumped $bumpedVictimName to $bumpedToPos!"
             extraRollForOne ->
@@ -339,7 +383,8 @@ object SnakesRulesEngine {
             winnerUid = room.game.winnerUid,
             finishOrder = room.game.finishOrder,
             statusText = statusText,
-            grantedExtraTurn = grantedExtraTurn
+            grantedExtraTurn = grantedExtraTurn,
+            updatedShields = currentShields
         )
     }
 
@@ -423,7 +468,8 @@ class SnakesRepository(
         photoUrl: String,
         maxPlayers: Int,
         mode: SnakesMode,
-        theme: SnakesBoardTheme
+        theme: SnakesBoardTheme,
+        gameMode: com.example.ludo.SnakesGameMode = com.example.ludo.SnakesGameMode.CLASSIC_100
     ): Result<String> {
         return try {
             val db = requireRtdb()
@@ -438,6 +484,7 @@ class SnakesRepository(
                     "hostUid" to hostUid,
                     "maxPlayers" to clampedMax,
                     "mode" to mode.wire,
+                    "gameMode" to gameMode.wire,
                     "boardTheme" to theme.wire,
                     "status" to SnakesRoomStatus.WAITING.wire,
                     "createdAt" to nowMs,
@@ -923,7 +970,7 @@ class SnakesRepository(
                 }
 
                 val nowMs = System.currentTimeMillis()
-                val livePreset = SnakesBoardPresets.forTheme(liveRoom.meta.boardTheme)
+                val livePreset = SnakesBoardPresets.forGameMode(liveRoom.meta.boardTheme, liveRoom.meta.gameMode)
                 val res = SnakesRulesEngine.resolveRoll(
                     room = liveRoom,
                     rollerUid = rollerUid,
@@ -948,6 +995,7 @@ class SnakesRepository(
                     "meta/lastActivityAt" to nowMs,
                     "meta/status" to res.nextStatus.wire,
                     "positions" to res.updatedPositions,
+                    "shields" to res.updatedShields,
                     "game/turnUid" to res.nextTurnUid,
                     "game/phase" to res.nextPhase.wire,
                     "game/diceValue" to diceValue,
@@ -1020,6 +1068,7 @@ class SnakesRepository(
             hostUid = (metaSnap.child("hostUid").value as? String)?.trim().orEmpty(),
             maxPlayers = ((metaSnap.child("maxPlayers").value as? Number)?.toInt() ?: 4).coerceIn(2, 6),
             mode = SnakesMode.fromWire(metaSnap.child("mode").value as? String),
+            gameMode = com.example.ludo.SnakesGameMode.fromWire(metaSnap.child("gameMode").value as? String),
             boardTheme = SnakesBoardTheme.fromWire(metaSnap.child("boardTheme").value as? String),
             status = SnakesRoomStatus.fromWire(metaSnap.child("status").value as? String),
             createdAt = (metaSnap.child("createdAt").value as? Number)?.toLong() ?: 0L,
@@ -1065,10 +1114,18 @@ class SnakesRepository(
         snap.child("positions").children.forEach { child ->
             val pUid = child.key?.trim().orEmpty()
             if (pUid.isNotBlank()) {
-                positions[pUid] = ((child.value as? Number)?.toInt() ?: 0).coerceIn(0, 100)
+                positions[pUid] = ((child.value as? Number)?.toInt() ?: 0).coerceIn(0, meta.gameMode.targetSquare)
             }
         }
         players.values.filter { !it.isLeft }.forEach { p -> positions.putIfAbsent(p.uid, 0) }
+
+        val shields = LinkedHashMap<String, Int>()
+        snap.child("shields").children.forEach { child ->
+            val sUid = child.key?.trim().orEmpty()
+            if (sUid.isNotBlank()) {
+                shields[sUid] = ((child.value as? Number)?.toInt() ?: 0).coerceIn(0, 3)
+            }
+        }
 
         val gameSnap = snap.child("game")
         val finishOrder = gameSnap.child("finishOrder").children
@@ -1092,6 +1149,7 @@ class SnakesRepository(
             meta = meta,
             players = players,
             positions = positions,
+            shields = shields,
             connectedUids = connected,
             game = game
         )
@@ -1385,6 +1443,7 @@ class SnakesRepository(
             hostUid = (metaSnap.child("hostUid").value as? String)?.trim().orEmpty(),
             maxPlayers = ((metaSnap.child("maxPlayers").value as? Number)?.toInt() ?: 4).coerceIn(2, 6),
             mode = SnakesMode.fromWire(metaSnap.child("mode").value as? String),
+            gameMode = com.example.ludo.SnakesGameMode.fromWire(metaSnap.child("gameMode").value as? String),
             boardTheme = SnakesBoardTheme.fromWire(metaSnap.child("boardTheme").value as? String),
             status = SnakesRoomStatus.fromWire(metaSnap.child("status").value as? String),
             createdAt = (metaSnap.child("createdAt").value as? Number)?.toLong() ?: 0L,
@@ -1439,10 +1498,18 @@ class SnakesRepository(
         snap.child("positions").children.forEach { child ->
             val pUid = child.key?.trim().orEmpty()
             if (pUid.isNotBlank()) {
-                positions[pUid] = ((child.value as? Number)?.toInt() ?: 0).coerceIn(0, 100)
+                positions[pUid] = ((child.value as? Number)?.toInt() ?: 0).coerceIn(0, meta.gameMode.targetSquare)
             }
         }
         players.values.filter { !it.isLeft }.forEach { p -> positions.putIfAbsent(p.uid, 0) }
+
+        val shields = LinkedHashMap<String, Int>()
+        snap.child("shields").children.forEach { child ->
+            val sUid = child.key?.trim().orEmpty()
+            if (sUid.isNotBlank()) {
+                shields[sUid] = ((child.value as? Number)?.toInt() ?: 0).coerceIn(0, 3)
+            }
+        }
 
         val gameSnap = snap.child("game")
         val lastRollSnap = gameSnap.child("lastRoll")
@@ -1510,6 +1577,7 @@ class SnakesRepository(
             meta = meta,
             players = players,
             positions = positions,
+            shields = shields,
             connectedUids = connected,
             game = game,
             reactions = reactions,

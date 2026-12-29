@@ -51,9 +51,15 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -94,9 +100,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.audio.formatPlaybackSpeed
 import com.example.data.DjPlaybackStatus
 import com.example.data.DjSourceType
 import com.example.data.DjTrack
+import com.example.data.RepeatMode
 import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.data.FeedbackManager
@@ -576,7 +584,7 @@ fun RoomDjSheet(
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    items(chips, key = { "${activeSource.wireValue}_${it.label}" }) { chip ->
+                    items(chips, key = { "${activeSource.wireValue}_${it.label}" }, contentType = { "dj_filter_chip" }) { chip ->
                         val isSelected = searchQuery.isBlank() && if (activeSource == DjSourceType.RADIO) {
                             selectedRadioChip == chip
                         } else {
@@ -698,7 +706,7 @@ fun RoomDjSheet(
                                     .fillMaxSize()
                                     .testTag("room_dj_radio_grid")
                             ) {
-                                items(tracks, key = { "${it.sourceType.wireValue}_${it.id}" }) { track ->
+                                items(tracks, key = { "${it.sourceType.wireValue}_${it.id}" }, contentType = { "dj_track" }) { track ->
                                     val isCurrentVoice = isInActiveVoice && (
                                         localDj.activeTrack?.id == track.id ||
                                             (roomDjState?.trackId == track.id && roomDjState.isActive)
@@ -772,7 +780,8 @@ fun RoomDjSheet(
                             ) {
                                 itemsIndexed(
                                     items = tracks,
-                                    key = { _, it -> "${it.sourceType.wireValue}_${it.id}" }
+                                    key = { _, it -> "${it.sourceType.wireValue}_${it.id}" },
+                                    contentType = { _, _ -> "dj_track_row" }
                                 ) { index, track ->
                                     val isCurrentVoice = isInActiveVoice && (
                                         localDj.activeTrack?.id == track.id ||
@@ -841,6 +850,8 @@ fun RoomDjSheet(
                 }
             }
 
+            var queueSheetVisible by remember { mutableStateOf(false) }
+
             // 6. Upgraded Frosted Floating "DJ Deck" (Collaborative Room Mode A & Solo Mode B + Seek)
             DjDeckBar(
                 djUsername = djUsername,
@@ -896,8 +907,17 @@ fun RoomDjSheet(
                     SoloMusicPlayer.retryActiveTrack()
                 },
                 onJoinGroupVoice = if (!isInActiveVoice) onJoinGroupVoice else null,
-                joinVoiceLabel = joinVoiceLabel
+                joinVoiceLabel = joinVoiceLabel,
+                onOpenQueue = { queueSheetVisible = true }
             )
+
+            if (queueSheetVisible) {
+                VaultQueueSheet(
+                    soloState = soloState,
+                    palette = palette,
+                    onDismiss = { queueSheetVisible = false }
+                )
+            }
         }
     }
 }
@@ -1383,7 +1403,8 @@ private fun DjDeckBar(
     onToggleLocalMute: () -> Unit,
     onRetry: () -> Unit,
     onJoinGroupVoice: (() -> Unit)?,
-    joinVoiceLabel: String
+    joinVoiceLabel: String,
+    onOpenQueue: () -> Unit
 ) {
     val dangerColor = MorganTheme.colors.danger
     val invertedTokens = remember(palette) { palette.toNothingTokens(invertForAccentButton = true) }
@@ -1686,6 +1707,77 @@ private fun DjDeckBar(
                             .padding(start = 4.dp)
                             .width(36.dp)
                     )
+                }
+
+                // Solo Mode transport controls: Shuffle, Prev, Next, Repeat, Speed (1x-2x), Queue
+                if (showSoloDeck) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        IconButton(onClick = { SoloMusicPlayer.toggleShuffle() }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = "Toggle shuffle",
+                                tint = if (soloState.shuffleEnabled) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(onClick = { SoloMusicPlayer.playPrevious() }) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Previous track",
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(onClick = { SoloMusicPlayer.playNext() }) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "Next track",
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(onClick = { SoloMusicPlayer.cycleRepeatMode() }) {
+                            Icon(
+                                imageVector = if (soloState.repeatMode == RepeatMode.ONE) {
+                                    Icons.Rounded.RepeatOne
+                                } else {
+                                    Icons.Rounded.Repeat
+                                },
+                                contentDescription = "Repeat ${soloState.repeatMode.label}",
+                                tint = if (soloState.repeatMode != RepeatMode.OFF) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = { SoloMusicPlayer.cyclePlaybackSpeed() },
+                            shape = RoundedCornerShape(8.dp),
+                            color = palette.surfaceInput
+                        ) {
+                            Text(
+                                text = formatPlaybackSpeed(soloState.playbackSpeed),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = GeistMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = palette.textPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        IconButton(onClick = onOpenQueue) {
+                            Icon(
+                                imageVector = Icons.Rounded.QueueMusic,
+                                contentDescription = "Open Up Next queue",
+                                tint = if (soloState.queue.isNotEmpty()) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
                 }
 
                 // Optional 1-tap GC Voice Broadcast handoff chip when playing solo inside a Group Chat
