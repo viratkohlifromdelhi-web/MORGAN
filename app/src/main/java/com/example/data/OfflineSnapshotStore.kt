@@ -141,19 +141,37 @@ object OfflineSnapshotStore {
         synchronized(ioLock) {
             val parent = target.parentFile
             if (parent != null && !parent.exists()) parent.mkdirs()
+            val bytes = content.toByteArray(Charsets.UTF_8)
             val tmp = File(parent, "${target.name}.tmp")
-            tmp.writeText(content, Charsets.UTF_8)
-            if (target.exists() && !tmp.renameTo(target)) {
-                target.delete()
-                if (!tmp.renameTo(target)) {
-                    target.writeText(content, Charsets.UTF_8)
-                    tmp.delete()
+            try {
+                java.io.FileOutputStream(tmp).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                    runCatching { out.fd.sync() }
                 }
-            } else if (!target.exists()) {
-                if (!tmp.renameTo(target)) {
-                    target.writeText(content, Charsets.UTF_8)
-                    tmp.delete()
+                if (target.exists() && !tmp.renameTo(target)) {
+                    target.delete()
+                    if (!tmp.renameTo(target)) {
+                        java.io.FileOutputStream(target).use { out ->
+                            out.write(bytes)
+                            out.flush()
+                            runCatching { out.fd.sync() }
+                        }
+                        tmp.delete()
+                    }
+                } else if (!target.exists()) {
+                    if (!tmp.renameTo(target)) {
+                        java.io.FileOutputStream(target).use { out ->
+                            out.write(bytes)
+                            out.flush()
+                            runCatching { out.fd.sync() }
+                        }
+                        tmp.delete()
+                    }
                 }
+            } catch (t: Throwable) {
+                runCatching { if (tmp.exists()) tmp.delete() }
+                throw t
             }
         }
     }
@@ -1463,7 +1481,7 @@ object OfflineSnapshotStore {
             metaLabel = obj.optString("ml"),
             reactions = reactions,
             edited = obj.optBoolean("ed", false),
-            editedAt = if (obj.has("ea")) obj.optLong("ea") else null,
+            editedAt = if (obj.has("ea") && !obj.isNull("ea")) obj.optLong("ea").takeIf { it > 0L } else null,
             createdAt = tsMs.takeIf { it > 0L }?.let { Timestamp(Date(it)) },
             replyTo = replyTo,
             deleted = obj.optBoolean("del", false),

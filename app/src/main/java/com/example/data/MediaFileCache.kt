@@ -74,6 +74,12 @@ object MediaFileCache {
             runCatching { target.setLastModified(System.currentTimeMillis()) }
             return target
         }
+        val legacyDir = File(context.applicationContext.cacheDir, DIR_NAME)
+        val legacyTarget = File(legacyDir, target.name)
+        if (legacyTarget.exists() && legacyTarget.isFile && legacyTarget.length() > 0L) {
+            runCatching { legacyTarget.setLastModified(System.currentTimeMillis()) }
+            return legacyTarget
+        }
         return null
     }
 
@@ -404,24 +410,69 @@ object MediaFileCache {
         }
     }
 
+    private val EXPIRING_QUERY_PARAMS = setOf(
+        "token",
+        "access_token",
+        "sig",
+        "signature",
+        "exp",
+        "expires",
+        "x-amz-signature",
+        "x-amz-date",
+        "x-amz-credential",
+        "x-amz-expires",
+        "x-amz-signedheaders",
+        "x-amz-security-token"
+    )
+
+    /**
+     * Pure JVM URL cache-key normalizer that strips volatile signed query tokens (`token`, `exp`,
+     * `Expires`, `signature`, `sig`, `X-Amz-*`, `X-Goog-*`, etc.) while preserving scheme, host,
+     * path, and explicit version/non-expiring query parameters.
+     */
+    fun stableCacheKey(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return ""
+        return runCatching {
+            val uri = java.net.URI(trimmed)
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            val host = uri.host?.lowercase().orEmpty()
+            if (scheme != "http" && scheme != "https") {
+                return@runCatching trimmed.substringBefore('#')
+            }
+            val portSuffix = if (uri.port != -1 &&
+                !((scheme == "http" && uri.port == 80) || (scheme == "https" && uri.port == 443))
+            ) {
+                ":${uri.port}"
+            } else {
+                ""
+            }
+            val path = uri.rawPath.orEmpty()
+            val retainedQuery = uri.rawQuery.orEmpty()
+                .split('&')
+                .filter { pair ->
+                    if (pair.isBlank()) return@filter false
+                    val rawName = pair.substringBefore('=')
+                    val name = runCatching {
+                        java.net.URLDecoder.decode(rawName, "UTF-8").lowercase()
+                    }.getOrDefault(rawName.lowercase())
+                    name !in EXPIRING_QUERY_PARAMS &&
+                        !name.startsWith("x-amz-") &&
+                        !name.startsWith("x-goog-")
+                }
+                .sorted()
+                .joinToString("&")
+            val base = if (host.isNotBlank()) "$scheme://$host$portSuffix$path" else trimmed.substringBefore('?').substringBefore('#')
+            if (retainedQuery.isNotEmpty()) "$base?$retainedQuery" else base
+        }.getOrDefault(trimmed.substringBefore('?').substringBefore('#'))
+    }
+
     private fun fileForUrl(context: Context, rawUrl: String, defaultExt: String): File {
-        val normalized = normalizeUrlForKey(rawUrl)
+        val normalized = stableCacheKey(rawUrl)
         val ext = inferExtension(normalized, defaultExt)
         val hash = sha256Hex(normalized)
         return File(cacheDirectory(context), "${hash}.$ext")
     }
-
-    private fun normalizeUrlForKey(rawUrl: String): String = runCatching {
-        val uri = Uri.parse(rawUrl)
-        val scheme = uri.scheme?.lowercase().orEmpty()
-        val host = uri.host?.lowercase().orEmpty()
-        val path = uri.path.orEmpty()
-        val keptParams = listOf("v", "version", "updated", "rev")
-            .mapNotNull { key -> uri.getQueryParameter(key)?.takeIf { it.isNotBlank() }?.let { "$key=$it" } }
-            .joinToString("&")
-        val base = if (scheme.isNotBlank() && host.isNotBlank()) "$scheme://$host$path" else rawUrl.substringBefore('?')
-        if (keptParams.isNotEmpty()) "$base?$keptParams" else base
-    }.getOrDefault(rawUrl.substringBefore('?'))
 
     private fun inferExtension(normalizedUrl: String, defaultExt: String): String {
         val cleanPath = normalizedUrl.substringBefore('?').lowercase()

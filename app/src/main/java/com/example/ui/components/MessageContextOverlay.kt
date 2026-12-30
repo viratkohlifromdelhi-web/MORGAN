@@ -45,7 +45,8 @@ fun MessageContextOverlay(
     onDeleteForMe: (ChatMessage) -> Unit = {},
     onDelete: (ChatMessage) -> Unit,
     chatTheme: MorganChatTheme = MorganChatTheme.NOTHING_LIGHT,
-    useRootInsets: Boolean = false
+    useRootInsets: Boolean = false,
+    onCustomEmojiInputActiveChanged: (Boolean) -> Unit = {}
 ) {
     val palette = remember(chatTheme) { buildChatColors(chatTheme) }
     val isLight = chatTheme.isLight
@@ -94,6 +95,7 @@ fun MessageContextOverlay(
         onDeleteForMe = null,
         onDeleteForEveryone = null,
         onDismiss = onDismiss,
-        useRootInsets = useRootInsets
+        useRootInsets = useRootInsets,
+        onCustomEmojiInputActiveChanged = onCustomEmojiInputActiveChanged
     )
 }

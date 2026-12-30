@@ -356,8 +356,8 @@ class ChessViewModel(
                     recentHashes = hashes
                 ) ?: return@launch
 
-                // Gentle pacing floor so instant opening book / forced mates feel natural
-                val padMs = (320L - result.elapsedMs).coerceAtLeast(0L)
+                // Crisp pacing floor so instant opening book / forced mates don't visually teleport
+                val padMs = (120L - result.elapsedMs).coerceAtLeast(0L)
                 if (padMs > 0L) delay(padMs)
 
                 val current = _uiState.value.room ?: return@launch
@@ -576,7 +576,7 @@ class ChessViewModel(
         val mySide = room.mySideOrNull(currentUserId) ?: return
         if (mySide != game.turnSideEnum) return
 
-        ChessEngineHelper.applyMove(
+        val validated = ChessEngineHelper.applyMove(
             fen = game.fen,
             moveHistorySan = game.moveHistorySan,
             fromSquare = fromSquare,
@@ -585,16 +585,46 @@ class ChessViewModel(
             fenHistory = game.fenHistory
         ) ?: return
 
-        // Online PvP: never invoke ChessAi and never mutate local board state speculatively.
-        // Wait strictly for authoritative RTDB transaction.
+        // Online PvP: never invoke ChessAi. Apply optimistic local move immediately after
+        // client-side legality validation so pieces move with zero network latency, then
+        // confirm or cleanly revert on authoritative RTDB transaction response.
+        val previousRoom = room
         val myDisplayName = room.players[currentUserId]?.bestName.orEmpty()
         val expectedSeq = game.moveSeq
         val targetRoomCode = room.meta.roomCode
-        _uiState.update { it.copy(isMoveCommitInFlight = true, errorMessage = null) }
+        val optimisticSeq = expectedSeq + 1
+        val nowServerMs = ChessClockEngine.nowServerMs()
+        val optimisticGame = game.copy(
+            fen = validated.newFen,
+            turnSide = mySide.opposite.wire,
+            moveSeq = optimisticSeq,
+            lastMoveUci = validated.uci,
+            lastMoveSan = validated.san,
+            lastMoveEvent = validated.eventType,
+            lastMove = ChessLastMove(
+                from = fromSquare.lowercase(),
+                to = toSquare.lowercase(),
+                promotion = promotionPiece?.lowercase(),
+                byUid = currentUserId,
+                moveSeq = optimisticSeq
+            ),
+            checkedKingSquare = validated.checkedKingSquare.orEmpty(),
+            moveHistorySan = game.moveHistorySan + validated.san,
+            fenHistory = (game.fenHistory + validated.positionKey).takeLast(120),
+            turnStartedAt = nowServerMs,
+            lastTurnStartedAt = nowServerMs
+        )
+        _uiState.update {
+            it.copy(
+                room = room.copy(game = optimisticGame),
+                isMoveCommitInFlight = true,
+                errorMessage = null
+            )
+        }
         viewModelScope.launch {
             try {
                 val res = repository.makeMove(
-                    room = room,
+                    room = previousRoom,
                     myUid = currentUserId,
                     myDisplayName = myDisplayName,
                     fromSquare = fromSquare,
@@ -605,7 +635,13 @@ class ChessViewModel(
                 res.onFailure { err ->
                     _uiState.update { current ->
                         if (current.activeRoomCode == targetRoomCode) {
-                            current.copy(errorMessage = err.message ?: "Move could not be committed.")
+                            val currentSeq = current.room?.game?.moveSeq ?: -1
+                            // Revert only if we are still on the failed optimistic move snapshot
+                            val revertedRoom = if (currentSeq == optimisticSeq) previousRoom else current.room
+                            current.copy(
+                                room = revertedRoom,
+                                errorMessage = err.message ?: "Move could not be committed."
+                            )
                         } else current
                     }
                 }

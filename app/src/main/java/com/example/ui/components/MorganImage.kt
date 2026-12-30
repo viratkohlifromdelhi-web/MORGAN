@@ -53,22 +53,8 @@ object MorganImageRequests {
      * (`token=`, `sig=`, `signature=`, `expires=`, `x-amz-*`, etc.).
      */
     fun stableCacheKey(rawUrl: String, bucketTag: String): String {
-        val trimmed = rawUrl.trim()
-        if (trimmed.isEmpty()) return ""
-        val normalized = runCatching {
-            val uri = Uri.parse(trimmed)
-            val scheme = uri.scheme?.lowercase().orEmpty()
-            if (scheme == "http" || scheme == "https") {
-                val retained = uri.encodedQuery.orEmpty().split('&').filter { pair ->
-                    val name = Uri.decode(pair.substringBefore('=')).lowercase()
-                    pair.isNotBlank() && name !in setOf("token", "signature", "expires", "access_token") &&
-                        !name.startsWith("x-amz-") && !name.startsWith("x-goog-")
-                }
-                uri.buildUpon().fragment(null).encodedQuery(retained.joinToString("&").ifBlank { null }).build().toString()
-            } else {
-                trimmed
-            }
-        }.getOrDefault(trimmed.substringBefore('?'))
+        val normalized = com.example.data.MediaFileCache.stableCacheKey(rawUrl)
+        if (normalized.isEmpty()) return ""
         return "${bucketTag}_$normalized"
     }
 
@@ -83,8 +69,13 @@ object MorganImageRequests {
     ): ImageRequest {
         val safePx = targetSizePx.coerceIn(48, 1440)
         val cacheKey = stableCacheKey(url, bucketTag)
+        val localFile = if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+            com.example.data.MediaFileCache.getLocalFile(context, url, defaultExt = "img")
+        } else {
+            null
+        }
         return ImageRequest.Builder(context)
-            .data(url)
+            .data(localFile ?: url)
             .size(safePx, safePx)
             .scale(scale)
             .precision(Precision.INEXACT)

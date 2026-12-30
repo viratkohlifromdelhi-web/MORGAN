@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -44,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -53,25 +56,36 @@ import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.nothingTokensFor
 import com.example.ui.theme.withTabularDigits
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
 private const val TWO_PI_FIFTH = (2.0 * PI / 5.0).toFloat()
+private val POWERUP_COLORS = StrikePitchPowerUpType.entries.map { Color(it.accentHex) }
 
 /**
- * Hardware-accelerated 60fps Jetpack Compose Canvas for **Strike Pitch** with low-latency
- * pointer tracking, cached procedural stadium turf, diamond-mesh goals, beveled arcade strikers,
- * and Guest perspective mirroring (so both Host and Guest always defend bottom and attack upward).
+ * Low-latency, 60fps Jetpack Compose Canvas for **Strike Pitch**.
+ *
+ * Performance architecture for mid-range ARM devices (e.g., Redmi 10):
+ * - Static turf, lines, nets, and bumpers are cached once per resize via [drawWithCache].
+ * - Moving ball/striker/orb/trail/spark coordinates live in [renderState] and are invalidated
+ *   solely inside the draw phase via [frameVersion] — zero screen recomposition per frame.
+ * - All [Path], [Stroke], [PathEffect], and [Brush] objects are pre-allocated outside draw lambdas.
+ * - No real-time blur/shadow filters on moving entities.
  */
 @Composable
 fun StrikePitchBoardCanvas(
-    snapshot: StrikePitchSnapshot,
+    renderState: StrikePitchRenderState,
+    frameVersion: IntState,
     stadium: StrikePitchStadium,
     bottomKit: StrikePitchKitStyle,
     topKit: StrikePitchKitStyle,
     isGuestPerspective: Boolean,
     isPaused: Boolean,
+    isCelebrating: Boolean,
+    scoredByBottom: Boolean,
+    isGoldenGoalOvertime: Boolean,
     onPointerUpdate: (canonicalX: Float, canonicalY: Float, active: Boolean) -> Unit,
     onDoubleTapDash: () -> Unit,
     onTopPointerUpdate: ((canonicalX: Float, canonicalY: Float, active: Boolean) -> Unit)? = null,
@@ -89,81 +103,25 @@ fun StrikePitchBoardCanvas(
     val latestGuest by rememberUpdatedState(isGuestPerspective)
     val latestPaused by rememberUpdatedState(isPaused)
 
-    // Hoisted reusable scratch objects & strokes for zero per-frame allocations at 60fps.
+    // Pre-allocated reusable drawing primitives (zero GC allocations during 60fps play).
     val pentPath = remember { Path() }
     val spinDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f) }
-
-    // Preallocated ring buffer for hit/miss impact sparks (zero GC allocs during 60fps play).
-    val sparkCap = 18
-    val sparkX = remember { FloatArray(sparkCap) }
-    val sparkY = remember { FloatArray(sparkCap) }
-    val sparkVx = remember { FloatArray(sparkCap) }
-    val sparkVy = remember { FloatArray(sparkCap) }
-    val sparkLife = remember { FloatArray(sparkCap) } // 1f -> 0f
-    val sparkKind = remember { IntArray(sparkCap) } // 0 = hit accent, 1 = miss amber/red
-    val sparkCursor = remember { intArrayOf(0) }
-    val prevBallVel = remember { floatArrayOf(0f, 0f, 0f) } // vx, vy, initialized(0/1)
-
-    androidx.compose.runtime.LaunchedEffect(snapshot.seq) {
-        val vx = snapshot.ballVx
-        val vy = snapshot.ballVy
-        if (prevBallVel[2] == 0f) {
-            prevBallVel[0] = vx
-            prevBallVel[1] = vy
-            prevBallVel[2] = 1f
-            return@LaunchedEffect
-        }
-        val dvx = vx - prevBallVel[0]
-        val dvy = vy - prevBallVel[1]
-        val deltaSq = dvx * dvx + dvy * dvy
-        prevBallVel[0] = vx
-        prevBallVel[1] = vy
-
-        // Decay existing sparks smoothly per physics snapshot tick.
-        for (i in 0 until sparkCap) {
-            if (sparkLife[i] > 0f) {
-                sparkX[i] += sparkVx[i]
-                sparkY[i] += sparkVy[i]
-                sparkVx[i] *= 0.88f
-                sparkVy[i] *= 0.88f
-                sparkLife[i] = (sparkLife[i] - 0.14f).coerceAtLeast(0f)
-            }
-        }
-
-        // Spawn crisp radial sparks on strong impacts (striker hit, wall bank, or near-goal miss).
-        if (deltaSq > 160_000f && snapshot.goalCelebrationTimer <= 0f) {
-            val nearGoalLine = snapshot.ballY <= 48f || snapshot.ballY >= StrikePitchPhysicsConstants.PITCH_H - 48f
-            val outsideMouth = snapshot.ballX < StrikePitchPhysicsConstants.GOAL_LEFT || snapshot.ballX > StrikePitchPhysicsConstants.GOAL_RIGHT
-            val isMiss = nearGoalLine && outsideMouth
-            val burstCount = if (isMiss) 8 else 6
-            val baseAngle = kotlin.math.atan2(dvy, dvx)
-            for (k in 0 until burstCount) {
-                val idx = sparkCursor[0] % sparkCap
-                sparkCursor[0]++
-                val spread = (k - burstCount / 2f) * 0.48f + ((snapshot.seq + k) % 3) * 0.12f
-                val angle = baseAngle + spread
-                val spd = if (isMiss) (4.5f + (k % 3) * 1.6f) else (3.6f + (k % 3) * 1.4f)
-                sparkX[idx] = snapshot.ballX
-                sparkY[idx] = snapshot.ballY
-                sparkVx[idx] = cos(angle) * spd
-                sparkVy[idx] = sin(angle) * spd
-                sparkLife[idx] = 1f
-                sparkKind[idx] = if (isMiss) 1 else 0
-            }
-        }
+    val density = LocalDensity.current
+    val ballRimStroke = remember(density) { with(density) { Stroke(width = 1.6.dp.toPx()) } }
+    val orbRingStroke = remember(density) { with(density) { Stroke(width = 2.4.dp.toPx()) } }
+    val dashReadyStroke = remember(density) { with(density) { Stroke(width = 2.dp.toPx()) } }
+    val spinRingStroke = remember(density, spinDashEffect) {
+        with(density) { Stroke(width = 1.8.dp.toPx(), pathEffect = spinDashEffect) }
     }
-
-    // Precomputed local-origin radial gradients applied via DrawScope.withTransform { translate(...) }.
     val ballSphereBrush = remember {
         Brush.radialGradient(
             colorStops = arrayOf(
                 0.0f to Color(0xFFFFFFFF),
-                0.55f to Color(0xFFE5EAF0),
-                0.86f to Color(0xFFB5C0CE),
-                1.0f to Color(0xFF8391A4)
+                0.6f to Color(0xFFE5EAF0),
+                1.0f to Color(0xFF94A3B8)
             ),
-            center = Offset(-0.28f, -0.28f),
-            radius = 1.25f
+            center = Offset(-0.25f, -0.25f),
+            radius = 1.2f
         )
     }
 
@@ -172,6 +130,23 @@ fun StrikePitchBoardCanvas(
     val botPrimary = remember(bottomKit.primaryHex) { Color(bottomKit.primaryHex) }
     val botSecondary = remember(bottomKit.secondaryHex) { Color(bottomKit.secondaryHex) }
     val accentColor = remember(stadium.accentHex) { Color(stadium.accentHex) }
+    val hitSparkColor = remember(isNothing, accentColor, nothingTokens.inkPrimary) {
+        if (isNothing) nothingTokens.inkPrimary else accentColor
+    }
+    val missSparkColor = remember(isNothing, nothingTokens.nothingRed) {
+        if (isNothing) nothingTokens.nothingRed else Color(0xFFF59E0B)
+    }
+    val barrierColor = remember { Color(0xFF4ADE80) }
+    val replayTrailColor = remember { Color(0xFFFBBF24) }
+    val dashGlowColor = remember { Color(0xFFF43F5E).copy(alpha = 0.30f) }
+    val freezeGlowColor = remember { Color(0xFF38BDF8).copy(alpha = 0.32f) }
+    val orbCoreBg = remember { Color(0xFF0F172A) }
+    val shadowDark = remember { Color.Black.copy(alpha = 0.34f) }
+    val glintColor = remember { Color.White.copy(alpha = 0.72f) }
+    val pentColor = remember { Color(0xFF1E293B) }
+
+    val frameBorderColor = if (isNothing) nothingTokens.hairlineStrong else accentColor.copy(alpha = 0.55f)
+    val arenaShape = remember { RoundedCornerShape(22.dp) }
 
     BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
@@ -188,71 +163,35 @@ fun StrikePitchBoardCanvas(
                 .aspectRatio(ratio, matchHeightConstraintsFirst = true)
         }
 
-        val frameBorderColor = if (isNothing) nothingTokens.hairlineStrong else accentColor.copy(alpha = 0.55f)
-        val arenaShape = RoundedCornerShape(22.dp)
-
         Box(
             modifier = fitModifier
                 .clip(arenaShape)
                 .border(2.dp, frameBorderColor, arenaShape)
                 .background(Color(stadium.turfHex))
                 .drawWithCache {
-                    // Static stadium layer baked once per `(size, stadium, topKit, bottomKit)` resize.
+                    // Static stadium layer cached once per `(size, stadium, topKit, bottomKit)`.
                     val scaleX = size.width / StrikePitchPhysicsConstants.PITCH_W
                     val scaleY = size.height / StrikePitchPhysicsConstants.PITCH_H
                     val turf = Color(stadium.turfHex)
                     val turfAlt = Color(stadium.turfAltHex)
                     val lineColor = when (stadium) {
-                        StrikePitchStadium.NEON -> accentColor.copy(alpha = 0.62f)
-                        StrikePitchStadium.STREET -> Color(0xFFFFEDD5).copy(alpha = 0.48f)
-                        StrikePitchStadium.CHAMPIONS -> Color.White.copy(alpha = 0.56f)
+                        StrikePitchStadium.NEON -> accentColor.copy(alpha = 0.58f)
+                        StrikePitchStadium.STREET -> Color(0xFFFFEDD5).copy(alpha = 0.45f)
+                        StrikePitchStadium.CHAMPIONS -> Color.White.copy(alpha = 0.54f)
                     }
                     val pad = 4f * scaleX
-                    val lineW = 2.2.dp.toPx()
+                    val lineW = 2.dp.toPx()
                     val lineStroke = Stroke(width = lineW)
                     val fineStroke = Stroke(width = 1.dp.toPx())
-                    val rimStroke = Stroke(width = 5.dp.toPx())
-
-                    val floodlightBrush = Brush.radialGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = 0.11f),
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.34f)
-                        ),
-                        center = Offset(size.width / 2f, size.height / 2f),
-                        radius = size.maxDimension * 0.72f
-                    )
-                    val stadiumRimBrush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = 0.32f),
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.32f)
-                        )
-                    )
-
                     val goalL = StrikePitchPhysicsConstants.GOAL_LEFT * scaleX
                     val goalR = StrikePitchPhysicsConstants.GOAL_RIGHT * scaleX
                     val goalW = goalR - goalL
-                    val goalGlowH = 20.dp.toPx()
-                    val netDepth = 13.dp.toPx()
+                    val netDepth = 12.dp.toPx()
 
-                    val topGoalGlow = Brush.verticalGradient(
-                        colors = listOf(topPrimary.copy(alpha = 0.46f), Color.Black.copy(alpha = 0.18f), Color.Transparent),
-                        startY = 0f,
-                        endY = goalGlowH
-                    )
-                    val botGoalGlow = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.18f), botPrimary.copy(alpha = 0.46f)),
-                        startY = size.height - goalGlowH,
-                        endY = size.height
-                    )
-
-                    // Precompute diamond cross-hatch goal net paths once.
                     val netPath = Path().apply {
-                        val step = (goalW / 12f).coerceAtLeast(8f)
+                        val step = (goalW / 10f).coerceAtLeast(10f)
                         var x = goalL - netDepth
                         while (x <= goalR + netDepth) {
-                            // Top net diagonals clipped to goal mouth
                             val x1a = x.coerceIn(goalL, goalR)
                             val y1a = (x1a - x).coerceIn(0f, netDepth)
                             val x1b = (x + netDepth).coerceIn(goalL, goalR)
@@ -260,6 +199,8 @@ fun StrikePitchBoardCanvas(
                             if (x1b > x1a) {
                                 moveTo(x1a, y1a)
                                 lineTo(x1b, y1b)
+                                moveTo(x1a, size.height - y1a)
+                                lineTo(x1b, size.height - y1b)
                             }
                             val x2a = x.coerceIn(goalL, goalR)
                             val y2a = (x + netDepth - x2a).coerceIn(0f, netDepth)
@@ -268,91 +209,65 @@ fun StrikePitchBoardCanvas(
                             if (x2b > x2a) {
                                 moveTo(x2a, y2a)
                                 lineTo(x2b, y2b)
-                            }
-                            // Bottom net diagonals
-                            if (x1b > x1a) {
-                                moveTo(x1a, size.height - y1a)
-                                lineTo(x1b, size.height - y1b)
-                            }
-                            if (x2b > x2a) {
                                 moveTo(x2a, size.height - y2a)
                                 lineTo(x2b, size.height - y2b)
                             }
                             x += step
                         }
-                        // Horizontal backing cords
-                        for (row in 1..2) {
-                            val dy = netDepth * (row / 3f)
-                            moveTo(goalL, dy)
-                            lineTo(goalR, dy)
-                            moveTo(goalL, size.height - dy)
-                            lineTo(goalR, size.height - dy)
-                        }
+                        val midY = netDepth * 0.5f
+                        moveTo(goalL, midY)
+                        lineTo(goalR, midY)
+                        moveTo(goalL, size.height - midY)
+                        lineTo(goalR, size.height - midY)
                     }
 
-                    // Cached directional turf mowing grain & fine grass noise lines.
-                    val grainPath = Path().apply {
-                        val grainStep = 16.dp.toPx().coerceAtLeast(10f)
-                        var gx = 0f
-                        while (gx < size.width) {
-                            moveTo(gx, 0f)
-                            lineTo(gx, size.height)
-                            gx += grainStep
-                        }
-                    }
-
-                    val goalPosts = listOf(
+                    val goalPosts = arrayOf(
                         Offset(goalL, 4f * scaleY),
                         Offset(goalR, 4f * scaleY),
                         Offset(goalL, size.height - 4f * scaleY),
                         Offset(goalR, size.height - 4f * scaleY)
                     )
                     val streetBumpers = if (stadium == StrikePitchStadium.STREET) {
-                        listOf(
+                        arrayOf(
                             Offset(16f * scaleX, size.height / 2f),
                             Offset(size.width - 16f * scaleX, size.height / 2f)
                         )
-                    } else emptyList()
+                    } else emptyArray()
                     val neonBumpers = if (stadium == StrikePitchStadium.NEON) {
                         val offX = 28f * scaleX
                         val offY = 28f * scaleY
-                        listOf(
+                        arrayOf(
                             Offset(offX, offY),
                             Offset(size.width - offX, offY),
                             Offset(offX, size.height - offY),
                             Offset(size.width - offX, size.height - offY)
                         )
-                    } else emptyList()
+                    } else emptyArray()
 
                     val boxW = 198f * scaleX
                     val boxH = 74f * scaleY
-                    val smallBoxW = 126f * scaleX
-                    val smallBoxH = 30f * scaleY
-                    val cornerArcR = 24f * scaleX
-                    val cornerArcSize = Size(cornerArcR * 2f, cornerArcR * 2f)
-                    val penaltyArcR = 32f * scaleX
-                    val penaltyArcSize = Size(penaltyArcR * 2f, penaltyArcR * 2f)
-                    val penSpotOffsetY = 54f * scaleY
+                    val cornerRadiusPx = StrikePitchPhysicsConstants.CORNER_RADIUS * scaleX
+                    val cornerRadiusPy = StrikePitchPhysicsConstants.CORNER_RADIUS * scaleY
+                    val bumperStroke = Stroke(width = 2.5.dp.toPx())
+                    val postR = 6.5f * scaleX
+                    val postInnerR = 3.2f * scaleX
                     val penTopRect = Rect(
-                        left = size.width / 2f - penaltyArcR,
-                        top = pad + penSpotOffsetY - penaltyArcR,
-                        right = size.width / 2f + penaltyArcR,
-                        bottom = pad + penSpotOffsetY + penaltyArcR
+                        size.width / 2f - 32f * scaleX,
+                        pad + 22f * scaleY,
+                        size.width / 2f + 32f * scaleX,
+                        pad + 86f * scaleY
                     )
                     val penBotRect = Rect(
-                        left = size.width / 2f - penaltyArcR,
-                        top = size.height - pad - penSpotOffsetY - penaltyArcR,
-                        right = size.width / 2f + penaltyArcR,
-                        bottom = size.height - pad - penSpotOffsetY + penaltyArcR
+                        size.width / 2f - 32f * scaleX,
+                        size.height - pad - 86f * scaleY,
+                        size.width / 2f + 32f * scaleX,
+                        size.height - pad - 22f * scaleY
                     )
-                    val bumperStroke = Stroke(width = 2.5.dp.toPx())
-                    val postR = 6.8f * scaleX
-                    val postInnerR = 3.6f * scaleX
-                    val cornerRadiusPx = StrikePitchPhysicsConstants.CORNER_RADIUS * scaleX
+                    val penArcSize = Size(64f * scaleX, 64f * scaleY)
 
                     onDrawBehind {
-                        // 1. Alternating horizontal pitch mowing bands + subtle directional grass grain
-                        val stripeCount = 10
+                        // 1. Alternating mowing bands (no expensive full-screen radial/grain loops)
+                        val stripeCount = 8
                         val stripeH = size.height / stripeCount
                         for (i in 0 until stripeCount) {
                             drawRect(
@@ -361,32 +276,14 @@ fun StrikePitchBoardCanvas(
                                 size = Size(size.width, stripeH + 1f)
                             )
                         }
-                        // Crisp blade grain overlay (barely-there tactile sheen)
-                        drawPath(
-                            path = grainPath,
-                            color = Color.White.copy(alpha = if (stadium == StrikePitchStadium.NEON) 0.025f else 0.03f),
-                            style = fineStroke
-                        )
 
-                        // 2. Floodlight vignette & recessed stadium wall rim
-                        drawRect(brush = floodlightBrush)
-                        drawRect(brush = stadiumRimBrush)
-
-                        // 3. Field lines (border, halfway, center circle, penalty boxes, D-arcs, corner arcs)
+                        // 2. Crisp pitch boundary, halfway line, center circle & penalty boxes
                         drawRoundRect(
                             color = lineColor,
                             topLeft = Offset(pad, pad),
                             size = Size(size.width - pad * 2f, size.height - pad * 2f),
-                            cornerRadius = CornerRadius(cornerRadiusPx, StrikePitchPhysicsConstants.CORNER_RADIUS * scaleY),
+                            cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPy),
                             style = lineStroke
-                        )
-                        // Recessed bevel rim just inside touchlines
-                        drawRoundRect(
-                            color = Color.Black.copy(alpha = 0.24f),
-                            topLeft = Offset(0f, 0f),
-                            size = size,
-                            cornerRadius = CornerRadius(22.dp.toPx(), 22.dp.toPx()),
-                            style = rimStroke
                         )
                         drawLine(
                             color = lineColor,
@@ -405,94 +302,40 @@ fun StrikePitchBoardCanvas(
                             radius = 4.dp.toPx(),
                             center = Offset(size.width / 2f, size.height / 2f)
                         )
-
-                        // Penalty & 6-yard boxes
                         drawRect(
-                            color = lineColor.copy(alpha = 0.78f),
+                            color = lineColor.copy(alpha = 0.72f),
                             topLeft = Offset((size.width - boxW) / 2f, pad),
                             size = Size(boxW, boxH),
                             style = lineStroke
                         )
                         drawRect(
-                            color = lineColor.copy(alpha = 0.56f),
-                            topLeft = Offset((size.width - smallBoxW) / 2f, pad),
-                            size = Size(smallBoxW, smallBoxH),
-                            style = lineStroke
-                        )
-                        drawRect(
-                            color = lineColor.copy(alpha = 0.78f),
+                            color = lineColor.copy(alpha = 0.72f),
                             topLeft = Offset((size.width - boxW) / 2f, size.height - pad - boxH),
                             size = Size(boxW, boxH),
                             style = lineStroke
                         )
-                        drawRect(
-                            color = lineColor.copy(alpha = 0.56f),
-                            topLeft = Offset((size.width - smallBoxW) / 2f, size.height - pad - smallBoxH),
-                            size = Size(smallBoxW, smallBoxH),
-                            style = lineStroke
-                        )
-                        // Penalty spots & D-arcs
-                        drawCircle(lineColor.copy(alpha = 0.85f), radius = 3.dp.toPx(), center = Offset(size.width / 2f, pad + penSpotOffsetY))
-                        drawCircle(lineColor.copy(alpha = 0.85f), radius = 3.dp.toPx(), center = Offset(size.width / 2f, size.height - pad - penSpotOffsetY))
-                        drawArc(
-                            color = lineColor.copy(alpha = 0.65f),
-                            startAngle = 35f,
-                            sweepAngle = 110f,
-                            useCenter = false,
-                            topLeft = penTopRect.topLeft,
-                            size = penaltyArcSize,
-                            style = lineStroke
-                        )
-                        drawArc(
-                            color = lineColor.copy(alpha = 0.65f),
-                            startAngle = 215f,
-                            sweepAngle = 110f,
-                            useCenter = false,
-                            topLeft = penBotRect.topLeft,
-                            size = penaltyArcSize,
-                            style = lineStroke
-                        )
-                        // Corner arcs
-                        drawArc(lineColor.copy(alpha = 0.55f), 0f, 90f, false, Offset(pad - cornerArcR, pad - cornerArcR), cornerArcSize, style = lineStroke)
-                        drawArc(lineColor.copy(alpha = 0.55f), 90f, 90f, false, Offset(size.width - pad - cornerArcR, pad - cornerArcR), cornerArcSize, style = lineStroke)
-                        drawArc(lineColor.copy(alpha = 0.55f), 270f, 90f, false, Offset(pad - cornerArcR, size.height - pad - cornerArcR), cornerArcSize, style = lineStroke)
-                        drawArc(lineColor.copy(alpha = 0.55f), 180f, 90f, false, Offset(size.width - pad - cornerArcR, size.height - pad - cornerArcR), cornerArcSize, style = lineStroke)
+                        drawArc(lineColor.copy(alpha = 0.6f), 35f, 110f, false, penTopRect.topLeft, penArcSize, style = lineStroke)
+                        drawArc(lineColor.copy(alpha = 0.6f), 215f, 110f, false, penBotRect.topLeft, penArcSize, style = lineStroke)
 
-                        // 4. Goal Mouth Shadow, Diamond Cross-Hatch Netting & Crossbar
-                        drawRect(brush = topGoalGlow, topLeft = Offset(goalL, 0f), size = Size(goalW, goalGlowH))
-                        drawRect(brush = botGoalGlow, topLeft = Offset(goalL, size.height - goalGlowH), size = Size(goalW, goalGlowH))
-                        drawRect(Color.Black.copy(alpha = 0.30f), topLeft = Offset(goalL, 0f), size = Size(goalW, netDepth * 0.45f))
-                        drawRect(Color.Black.copy(alpha = 0.30f), topLeft = Offset(goalL, size.height - netDepth * 0.45f), size = Size(goalW, netDepth * 0.45f))
+                        // 3. Goal mouths, diamond netting & crossbars
+                        drawRect(Color.Black.copy(alpha = 0.28f), Offset(goalL, 0f), Size(goalW, netDepth))
+                        drawRect(Color.Black.copy(alpha = 0.28f), Offset(goalL, size.height - netDepth), Size(goalW, netDepth))
                         drawPath(path = netPath, color = Color.White.copy(alpha = 0.28f), style = fineStroke)
-
                         drawLine(topPrimary, Offset(goalL, 3.dp.toPx()), Offset(goalR, 3.dp.toPx()), strokeWidth = 5.dp.toPx(), cap = StrokeCap.Round)
-                        drawLine(Color.White.copy(alpha = 0.35f), Offset(goalL, 2.dp.toPx()), Offset(goalR, 2.dp.toPx()), strokeWidth = 1.2.dp.toPx(), cap = StrokeCap.Round)
                         drawLine(botPrimary, Offset(goalL, size.height - 3.dp.toPx()), Offset(goalR, size.height - 3.dp.toPx()), strokeWidth = 5.dp.toPx(), cap = StrokeCap.Round)
-                        drawLine(Color.White.copy(alpha = 0.35f), Offset(goalL, size.height - 4.dp.toPx()), Offset(goalR, size.height - 4.dp.toPx()), strokeWidth = 1.2.dp.toPx(), cap = StrokeCap.Round)
 
-                        // Beveled metallic goal posts with contact shadow & specular glint
-                        for (i in goalPosts.indices) {
-                            val post = goalPosts[i]
-                            drawCircle(Color.Black.copy(alpha = 0.42f), radius = postR + 1f, center = Offset(post.x + 1.5f, post.y + 2f))
-                            drawCircle(Color(0xFFD8DEE8), radius = postR, center = post)
-                            drawCircle(Color.White, radius = postR * 0.85f, center = Offset(post.x - postR * 0.12f, post.y - postR * 0.12f))
+                        // Crisp goal posts
+                        for (post in goalPosts) {
+                            drawCircle(Color.White, radius = postR, center = post)
                             drawCircle(accentColor, radius = postInnerR, center = post)
-                            drawCircle(Color.White.copy(alpha = 0.72f), radius = postInnerR * 0.38f, center = Offset(post.x - postInnerR * 0.35f, post.y - postInnerR * 0.35f))
                         }
 
-                        // 5. Stadium Deflectors
-                        for (i in streetBumpers.indices) {
-                            val post = streetBumpers[i]
-                            drawCircle(Color.Black.copy(alpha = 0.35f), radius = 12f * scaleX, center = Offset(post.x + 1.5f, post.y + 2.5f))
-                            drawCircle(Color(0xFFFB923C).copy(alpha = 0.3f), radius = 15f * scaleX, center = post)
+                        // Stadium deflectors
+                        for (post in streetBumpers) {
                             drawCircle(Color(0xFFFDBA74), radius = 11f * scaleX, center = post)
                             drawCircle(Color(0xFF431407), radius = 5f * scaleX, center = post)
-                            drawCircle(Color.White.copy(alpha = 0.5f), radius = 2.2f * scaleX, center = Offset(post.x - 3f * scaleX, post.y - 3f * scaleX))
                         }
-                        for (i in neonBumpers.indices) {
-                            val post = neonBumpers[i]
-                            drawCircle(Color.Black.copy(alpha = 0.35f), radius = 13f * scaleX, center = Offset(post.x + 1f, post.y + 2f))
-                            drawCircle(Color(0xFF38BDF8).copy(alpha = 0.25f), radius = 17f * scaleX, center = post)
+                        for (post in neonBumpers) {
                             drawCircle(Color(0xFF38BDF8), radius = 12f * scaleX, center = post, style = bumperStroke)
                             drawCircle(Color(0xFFE0F2FE), radius = 5f * scaleX, center = post)
                         }
@@ -500,14 +343,6 @@ fun StrikePitchBoardCanvas(
                 }
                 .testTag("strike_pitch_canvas")
         ) {
-            val localDensity = androidx.compose.ui.platform.LocalDensity.current
-            val ballRimStroke = remember(localDensity) { with(localDensity) { Stroke(width = 1.6.dp.toPx()) } }
-            val orbRingStroke = remember(localDensity) { with(localDensity) { Stroke(width = 2.5.dp.toPx()) } }
-            val dashReadyStroke = remember(localDensity) { with(localDensity) { Stroke(width = 2.dp.toPx()) } }
-            val spinRingStroke = remember(localDensity, spinDashEffect) {
-                with(localDensity) { Stroke(width = 2.dp.toPx(), pathEffect = spinDashEffect) }
-            }
-
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
@@ -600,9 +435,13 @@ fun StrikePitchBoardCanvas(
                         }
                     }
             ) {
+                // Read frameVersion ONLY inside the draw lambda so 60fps frames skip recomposition.
+                val _tick = frameVersion.intValue
+                val s = renderState
+
                 val scaleX = size.width / StrikePitchPhysicsConstants.PITCH_W
                 val scaleY = size.height / StrikePitchPhysicsConstants.PITCH_H
-                val densityPx = density
+                val densityPx = this.density
 
                 fun mapX(cx: Float): Float =
                     (if (isGuestPerspective) StrikePitchPhysicsConstants.PITCH_W - cx else cx) * scaleX
@@ -613,136 +452,135 @@ fun StrikePitchBoardCanvas(
                 val goalL = StrikePitchPhysicsConstants.GOAL_LEFT * scaleX
                 val goalR = StrikePitchPhysicsConstants.GOAL_RIGHT * scaleX
 
-                // 6. Active Goal Barriers (Arcade Power-Up)
-                val myBarrier = if (isGuestPerspective) snapshot.p2BarrierTimer else snapshot.p1BarrierTimer
-                val oppBarrier = if (isGuestPerspective) snapshot.p1BarrierTimer else snapshot.p2BarrierTimer
+                // Active Goal Barriers
+                val myBarrier = if (isGuestPerspective) s.p2BarrierTimer else s.p1BarrierTimer
+                val oppBarrier = if (isGuestPerspective) s.p1BarrierTimer else s.p2BarrierTimer
                 if (myBarrier > 0f) {
                     drawLine(
-                        color = Color(0xFF4ADE80),
+                        color = barrierColor,
                         start = Offset(goalL - 6f * scaleX, size.height - 20f * scaleY),
                         end = Offset(goalR + 6f * scaleX, size.height - 20f * scaleY),
-                        strokeWidth = 6f * densityPx,
+                        strokeWidth = 5f * densityPx,
                         cap = StrokeCap.Round
                     )
                 }
                 if (oppBarrier > 0f) {
                     drawLine(
-                        color = Color(0xFF4ADE80),
+                        color = barrierColor,
                         start = Offset(goalL - 6f * scaleX, 20f * scaleY),
                         end = Offset(goalR + 6f * scaleX, 20f * scaleY),
-                        strokeWidth = 6f * densityPx,
+                        strokeWidth = 5f * densityPx,
                         cap = StrokeCap.Round
                     )
                 }
 
-                // 7. Arcade Power-Up Orb
-                snapshot.orb?.let { orb ->
-                    val ox = mapX(orb.x)
-                    val oy = mapY(orb.y)
-                    val orbColor = Color(orb.type.accentHex)
-                    val pulse = 1f + 0.16f * sin(orb.pulsePhase)
-                    drawCircle(orbColor.copy(alpha = 0.24f), radius = 22f * scaleX * pulse, center = Offset(ox, oy))
-                    drawCircle(Color(0xFF0F172A), radius = 14f * scaleX, center = Offset(ox, oy))
-                    drawCircle(orbColor, radius = 14f * scaleX, center = Offset(ox, oy), style = orbRingStroke)
-                    drawCircle(orbColor, radius = 5.5f * scaleX, center = Offset(ox, oy))
+                // Active Power-Up Orb (crisp vector shape, no blur)
+                val orbOrd = s.orbTypeOrdinal
+                if (orbOrd in POWERUP_COLORS.indices) {
+                    val ox = mapX(s.orbX)
+                    val oy = mapY(s.orbY)
+                    val orbColor = POWERUP_COLORS[orbOrd]
+                    val pulse = 1f + 0.14f * sin(s.orbPulsePhase)
+                    drawCircle(orbColor.copy(alpha = 0.22f), radius = 20f * scaleX * pulse, center = Offset(ox, oy))
+                    drawCircle(orbCoreBg, radius = 13f * scaleX, center = Offset(ox, oy))
+                    drawCircle(orbColor, radius = 13f * scaleX, center = Offset(ox, oy), style = orbRingStroke)
+                    drawCircle(orbColor, radius = 5f * scaleX, center = Offset(ox, oy))
                 }
 
-                // 8. Ball Motion / Goal Replay Trail
-                val trail = snapshot.replayTrail
-                if (trail.size >= 2) {
-                    val isReplay = snapshot.goalCelebrationTimer > 0f
-                    val trailColor = if (isReplay) Color(0xFFFBBF24) else accentColor
-                    for (i in 1 until trail.size) {
-                        val frac = i.toFloat() / trail.size.toFloat()
-                        val a = Offset(mapX(trail[i - 1].x), mapY(trail[i - 1].y))
-                        val b = Offset(mapX(trail[i].x), mapY(trail[i].y))
+                // Ball trail from pre-allocated ring buffer
+                val tCount = s.trailCount
+                if (tCount >= 2) {
+                    val isReplay = s.goalCelebrationTimer > 0f
+                    val baseCol = if (isReplay) replayTrailColor else accentColor
+                    val invCount = 1f / tCount.toFloat()
+                    for (i in 1 until tCount) {
+                        val frac = i * invCount
                         drawLine(
-                            color = trailColor.copy(alpha = frac * (if (isReplay) 0.85f else 0.40f)),
-                            start = a,
-                            end = b,
-                            strokeWidth = (StrikePitchPhysicsConstants.BALL_RADIUS * 1.4f * frac * scaleX).coerceAtLeast(2f),
+                            color = baseCol.copy(alpha = frac * (if (isReplay) 0.78f else 0.34f)),
+                            start = Offset(mapX(s.trailX[i - 1]), mapY(s.trailY[i - 1])),
+                            end = Offset(mapX(s.trailX[i]), mapY(s.trailY[i])),
+                            strokeWidth = (StrikePitchPhysicsConstants.BALL_RADIUS * 1.2f * frac * scaleX).coerceAtLeast(2f),
                             cap = StrokeCap.Round
                         )
                     }
                 }
 
-                // 9. Beveled Arcade/Carrom Disc Strikers
+                // Crisp vector strikers (zero heavy blur/shadow filters)
                 val botCanonicalIsP1 = !isGuestPerspective
-                val botX = mapX(if (botCanonicalIsP1) snapshot.p1X else snapshot.p2X)
-                val botY = mapY(if (botCanonicalIsP1) snapshot.p1Y else snapshot.p2Y)
-                val botBig = (if (botCanonicalIsP1) snapshot.p1BigTimer else snapshot.p2BigTimer) > 0f
-                val botFrozen = (if (botCanonicalIsP1) snapshot.p1FreezeTimer else snapshot.p2FreezeTimer) > 0f
-                val botDash = (if (botCanonicalIsP1) snapshot.p1DashTimer else snapshot.p2DashTimer) > 0f
-                val botTurbo = (if (botCanonicalIsP1) snapshot.p1TurboTimer else snapshot.p2TurboTimer) > 0f
-                val botDashReady = (if (botCanonicalIsP1) snapshot.p1DashCharge else snapshot.p2DashCharge) >= 1f
+                val baseStrikerR = StrikePitchPhysicsConstants.BASE_STRIKER_RADIUS * scaleX
 
-                val topX = mapX(if (botCanonicalIsP1) snapshot.p2X else snapshot.p1X)
-                val topY = mapY(if (botCanonicalIsP1) snapshot.p2Y else snapshot.p1Y)
-                val topBig = (if (botCanonicalIsP1) snapshot.p2BigTimer else snapshot.p1BigTimer) > 0f
-                val topFrozen = (if (botCanonicalIsP1) snapshot.p2FreezeTimer else snapshot.p1FreezeTimer) > 0f
-                val topDash = (if (botCanonicalIsP1) snapshot.p2DashTimer else snapshot.p1DashTimer) > 0f
-                val topTurbo = (if (botCanonicalIsP1) snapshot.p2TurboTimer else snapshot.p1TurboTimer) > 0f
-
-                drawStriker(
-                    center = Offset(topX, topY),
-                    baseRadius = StrikePitchPhysicsConstants.BASE_STRIKER_RADIUS * scaleX,
+                drawCrispStriker(
+                    center = Offset(
+                        mapX(if (botCanonicalIsP1) s.p2X else s.p1X),
+                        mapY(if (botCanonicalIsP1) s.p2Y else s.p1Y)
+                    ),
+                    baseRadius = baseStrikerR,
                     primary = topPrimary,
                     secondary = topSecondary,
-                    isBig = topBig,
-                    isFrozen = topFrozen,
-                    isDashing = topDash,
-                    isTurbo = topTurbo,
+                    isBig = (if (botCanonicalIsP1) s.p2BigTimer else s.p1BigTimer) > 0f,
+                    isFrozen = (if (botCanonicalIsP1) s.p2FreezeTimer else s.p1FreezeTimer) > 0f,
+                    isDashing = (if (botCanonicalIsP1) s.p2DashTimer else s.p1DashTimer) > 0f ||
+                        (if (botCanonicalIsP1) s.p2TurboTimer else s.p1TurboTimer) > 0f,
                     dashReady = false,
-                    dashReadyStroke = dashReadyStroke
-                )
-                drawStriker(
-                    center = Offset(botX, botY),
-                    baseRadius = StrikePitchPhysicsConstants.BASE_STRIKER_RADIUS * scaleX,
-                    primary = botPrimary,
-                    secondary = botSecondary,
-                    isBig = botBig,
-                    isFrozen = botFrozen,
-                    isDashing = botDash,
-                    isTurbo = botTurbo,
-                    dashReady = botDashReady,
-                    dashReadyStroke = dashReadyStroke
+                    dashReadyStroke = dashReadyStroke,
+                    dashGlowColor = dashGlowColor,
+                    freezeGlowColor = freezeGlowColor,
+                    shadowDark = shadowDark,
+                    coreBg = orbCoreBg
                 )
 
-                // 10. Shaded Pentagon Football Puck with Power & Spin Aura
-                val bx = mapX(snapshot.ballX)
-                val by = mapY(snapshot.ballY)
+                drawCrispStriker(
+                    center = Offset(
+                        mapX(if (botCanonicalIsP1) s.p1X else s.p2X),
+                        mapY(if (botCanonicalIsP1) s.p1Y else s.p2Y)
+                    ),
+                    baseRadius = baseStrikerR,
+                    primary = botPrimary,
+                    secondary = botSecondary,
+                    isBig = (if (botCanonicalIsP1) s.p1BigTimer else s.p2BigTimer) > 0f,
+                    isFrozen = (if (botCanonicalIsP1) s.p1FreezeTimer else s.p2FreezeTimer) > 0f,
+                    isDashing = (if (botCanonicalIsP1) s.p1DashTimer else s.p2DashTimer) > 0f ||
+                        (if (botCanonicalIsP1) s.p1TurboTimer else s.p2TurboTimer) > 0f,
+                    dashReady = (if (botCanonicalIsP1) s.p1DashCharge else s.p2DashCharge) >= 1f,
+                    dashReadyStroke = dashReadyStroke,
+                    dashGlowColor = dashGlowColor,
+                    freezeGlowColor = freezeGlowColor,
+                    shadowDark = shadowDark,
+                    coreBg = orbCoreBg
+                )
+
+                // Shaded Football Puck
+                val bx = mapX(s.ballX)
+                val by = mapY(s.ballY)
                 val br = StrikePitchPhysicsConstants.BALL_RADIUS * scaleX
-                val ballSpeed = hypot(snapshot.ballVx, snapshot.ballVy)
-                if (ballSpeed > 500f) {
-                    val pulse = 1.48f + 0.14f * sin(snapshot.seq * 0.45f)
+                val ballSpeed = hypot(s.ballVx, s.ballVy)
+                if (ballSpeed > 520f) {
                     drawCircle(
-                        color = accentColor.copy(alpha = 0.28f),
-                        radius = br * pulse,
+                        color = accentColor.copy(alpha = 0.24f),
+                        radius = br * 1.48f,
                         center = Offset(bx, by)
                     )
                 }
-                val spinAbs = kotlin.math.abs(snapshot.ballSpin)
+                val spinAbs = abs(s.ballSpin)
                 if (spinAbs > 0.35f) {
                     drawCircle(
-                        color = Color(0xFFFBBF24).copy(alpha = (spinAbs / 2.4f).coerceAtMost(0.55f)),
-                        radius = br * 1.45f,
+                        color = replayTrailColor.copy(alpha = (spinAbs / 2.4f).coerceAtMost(0.55f)),
+                        radius = br * 1.42f,
                         center = Offset(bx, by),
                         style = spinRingStroke
                     )
                 }
-                // Grounded contact shadow
-                drawCircle(Color.Black.copy(alpha = 0.38f), radius = br * 0.98f, center = Offset(bx + 2.2f, by + 3.4f))
-                // Radial sphere shading drawn in normalized local space (zero Brush alloc per frame)
+                drawCircle(shadowDark, radius = br * 0.96f, center = Offset(bx + 1.5f, by + 2.5f))
                 withTransform({
                     translate(bx, by)
                     scale(br, br, pivot = Offset.Zero)
                 }) {
                     drawCircle(brush = ballSphereBrush, radius = 1f, center = Offset.Zero)
                 }
-                drawCircle(Color(0xFF0F172A), radius = br, center = Offset(bx, by), style = ballRimStroke)
-                // Rotating pentagon core (reusing hoisted Path)
-                val angle = (snapshot.seq * 0.08f) + snapshot.ballSpin
-                val pentR = br * 0.45f
+                drawCircle(orbCoreBg, radius = br, center = Offset(bx, by), style = ballRimStroke)
+
+                val angle = (s.seq * 0.08f) + s.ballSpin
+                val pentR = br * 0.44f
                 pentPath.reset()
                 for (k in 0 until 5) {
                     val a = angle + k * TWO_PI_FIFTH
@@ -751,55 +589,43 @@ fun StrikePitchBoardCanvas(
                     if (k == 0) pentPath.moveTo(px, py) else pentPath.lineTo(px, py)
                 }
                 pentPath.close()
-                drawPath(pentPath, color = Color(0xFF1E293B))
-                // Specular highlight glint
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.78f),
-                    radius = br * 0.2f,
-                    center = Offset(bx - br * 0.32f, by - br * 0.34f)
-                )
+                drawPath(pentPath, color = pentColor)
+                drawCircle(glintColor, radius = br * 0.18f, center = Offset(bx - br * 0.3f, by - br * 0.32f))
 
-                // 11. Impact & Post-Miss Feedback Sparks (zero per-frame allocations)
-                val hitSparkColor = if (isNothing) nothingTokens.inkPrimary else accentColor
-                val missSparkColor = if (isNothing) nothingTokens.nothingRed else Color(0xFFF59E0B)
-                for (i in 0 until sparkCap) {
-                    val life = sparkLife[i]
+                // Impact Sparks (pre-allocated arrays, zero allocs)
+                val sparkScale = scaleX.coerceAtLeast(0.75f)
+                for (i in 0 until s.sparkCap) {
+                    val life = s.sparkLife[i]
                     if (life <= 0f) continue
-                    val sx = mapX(sparkX[i])
-                    val sy = mapY(sparkY[i])
-                    val sparkCol = if (sparkKind[i] == 1) missSparkColor else hitSparkColor
-                    val radius = (if (sparkKind[i] == 1) 4.2f else 3.2f) * life * scaleX.coerceAtLeast(0.75f)
+                    val col = if (s.sparkKind[i] == 1) missSparkColor else hitSparkColor
                     drawCircle(
-                        color = sparkCol.copy(alpha = (life * 0.92f).coerceIn(0f, 1f)),
-                        radius = radius.coerceAtLeast(1.2f),
-                        center = Offset(sx, sy)
+                        color = col.copy(alpha = (life * 0.9f).coerceIn(0f, 1f)),
+                        radius = ((if (s.sparkKind[i] == 1) 4f else 3f) * life * sparkScale).coerceAtLeast(1.2f),
+                        center = Offset(mapX(s.sparkX[i]), mapY(s.sparkY[i]))
                     )
                 }
             }
 
-            // Goal Slow-Mo Celebration Overlay Banner (theme-adapted surface)
-            val celebrating = snapshot.goalCelebrationTimer > 0f && snapshot.lastGoalByP1 != null
-            val scoredByBottom = if (isGuestPerspective) snapshot.lastGoalByP1 == false else snapshot.lastGoalByP1 == true
-            val bannerBg = if (isNothing) nothingTokens.surfaceGlass else colors.surface.copy(alpha = 0.94f)
+            // Goal Celebration Banner (crisp flat border, zero heavy shadowElevation blur)
+            val bannerBg = if (isNothing) nothingTokens.surfaceGlass else colors.surface.copy(alpha = 0.95f)
             val bannerFg = if (isNothing) nothingTokens.inkPrimary else colors.textPrimary
             AnimatedVisibility(
-                visible = celebrating,
-                enter = fadeIn() + scaleIn(initialScale = 0.78f),
-                exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                visible = isCelebrating,
+                enter = fadeIn() + scaleIn(initialScale = 0.8f),
+                exit = fadeOut() + scaleOut(targetScale = 0.92f),
                 modifier = Modifier.align(Alignment.Center)
             ) {
                 val scorerKit = if (scoredByBottom) bottomKit else topKit
                 val scorerColor = Color(scorerKit.primaryHex)
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(20.dp),
                     color = bannerBg,
-                    border = androidx.compose.foundation.BorderStroke(2.dp, if (isNothing) nothingTokens.nothingRed else scorerColor),
-                    shadowElevation = 16.dp
+                    border = BorderStroke(2.dp, if (isNothing) nothingTokens.nothingRed else scorerColor)
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = "GOAL!",
@@ -811,17 +637,17 @@ fun StrikePitchBoardCanvas(
                             color = if (isNothing) nothingTokens.nothingRed else scorerColor
                         )
                         Text(
-                            text = "${scorerKit.displayName} · Slow-Mo Replay",
+                            text = scorerKit.displayName,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
-                            color = bannerFg.copy(alpha = 0.92f)
+                            color = bannerFg.copy(alpha = 0.9f)
                         )
                     }
                 }
             }
 
-            // Golden Goal Overtime Badge (theme-adapted)
-            if (snapshot.isGoldenGoal && !snapshot.finished && snapshot.goalCelebrationTimer <= 0f) {
-                val ggBg = if (isNothing) nothingTokens.nothingRed else colors.accentGold.copy(alpha = 0.92f)
+            // Golden Goal Overtime Badge
+            if (isGoldenGoalOvertime && !isCelebrating) {
+                val ggBg = if (isNothing) nothingTokens.nothingRed else colors.accentGold
                 val ggFg = if (isNothing) Color.White else colors.canvas
                 Surface(
                     shape = CircleShape,
@@ -845,7 +671,7 @@ fun StrikePitchBoardCanvas(
     }
 }
 
-private fun DrawScope.drawStriker(
+private fun DrawScope.drawCrispStriker(
     center: Offset,
     baseRadius: Float,
     primary: Color,
@@ -853,50 +679,25 @@ private fun DrawScope.drawStriker(
     isBig: Boolean,
     isFrozen: Boolean,
     isDashing: Boolean,
-    isTurbo: Boolean,
     dashReady: Boolean,
-    dashReadyStroke: Stroke
+    dashReadyStroke: Stroke,
+    dashGlowColor: Color,
+    freezeGlowColor: Color,
+    shadowDark: Color,
+    coreBg: Color
 ) {
     val r = baseRadius * if (isBig) 1.42f else 1f
-
-    if (isDashing || isTurbo) {
-        drawCircle(
-            color = Color(0xFFF43F5E).copy(alpha = 0.35f),
-            radius = r * 1.42f,
-            center = center
-        )
+    if (isDashing) {
+        drawCircle(color = dashGlowColor, radius = r * 1.38f, center = center)
     } else if (dashReady) {
-        drawCircle(
-            color = primary.copy(alpha = 0.34f),
-            radius = r * 1.24f,
-            center = center,
-            style = dashReadyStroke
-        )
+        drawCircle(color = primary.copy(alpha = 0.36f), radius = r * 1.24f, center = center, style = dashReadyStroke)
     }
     if (isFrozen) {
-        drawCircle(
-            color = Color(0xFF38BDF8).copy(alpha = 0.38f),
-            radius = r * 1.28f,
-            center = center
-        )
+        drawCircle(color = freezeGlowColor, radius = r * 1.26f, center = center)
     }
 
-    // Contact shadow + lower chamfered disc skirt
-    drawCircle(Color.Black.copy(alpha = 0.40f), radius = r * 1.01f, center = Offset(center.x + 1.2f, center.y + 3.8f))
-    drawCircle(Color.Black.copy(alpha = 0.38f), radius = r, center = Offset(center.x, center.y + 2f))
-    // Outer brushed club rim + subtle top-left metallic highlight arc
+    drawCircle(shadowDark, radius = r, center = Offset(center.x, center.y + 2.5f))
     drawCircle(primary, radius = r, center = center)
-    drawCircle(
-        color = Color.White.copy(alpha = 0.28f),
-        radius = r * 0.92f,
-        center = Offset(center.x - r * 0.04f, center.y - r * 0.06f),
-        style = dashReadyStroke
-    )
-    // Recessed brushed collar groove + secondary beveled ring
-    drawCircle(Color.Black.copy(alpha = 0.26f), radius = r * 0.74f, center = center)
     drawCircle(secondary, radius = r * 0.68f, center = center)
-    // Inner carrom dome groove + tactile grip core
-    drawCircle(Color.White.copy(alpha = 0.22f), radius = r * 0.60f, center = Offset(center.x - r * 0.04f, center.y - r * 0.05f), style = dashReadyStroke)
-    drawCircle(Color(0xFF0F172A).copy(alpha = 0.88f), radius = r * 0.36f, center = center)
-    drawCircle(Color.White.copy(alpha = 0.62f), radius = r * 0.14f, center = Offset(center.x - r * 0.13f, center.y - r * 0.13f))
+    drawCircle(coreBg, radius = r * 0.34f, center = center)
 }

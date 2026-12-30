@@ -10,8 +10,8 @@ pluginManagement {
     maven {
       url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
     }
-    mavenCentral()
     gradlePluginPortal()
+    mavenCentral()
   }
 }
 
@@ -24,13 +24,13 @@ dependencyResolutionManagement {
     maven {
       url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
     }
-    mavenCentral()
     maven {
       url = uri("https://download.agora.io/maven/")
       content {
         includeGroupByRegex("io\\.agora.*")
       }
     }
+    mavenCentral()
   }
 }
 

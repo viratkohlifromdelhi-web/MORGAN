@@ -426,7 +426,7 @@ private fun ReactionEmojiSlotPickerSheet(
     }
 
     LaunchedEffect(Unit) {
-        delay(80L)
+        delay(180L)
         runCatching { focusRequester.requestFocus() }
         keyboardController?.show()
     }

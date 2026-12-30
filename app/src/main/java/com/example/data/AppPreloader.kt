@@ -157,6 +157,7 @@ object AppPreloader {
         if (cleanUid.isBlank()) return
         val appCtx = context.applicationContext
         appContextRef = appCtx
+        RoomStateCache.init(appCtx)
         if (activeUid == cleanUid && (_isInitialCacheReady.value || hydrateJob?.isActive == true)) return
         activeUid = cleanUid
 

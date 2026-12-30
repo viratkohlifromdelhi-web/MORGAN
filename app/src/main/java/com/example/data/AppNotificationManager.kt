@@ -125,6 +125,13 @@ object AppNotificationManager {
     private val chatMeta = ConcurrentHashMap<String, CachedThreadMeta>()
     private val activeChatNotifIds = ConcurrentHashMap.newKeySet<String>()
 
+    private const val MAX_QUEUED_IN_APP_BANNERS = 5
+    private const val BANNER_QUEUE_GAP_MS = 220L
+
+    private val bannerQueueLock = Any()
+    private val inAppBannerQueue = ArrayDeque<InAppNotificationBanner>()
+    private var bannerAdvanceJob: kotlinx.coroutines.Job? = null
+
     private val _inAppBanner = MutableStateFlow<InAppNotificationBanner?>(null)
     val inAppBannerFlow: StateFlow<InAppNotificationBanner?> = _inAppBanner.asStateFlow()
 
@@ -268,71 +275,64 @@ object AppNotificationManager {
     fun setCurrentlyOpenChat(chatId: String?) {
         currentlyOpenChatId = chatId?.takeIf { it.isNotBlank() }
         AppLifecycleTracker.setActiveChat(currentlyOpenChatId)
-        if (!currentlyOpenChatId.isNullOrBlank()) {
-            cancelChatNotification(currentlyOpenChatId!!)
-            if (_inAppBanner.value?.chatId == currentlyOpenChatId) {
-                _inAppBanner.value = null
-            }
+        val openId = currentlyOpenChatId
+        if (!openId.isNullOrBlank()) {
+            cancelChatNotification(openId)
+            clearInAppBannersMatching { it.chatId == openId }
         }
     }
 
     fun setCurrentlyOpenLudoRoom(roomCode: String?) {
         currentlyOpenLudoRoomCode = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
-        if (!currentlyOpenLudoRoomCode.isNullOrBlank()) {
-            cancelLudoNotification(currentlyOpenLudoRoomCode!!)
-            if (_inAppBanner.value?.roomCode == currentlyOpenLudoRoomCode) {
-                _inAppBanner.value = null
-            }
+        val openCode = currentlyOpenLudoRoomCode
+        if (!openCode.isNullOrBlank()) {
+            cancelLudoNotification(openCode)
+            clearInAppBannersMatching { it.roomCode == openCode }
         }
     }
 
     fun setCurrentlyOpenSnakesRoom(roomCode: String?) {
         currentlyOpenSnakesRoomCode = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
-        if (!currentlyOpenSnakesRoomCode.isNullOrBlank()) {
-            cancelSnakesNotification(currentlyOpenSnakesRoomCode!!)
-            if (_inAppBanner.value?.roomCode == currentlyOpenSnakesRoomCode) {
-                _inAppBanner.value = null
-            }
+        val openCode = currentlyOpenSnakesRoomCode
+        if (!openCode.isNullOrBlank()) {
+            cancelSnakesNotification(openCode)
+            clearInAppBannersMatching { it.roomCode == openCode }
         }
     }
 
     fun setCurrentlyOpenChessRoom(roomCode: String?) {
         currentlyOpenChessRoomCode = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
-        if (!currentlyOpenChessRoomCode.isNullOrBlank()) {
-            cancelChessNotification(currentlyOpenChessRoomCode!!)
-            if (_inAppBanner.value?.roomCode == currentlyOpenChessRoomCode) {
-                _inAppBanner.value = null
-            }
+        val openCode = currentlyOpenChessRoomCode
+        if (!openCode.isNullOrBlank()) {
+            cancelChessNotification(openCode)
+            clearInAppBannersMatching { it.roomCode == openCode }
         }
     }
 
     fun setCurrentlyOpenDotsRoom(roomCode: String?) {
         currentlyOpenDotsRoomCode = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
-        if (!currentlyOpenDotsRoomCode.isNullOrBlank()) {
-            cancelDotsNotification(currentlyOpenDotsRoomCode!!)
-            if (_inAppBanner.value?.roomCode == currentlyOpenDotsRoomCode) {
-                _inAppBanner.value = null
-            }
+        val openCode = currentlyOpenDotsRoomCode
+        if (!openCode.isNullOrBlank()) {
+            cancelDotsNotification(openCode)
+            clearInAppBannersMatching { it.roomCode == openCode }
         }
     }
 
     fun setCurrentlyOpenStrikeRoom(roomCode: String?) {
         currentlyOpenStrikeRoomCode = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
-        if (!currentlyOpenStrikeRoomCode.isNullOrBlank()) {
-            cancelStrikePitchNotification(currentlyOpenStrikeRoomCode!!)
-            if (_inAppBanner.value?.roomCode == currentlyOpenStrikeRoomCode) {
-                _inAppBanner.value = null
-            }
+        val openCode = currentlyOpenStrikeRoomCode
+        if (!openCode.isNullOrBlank()) {
+            cancelStrikePitchNotification(openCode)
+            clearInAppBannersMatching { it.roomCode == openCode }
         }
     }
 
     fun setCurrentlyOpenTicTacToeRoom(roomCode: String?) {
         currentlyOpenTicTacToeRoomCode = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
-        if (!currentlyOpenTicTacToeRoomCode.isNullOrBlank()) {
-            cancelTicTacToeNotification(currentlyOpenTicTacToeRoomCode!!)
-            if (_inAppBanner.value?.roomCode == currentlyOpenTicTacToeRoomCode) {
-                _inAppBanner.value = null
-            }
+        val openCode = currentlyOpenTicTacToeRoomCode
+        if (!openCode.isNullOrBlank()) {
+            cancelTicTacToeNotification(openCode)
+            clearInAppBannersMatching { it.roomCode == openCode }
         }
     }
 
@@ -345,13 +345,77 @@ object AppNotificationManager {
         currentlyOpenDotsRoomCode = null
         currentlyOpenStrikeRoomCode = null
         currentlyOpenTicTacToeRoomCode = null
-        _inAppBanner.value = null
+        clearAllInAppBanners()
+    }
+
+    private fun enqueueInAppBanner(banner: InAppNotificationBanner) {
+        synchronized(bannerQueueLock) {
+            val active = _inAppBanner.value
+            if (active == null && bannerAdvanceJob?.isActive != true) {
+                _inAppBanner.value = banner
+                return
+            }
+            if (active?.id == banner.id || inAppBannerQueue.any { it.id == banner.id }) {
+                return
+            }
+            if (inAppBannerQueue.size >= MAX_QUEUED_IN_APP_BANNERS) {
+                inAppBannerQueue.removeFirst()
+            }
+            inAppBannerQueue.addLast(banner)
+        }
+    }
+
+    private fun clearInAppBannersMatching(predicate: (InAppNotificationBanner) -> Boolean) {
+        val shouldAdvance: Boolean
+        synchronized(bannerQueueLock) {
+            inAppBannerQueue.removeAll(predicate)
+            val current = _inAppBanner.value
+            if (current != null && predicate(current)) {
+                _inAppBanner.value = null
+                shouldAdvance = inAppBannerQueue.isNotEmpty()
+            } else {
+                shouldAdvance = false
+            }
+        }
+        if (shouldAdvance) {
+            scheduleNextQueuedBanner()
+        }
+    }
+
+    private fun clearAllInAppBanners() {
+        synchronized(bannerQueueLock) {
+            bannerAdvanceJob?.cancel()
+            bannerAdvanceJob = null
+            inAppBannerQueue.clear()
+            _inAppBanner.value = null
+        }
+    }
+
+    private fun scheduleNextQueuedBanner() {
+        synchronized(bannerQueueLock) {
+            if (bannerAdvanceJob?.isActive == true || inAppBannerQueue.isEmpty()) return
+            bannerAdvanceJob = notifScope.launch {
+                kotlinx.coroutines.delay(BANNER_QUEUE_GAP_MS)
+                synchronized(bannerQueueLock) {
+                    bannerAdvanceJob = null
+                    if (_inAppBanner.value == null && inAppBannerQueue.isNotEmpty()) {
+                        _inAppBanner.value = inAppBannerQueue.removeFirst()
+                    }
+                }
+            }
+        }
     }
 
     fun dismissInAppBanner(bannerId: String? = null) {
-        val current = _inAppBanner.value ?: return
-        if (bannerId == null || current.id == bannerId) {
+        val shouldAdvance: Boolean
+        synchronized(bannerQueueLock) {
+            val current = _inAppBanner.value ?: return
+            if (bannerId != null && current.id != bannerId) return
             _inAppBanner.value = null
+            shouldAdvance = inAppBannerQueue.isNotEmpty()
+        }
+        if (shouldAdvance) {
+            scheduleNextQueuedBanner()
         }
     }
 
@@ -463,7 +527,8 @@ object AppNotificationManager {
         if (!forceSystemAlert && isEffectivelyInForeground()) {
             val bannerId = "msg_${chatId}_$safeTs"
             FeedbackManager.playMessageReceived(serverMessageId = bannerId, conversationId = chatId)
-            _inAppBanner.value = InAppNotificationBanner(
+            enqueueInAppBanner(
+                InAppNotificationBanner(
                 id = bannerId,
                 kind = InAppBannerKind.CHAT_MESSAGE,
                 title = displayTitle,
@@ -472,6 +537,7 @@ object AppNotificationManager {
                 avatarUrl = senderPhotoUrl.trim(),
                 chatId = chatId,
                 timestampMs = safeTs
+            )
             )
             return
         }
@@ -580,7 +646,8 @@ object AppNotificationManager {
         if (isEffectivelyInForeground()) {
             val bannerId = "msg_${chatId}_$safeTs"
             FeedbackManager.playMessageReceived(serverMessageId = bannerId, conversationId = chatId)
-            _inAppBanner.value = InAppNotificationBanner(
+            enqueueInAppBanner(
+                InAppNotificationBanner(
                 id = bannerId,
                 kind = InAppBannerKind.CHAT_MESSAGE,
                 title = displayTitle,
@@ -589,6 +656,7 @@ object AppNotificationManager {
                 avatarUrl = senderPhotoUrl.trim(),
                 chatId = chatId,
                 timestampMs = safeTs
+            )
             )
             return
         }
@@ -901,7 +969,8 @@ object AppNotificationManager {
                 serverMessageId = "ludo_$normalizedCode",
                 conversationId = normalizedCode
             )
-            _inAppBanner.value = InAppNotificationBanner(
+            enqueueInAppBanner(
+                InAppNotificationBanner(
                 id = "ludo_${normalizedCode}_${System.currentTimeMillis()}",
                 kind = InAppBannerKind.LUDO_INVITE,
                 title = safeTitle,
@@ -909,6 +978,7 @@ object AppNotificationManager {
                 badgeLabel = "#$normalizedCode",
                 roomCode = normalizedCode,
                 timestampMs = System.currentTimeMillis()
+            )
             )
             return
         }
@@ -1024,7 +1094,8 @@ object AppNotificationManager {
                 serverMessageId = "snakes_$normalizedCode",
                 conversationId = normalizedCode
             )
-            _inAppBanner.value = InAppNotificationBanner(
+            enqueueInAppBanner(
+                InAppNotificationBanner(
                 id = "snakes_${normalizedCode}_${System.currentTimeMillis()}",
                 kind = InAppBannerKind.SNAKES_INVITE,
                 title = safeTitle,
@@ -1032,6 +1103,7 @@ object AppNotificationManager {
                 badgeLabel = "#$normalizedCode",
                 roomCode = normalizedCode,
                 timestampMs = System.currentTimeMillis()
+            )
             )
             return
         }
@@ -1089,7 +1161,8 @@ object AppNotificationManager {
                 serverMessageId = "chess_$normalizedCode",
                 conversationId = normalizedCode
             )
-            _inAppBanner.value = InAppNotificationBanner(
+            enqueueInAppBanner(
+                InAppNotificationBanner(
                 id = "chess_${normalizedCode}_${System.currentTimeMillis()}",
                 kind = InAppBannerKind.CHESS_INVITE,
                 title = safeTitle,
@@ -1097,6 +1170,7 @@ object AppNotificationManager {
                 badgeLabel = "#$normalizedCode",
                 roomCode = normalizedCode,
                 timestampMs = System.currentTimeMillis()
+            )
             )
             return
         }
@@ -1154,7 +1228,8 @@ object AppNotificationManager {
                 serverMessageId = "dots_$normalizedCode",
                 conversationId = normalizedCode
             )
-            _inAppBanner.value = InAppNotificationBanner(
+            enqueueInAppBanner(
+                InAppNotificationBanner(
                 id = "dots_${normalizedCode}_${System.currentTimeMillis()}",
                 kind = InAppBannerKind.DOTS_INVITE,
                 title = safeTitle,
@@ -1162,6 +1237,7 @@ object AppNotificationManager {
                 badgeLabel = "#$normalizedCode",
                 roomCode = normalizedCode,
                 timestampMs = System.currentTimeMillis()
+            )
             )
             return
         }
@@ -1247,7 +1323,8 @@ object AppNotificationManager {
                 serverMessageId = "strike_$normalizedCode",
                 conversationId = normalizedCode
             )
-            _inAppBanner.value = InAppNotificationBanner(
+            enqueueInAppBanner(
+                InAppNotificationBanner(
                 id = "strike_${normalizedCode}_${System.currentTimeMillis()}",
                 kind = InAppBannerKind.STRIKE_INVITE,
                 title = safeTitle,
@@ -1255,6 +1332,7 @@ object AppNotificationManager {
                 badgeLabel = "#$normalizedCode",
                 roomCode = normalizedCode,
                 timestampMs = System.currentTimeMillis()
+            )
             )
             return
         }
@@ -1319,7 +1397,8 @@ object AppNotificationManager {
                 serverMessageId = "ttt_$normalizedCode",
                 conversationId = normalizedCode
             )
-            _inAppBanner.value = InAppNotificationBanner(
+            enqueueInAppBanner(
+                InAppNotificationBanner(
                 id = "ttt_${normalizedCode}_${System.currentTimeMillis()}",
                 kind = InAppBannerKind.TICTACTOE_INVITE,
                 title = safeTitle,
@@ -1327,6 +1406,7 @@ object AppNotificationManager {
                 badgeLabel = "#$normalizedCode",
                 roomCode = normalizedCode,
                 timestampMs = System.currentTimeMillis()
+            )
             )
             return
         }
@@ -1430,7 +1510,7 @@ object AppNotificationManager {
         runCatching {
             ctx.getSharedPreferences(UNREAD_NOTIF_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         }
-        _inAppBanner.value = null
+        clearAllInAppBanners()
         runCatching { NotificationManagerCompat.from(ctx).cancelAll() }
     }
 

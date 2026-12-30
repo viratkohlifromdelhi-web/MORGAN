@@ -180,7 +180,8 @@ fun MessageActionPopup(
     onDeleteForEveryone: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    useRootInsets: Boolean = true
+    useRootInsets: Boolean = true,
+    onCustomEmojiInputActiveChanged: (Boolean) -> Unit = {}
 ) {
     if (visible) {
         BackHandler(onBack = onDismiss)
@@ -276,10 +277,19 @@ fun MessageActionPopup(
         var deleteExpanded by remember(effectiveKey) { mutableStateOf(false) }
         val emojiFocusRequester = remember(effectiveKey) { FocusRequester() }
 
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose {
+                onCustomEmojiInputActiveChanged(false)
+            }
+        }
+
         LaunchedEffect(showCustomEmojiInput) {
+            onCustomEmojiInputActiveChanged(showCustomEmojiInput)
             if (showCustomEmojiInput) {
                 didSubmitCustomEmoji = false
-                delay(32L)
+                // Wait for the AnimatedContent transition (130ms) to settle so MIUI/Gboard
+                // does not drop focus or collapse the emoji keyboard on attach.
+                delay(150L)
                 runCatching { emojiFocusRequester.requestFocus() }
                 keyboardController?.show()
             }
@@ -304,6 +314,7 @@ fun MessageActionPopup(
                 )
                 keyboardController?.hide()
                 customEmojiDraft = ""
+                onCustomEmojiInputActiveChanged(false)
                 showCustomEmojiInput = false
                 onReact?.invoke(emoji)
                 onDismiss()

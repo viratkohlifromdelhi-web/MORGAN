@@ -13,6 +13,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -30,6 +31,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,6 +52,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -64,11 +69,14 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -107,6 +115,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -174,6 +183,52 @@ private data class PendingPromotion(
     val toSquare: String
 )
 
+internal data class ChessEmojiCategory(
+    val icon: String,
+    val label: String,
+    val emojis: List<String>
+)
+
+internal val CHESS_EMOJI_CATEGORIES: List<ChessEmojiCategory> = listOf(
+    ChessEmojiCategory(
+        icon = "♟️",
+        label = "Chess",
+        emojis = listOf(
+            "♟️", "♞", "♝", "♜", "♛", "♚", "⚔️",
+            "🏆", "👑", "🔥", "⚡", "💥", "🎯", "🧠",
+            "💀", "⏱️", "⏳", "🤝", "🏳️", "🎉", "🛡️"
+        )
+    ),
+    ChessEmojiCategory(
+        icon = "😄",
+        label = "Faces",
+        emojis = listOf(
+            "😀", "😄", "😁", "😂", "🤣", "😅", "😉",
+            "😎", "😏", "😮", "😲", "😳", "🤯", "😱",
+            "🤔", "🤨", "😤", "😢", "😭", "🫠", "😬",
+            "😇", "🥳", "😴", "🤡", "🥶", "🥵", "🫡"
+        )
+    ),
+    ChessEmojiCategory(
+        icon = "👏",
+        label = "Hands",
+        emojis = listOf(
+            "👏", "👍", "👎", "👌", "✌️", "🤞", "🫡",
+            "🙌", "🙏", "💪", "👊", "🤜", "🤛", "🤝",
+            "🫶", "👀", "☝️", "🤌", "🫰", "👋", "💯"
+        )
+    ),
+    ChessEmojiCategory(
+        icon = "❤️",
+        label = "Vibes",
+        emojis = listOf(
+            "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤",
+            "🤍", "💔", "✨", "🌟", "💫", "🚀", "🐐",
+            "💎", "🍀", "🎲", "☕", "🍿", "🚨", "❗"
+        )
+    )
+)
+
 private data class ChessConfettiParticle(
     var x: Float,
     var y: Float,
@@ -222,7 +277,8 @@ fun ChessGameScreen(
     onMinimizeToChat: () -> Unit = onLeaveRoom,
     onPrepFinished: () -> Unit = {},
     modifier: Modifier = Modifier,
-    onToggleLocalEvalBar: (Boolean) -> Unit = {}
+    onToggleLocalEvalBar: (Boolean) -> Unit = {},
+    onToggleLocalAutoFlip: () -> Unit = {}
 ) {
     val colors = MorganTheme.colors
     val context = LocalContext.current
@@ -253,8 +309,16 @@ fun ChessGameScreen(
     var showVoiceControlSheet by remember(room?.meta?.roomCode) { mutableStateOf(false) }
     var selectedPlayerForAction by remember(room?.meta?.roomCode) { mutableStateOf<GameVoicePlayer?>(null) }
     var showEmojiTray by remember(room?.meta?.roomCode) { mutableStateOf(false) }
+    var showFullEmojiPicker by remember(room?.meta?.roomCode) { mutableStateOf(false) }
+    var selectedEmojiCategory by remember(room?.meta?.roomCode) { mutableIntStateOf(0) }
     var pendingReplyTarget by remember(room?.meta?.roomCode) { mutableStateOf<ChessChatMessage?>(null) }
     var manualFlipBoard by remember(room?.meta?.roomCode) { mutableStateOf(false) }
+    var autoRotateLocal by remember(room?.meta?.roomCode) {
+        mutableStateOf(room?.meta?.autoFlipLocal ?: true)
+    }
+    LaunchedEffect(room?.meta?.autoFlipLocal) {
+        room?.meta?.autoFlipLocal?.let { autoRotateLocal = it }
+    }
     var unreadChatCount by remember(room?.meta?.roomCode) { mutableIntStateOf(0) }
     var seenChatIds by remember(room?.meta?.roomCode) { mutableStateOf<Set<String>?>(null) }
     var activeSpeechPill by remember(room?.meta?.roomCode) { mutableStateOf<ChessChatMessage?>(null) }
@@ -407,6 +471,10 @@ fun ChessGameScreen(
             selectedPlayerForAction != null -> selectedPlayerForAction = null
             showVoiceControlSheet -> showVoiceControlSheet = false
             showRoomDjSheet -> showRoomDjSheet = false
+            showEmojiTray -> {
+                showFullEmojiPicker = false
+                showEmojiTray = false
+            }
             showChatSheet -> {
                 dismissHostKeyboardNow()
                 showChatSheet = false
@@ -582,14 +650,20 @@ fun ChessGameScreen(
     val mySide = mySideOrNull ?: ChessSide.WHITE
     val activeSide = if (isLocalPassAndPlay && !isAiMatch) game.turnSideEnum else mySide
     val oppSide = activeSide.opposite
-    val isFlipped = if (isLocalPassAndPlay && !isAiMatch && room.meta.autoFlipLocal) {
-        (game.turnSideEnum == ChessSide.BLACK) xor manualFlipBoard
-    } else if (isOnlinePvp) {
-        (mySideOrNull == ChessSide.BLACK) xor manualFlipBoard
-    } else {
-        (mySide == ChessSide.BLACK) xor manualFlipBoard
+    val isPassAndPlay = isLocalPassAndPlay && !isAiMatch
+    val isFlipped = when {
+        isPassAndPlay -> manualFlipBoard
+        isOnlinePvp -> (mySideOrNull == ChessSide.BLACK) xor manualFlipBoard
+        else -> (mySide == ChessSide.BLACK) xor manualFlipBoard
     }
-    val topSide = if (isFlipped) ChessSide.WHITE else ChessSide.BLACK
+    val boardHitTestRotationDeg = if (isPassAndPlay && autoRotateLocal && game.turnSideEnum == ChessSide.BLACK) 180 else 0
+    val animatedBoardRotationDeg by animateFloatAsState(
+        targetValue = boardHitTestRotationDeg.toFloat(),
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "chess_board_auto_rotate"
+    )
+    val effectiveVisualFlipped = if (boardHitTestRotationDeg == 180) !isFlipped else isFlipped
+    val topSide = if (effectiveVisualFlipped) ChessSide.WHITE else ChessSide.BLACK
     val bottomSide = topSide.opposite
     val topPlayer = room.playerForSide(topSide)
     val bottomPlayer = room.playerForSide(bottomSide)
@@ -738,7 +812,8 @@ fun ChessGameScreen(
                     timeoutClaimedForSeq = game.moveSeq
                     onClaimTimeout(timedOut)
                 }
-                delay(100L)
+                val activeMs = if (snap.activeTurn == ChessSide.WHITE) snap.whiteMs else snap.blackMs
+                delay(if (activeMs in 1L..20_000L) 100L else 500L)
             }
         }
     }
@@ -921,9 +996,9 @@ fun ChessGameScreen(
                             capturedGhostPiece = null
                         }
                     }
-                    val glideDurationMs = if (movedPiece?.type == ChessPieceType.KNIGHT) 320 else 240
+                    val glideDurationMs = if (movedPiece?.type == ChessPieceType.KNIGHT) 160 else 130
                     glideProgress.animateTo(1f, tween(glideDurationMs, easing = FastOutSlowInEasing)) {
-                        if (!soundFired && value >= 0.90f) {
+                        if (!soundFired && value >= 0.85f) {
                             soundFired = true
                             dispatchMoveArrivalCue()
                         }
@@ -942,16 +1017,16 @@ fun ChessGameScreen(
 
             if (!soundFired) dispatchMoveArrivalCue()
 
-            // Token G contact squash at landing (scaleX 1.035f, scaleY 0.965f at 40ms -> 1f at 130ms)
+            // Token G crisp contact squash at landing (scaleX 1.035f, scaleY 0.965f at 28ms -> 1f at 80ms)
             settleSq = to
             kotlinx.coroutines.coroutineScope {
                 launch {
-                    settleScaleX.animateTo(1.035f, tween(40, easing = MorganMotion.ArriveEasing))
-                    settleScaleX.animateTo(1f, tween(90, easing = MorganMotion.ArriveEasing))
+                    settleScaleX.animateTo(1.035f, tween(28, easing = MorganMotion.ArriveEasing))
+                    settleScaleX.animateTo(1f, tween(52, easing = MorganMotion.ArriveEasing))
                 }
                 launch {
-                    settleScaleY.animateTo(0.965f, tween(40, easing = MorganMotion.ArriveEasing))
-                    settleScaleY.animateTo(1f, tween(90, easing = MorganMotion.ArriveEasing))
+                    settleScaleY.animateTo(0.965f, tween(28, easing = MorganMotion.ArriveEasing))
+                    settleScaleY.animateTo(1f, tween(52, easing = MorganMotion.ArriveEasing))
                 }
             }
             settleSq = null
@@ -1009,7 +1084,11 @@ fun ChessGameScreen(
     fun attemptMove(from: String, toRaw: String) {
         if (!canLocalPlayerMove) return
         val to = ChessEngineHelper.normalizeCastleDestination(game.fen, from, toRaw)
-        val targets = ChessEngineHelper.getLegalTargetsFrom(game.fen, from)
+        val targets = if (from == selectedSquare && legalTargets.isNotEmpty()) {
+            legalTargets
+        } else {
+            ChessEngineHelper.getLegalTargetsFrom(game.fen, from)
+        }
         val matched = targets.firstOrNull { it.toSquare == to }
         if (matched == null) {
             FeedbackManager.playInvalidAction()
@@ -1017,17 +1096,21 @@ fun ChessGameScreen(
         }
         selectedSquare = null
         legalTargets = emptyList()
-        if (ChessEngineHelper.isPawnPromotionMove(game.fen, from, to)) {
+        if (matched.isPromotion || ChessEngineHelper.isPawnPromotionMove(game.fen, from, to)) {
             GameHaptics.onTileHop(view)
             pendingPromotion = PendingPromotion(fromSquare = from, toSquare = to)
         } else {
             lastLocalSfxMoveSeq = game.moveSeq + 1
-            GameSoundEngine.play(
-                if (matched.isCapture) GameSoundEngine.GameSfxCue.TOKEN_CAPTURE
-                else GameSoundEngine.GameSfxCue.CHESS_MOVE
-            )
-            if (matched.isCapture) GameHaptics.onMajorEvent(view) else GameHaptics.onLineOrMove(view)
+            // Submit move immediately before audio/haptic calls so input never waits on mixer/vibrator
             onMakeMove(from, to, null)
+            val isCap = matched.isCapture
+            presenceScope.launch {
+                GameSoundEngine.play(
+                    if (isCap) GameSoundEngine.GameSfxCue.TOKEN_CAPTURE
+                    else GameSoundEngine.GameSfxCue.CHESS_MOVE
+                )
+            }
+            if (isCap) GameHaptics.onMajorEvent(view) else GameHaptics.onLineOrMove(view)
         }
     }
 
@@ -1118,8 +1201,21 @@ fun ChessGameScreen(
                 clockSnapshot.isUnlimited -> "CHESS · ∞"
                 else -> "CHESS · ${tc.label}"
             }
-            val chessOverflowActions = remember(manualFlipBoard, selectedTheme, selectedTexture, showLocalEvalBar, isOnlinePvp) {
+            val chessOverflowActions = remember(manualFlipBoard, autoRotateLocal, isPassAndPlay, selectedTheme, selectedTexture, showLocalEvalBar, isOnlinePvp) {
                 buildList {
+                    if (isPassAndPlay) {
+                        add(
+                            GameOverflowAction(
+                                id = "chess_toggle_auto_rotate",
+                                label = if (autoRotateLocal) "Rotation: Auto (Per Turn)" else "Rotation: Locked",
+                                icon = if (autoRotateLocal) Icons.Rounded.ScreenRotation else Icons.Rounded.Lock,
+                                onClick = {
+                                    autoRotateLocal = !autoRotateLocal
+                                    onToggleLocalAutoFlip()
+                                }
+                            )
+                        )
+                    }
                     add(
                         GameOverflowAction(
                             id = "chess_flip_board",
@@ -1306,6 +1402,48 @@ fun ChessGameScreen(
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
                             }
+                        }
+                    }
+                }
+
+                if (isPassAndPlay) {
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            autoRotateLocal = !autoRotateLocal
+                            onToggleLocalAutoFlip()
+                        },
+                        shape = CircleShape,
+                        color = if (autoRotateLocal) colors.primary.copy(alpha = 0.16f) else colors.surfaceElevated,
+                        border = BorderStroke(
+                            width = 0.9.dp,
+                            color = if (autoRotateLocal) colors.primary.copy(alpha = 0.55f) else colors.hairline.copy(alpha = 0.7f)
+                        ),
+                        modifier = Modifier
+                            .height(24.dp)
+                            .testTag("chess_rotation_mode_toggle")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (autoRotateLocal) Icons.Rounded.ScreenRotation else Icons.Rounded.Lock,
+                                contentDescription = if (autoRotateLocal) "Auto-rotate board per turn" else "Board rotation locked",
+                                tint = if (autoRotateLocal) colors.primary else colors.textSecondary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (autoRotateLocal) "Auto" else "Lock",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = GeistMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.5.sp
+                                ),
+                                color = if (autoRotateLocal) colors.primary else colors.textSecondary,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -1557,17 +1695,20 @@ fun ChessGameScreen(
                     Box(
                         modifier = boardModifier
                             .onSizeChanged { boardSizePx = it.width }
-                            .pointerInput(game.fen, canLocalPlayerMove, isFlipped, pendingPromotion, boardSizePx, isReviewingHistory) {
+                            .pointerInput(game.fen, canLocalPlayerMove, isFlipped, boardHitTestRotationDeg, pendingPromotion, boardSizePx, isReviewingHistory) {
                                 detectTapGestures { offset ->
                                     if (isReviewingHistory) {
                                         reviewPlyIndex = null
                                         return@detectTapGestures
                                     }
                                     if (!canLocalPlayerMove || pendingPromotion != null || boardSizePx <= 0) return@detectTapGestures
-                                    val cellPx = boardSizePx / 8f
-                                    val col = (offset.x / cellPx).toInt().coerceIn(0, 7)
-                                    val row = (offset.y / cellPx).toInt().coerceIn(0, 7)
-                                    val tappedSq = ChessBoardGeometry.visualCellToSquare(row, col, isFlipped) ?: return@detectTapGestures
+                                    val tappedSq = ChessBoardGeometry.mapTapToSquare(
+                                        tapX = offset.x,
+                                        tapY = offset.y,
+                                        boardSizePx = boardSizePx.toFloat(),
+                                        isFlipped = isFlipped,
+                                        rotationDegrees = boardHitTestRotationDeg
+                                    ) ?: return@detectTapGestures
                                     val tappedPiece = boardPieces[tappedSq]
 
                                     val currentSel = selectedSquare
@@ -1595,16 +1736,19 @@ fun ChessGameScreen(
                                     }
                                 }
                             }
-                            .pointerInput(game.fen, canLocalPlayerMove, isFlipped, pendingPromotion, boardSizePx, isReviewingHistory) {
+                            .pointerInput(game.fen, canLocalPlayerMove, isFlipped, boardHitTestRotationDeg, pendingPromotion, boardSizePx, isReviewingHistory) {
                                 detectDragGestures(
                                     onDragStart = { startOffset ->
                                         if (isReviewingHistory || !canLocalPlayerMove || pendingPromotion != null || boardSizePx <= 0) {
                                             return@detectDragGestures
                                         }
-                                        val cellPx = boardSizePx / 8f
-                                        val col = (startOffset.x / cellPx).toInt().coerceIn(0, 7)
-                                        val row = (startOffset.y / cellPx).toInt().coerceIn(0, 7)
-                                        val sq = ChessBoardGeometry.visualCellToSquare(row, col, isFlipped) ?: return@detectDragGestures
+                                        val sq = ChessBoardGeometry.mapTapToSquare(
+                                            tapX = startOffset.x,
+                                            tapY = startOffset.y,
+                                            boardSizePx = boardSizePx.toFloat(),
+                                            isFlipped = isFlipped,
+                                            rotationDegrees = boardHitTestRotationDeg
+                                        ) ?: return@detectDragGestures
                                         val piece = boardPieces[sq]
                                         if (piece != null && piece.side == activeSide) {
                                             GameHaptics.onTileHop(view)
@@ -1625,10 +1769,13 @@ fun ChessGameScreen(
                                         val from = draggingSquare
                                         draggingSquare = null
                                         if (from != null && boardSizePx > 0) {
-                                            val cellPx = boardSizePx / 8f
-                                            val col = (dragPointerOffset.x / cellPx).toInt().coerceIn(0, 7)
-                                            val row = (dragPointerOffset.y / cellPx).toInt().coerceIn(0, 7)
-                                            val destSq = ChessBoardGeometry.visualCellToSquare(row, col, isFlipped)
+                                            val destSq = ChessBoardGeometry.mapTapToSquare(
+                                                tapX = dragPointerOffset.x,
+                                                tapY = dragPointerOffset.y,
+                                                boardSizePx = boardSizePx.toFloat(),
+                                                isFlipped = isFlipped,
+                                                rotationDegrees = boardHitTestRotationDeg
+                                            )
                                             if (destSq != null && destSq != from) {
                                                 val normalized = ChessEngineHelper.normalizeCastleDestination(game.fen, from, destSq)
                                                 if (legalTargets.any { it.toSquare == normalized }) {
@@ -1689,6 +1836,14 @@ fun ChessGameScreen(
                         val cueInnerColor = if (isNothingBoard) nothingTokensBoard.inkPrimary else selectedTheme.lightSquare
                         val captureRingOuter = if (isNothingBoard) nothingTokensBoard.nothingRed else colors.accentGold.copy(alpha = 0.90f)
 
+                        // Rotating visual board surface (GPU-only graphicsLayer, zero layout jump)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    rotationZ = animatedBoardRotationDeg
+                                }
+                        ) {
                         // Layer 1: Static 8x8 Edge-to-Edge Board Bitmap (with baked textures & tucked coordinates)
                         Canvas(
                             modifier = Modifier
@@ -1923,12 +2078,17 @@ fun ChessGameScreen(
                                 if (dragSq != null) {
                                     boardPieces[dragSq]?.let { dragPiece ->
                                         val liftedSize = (cell * 1.18f).roundToInt()
-                                        val centerX = dragPointerOffset.x
-                                        val centerY = dragPointerOffset.y - cell * 0.35f
+                                        val isRot180 = boardHitTestRotationDeg == 180
+                                        val centerX = if (isRot180) size.width - dragPointerOffset.x else dragPointerOffset.x
+                                        val centerY = if (isRot180) {
+                                            (size.height - dragPointerOffset.y) + cell * 0.35f
+                                        } else {
+                                            dragPointerOffset.y - cell * 0.35f
+                                        }
                                         drawCircle(
                                             color = Color(0x45000000),
                                             radius = cell * 0.36f,
-                                            center = Offset(centerX, centerY + cell * 0.30f)
+                                            center = Offset(centerX, centerY + if (isRot180) -cell * 0.30f else cell * 0.30f)
                                         )
                                         val sprite = ChessPieceSpriteCache.getSprite(dragPiece, pieceDrawSize)
                                         drawImage(
@@ -1943,6 +2103,7 @@ fun ChessGameScreen(
                                     }
                                 }
                             }
+                        }
                         }
 
                         // Centered Pawn Promotion Picker Modal
@@ -2073,36 +2234,6 @@ fun ChessGameScreen(
             val incomingDrawOffer = incomingOffer?.isDraw == true
             val isAnyOfferPending = pendingOffer != null
             Column(modifier = Modifier.fillMaxWidth()) {
-                AnimatedVisibility(
-                    visible = showEmojiTray,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.surfaceElevated)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        listOf("👏", "🔥", "😮", "😂", "🤝", "♟️").forEach { emoji ->
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        FeedbackManager.playEmojiPop()
-                                        onSendReaction(emoji)
-                                        showEmojiTray = false
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(text = emoji, fontSize = 20.sp)
-                            }
-                        }
-                    }
-                }
                 Surface(
                     color = colors.surface,
                     border = BorderStroke(0.5.dp, colors.hairline.copy(alpha = 0.65f)),
@@ -2160,12 +2291,178 @@ fun ChessGameScreen(
                             highlighted = showEmojiTray,
                             onClick = {
                                 FeedbackManager.playUiTap()
-                                showEmojiTray = !showEmojiTray
+                                val next = !showEmojiTray
+                                showEmojiTray = next
+                                if (!next) showFullEmojiPicker = false
                             },
                             modifier = Modifier
                                 .weight(0.85f)
                                 .testTag("chess_emoji_tray_button")
                         )
+                    }
+                }
+            }
+        }
+
+        // Non-shifting Floating Emoji Reaction Overlay (never resizes or shifts the chessboard)
+        if (showEmojiTray) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(20f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {
+                            showFullEmojiPicker = false
+                            showEmojiTray = false
+                        }
+                    )
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.8f)),
+                    shadowElevation = 14.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 10.dp, end = 10.dp, bottom = 58.dp)
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .testTag("chess_emoji_overlay_panel")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf("👏", "🔥", "😮", "😂", "🤝", "♟️").forEach { emoji ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            FeedbackManager.playEmojiPop()
+                                            onSendReaction(emoji)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(text = emoji, fontSize = 21.sp)
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    showFullEmojiPicker = !showFullEmojiPicker
+                                },
+                                shape = CircleShape,
+                                color = if (showFullEmojiPicker) colors.primary.copy(alpha = 0.2f) else colors.surface,
+                                border = BorderStroke(
+                                    width = 0.9.dp,
+                                    color = if (showFullEmojiPicker) colors.primary else colors.hairline.copy(alpha = 0.7f)
+                                ),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .testTag("chess_emoji_expand_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = if (showFullEmojiPicker) "−" else "+",
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (showFullEmojiPicker) colors.primary else colors.textPrimary
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    showFullEmojiPicker = false
+                                    showEmojiTray = false
+                                },
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("chess_emoji_close_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close emoji panel",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+
+                        if (showFullEmojiPicker) {
+                            val categories = remember { CHESS_EMOJI_CATEGORIES }
+                            val safeCatIdx = selectedEmojiCategory.coerceIn(0, categories.lastIndex)
+                            val activeCategory = categories[safeCatIdx]
+
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                itemsIndexed(categories) { idx, cat ->
+                                    val selected = idx == safeCatIdx
+                                    Surface(
+                                        onClick = {
+                                            FeedbackManager.playUiTap()
+                                            selectedEmojiCategory = idx
+                                        },
+                                        shape = CircleShape,
+                                        color = if (selected) colors.primary.copy(alpha = 0.18f) else colors.surface,
+                                        border = BorderStroke(
+                                            width = if (selected) 1.1.dp else 0.7.dp,
+                                            color = if (selected) colors.primary else colors.hairline.copy(alpha = 0.6f)
+                                        ),
+                                        modifier = Modifier.testTag("chess_emoji_tab_${cat.label.lowercase()}")
+                                    ) {
+                                        Text(
+                                            text = "${cat.icon} ${cat.label}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                fontSize = 11.sp
+                                            ),
+                                            color = if (selected) colors.primary else colors.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(7),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(176.dp)
+                            ) {
+                                gridItems(activeCategory.emojis) { emoji ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                FeedbackManager.playEmojiPop()
+                                                onSendReaction(emoji)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(text = emoji, fontSize = 22.sp)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

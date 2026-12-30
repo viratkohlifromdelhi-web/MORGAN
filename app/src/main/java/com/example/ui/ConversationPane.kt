@@ -44,6 +44,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -97,6 +98,7 @@ import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridOn
@@ -468,16 +470,35 @@ fun ConversationPane(
 
     var actionTarget by remember(chat.id) { mutableStateOf<Pair<ChatMessage, Rect?>?>(null) }
     var deleteDialogTarget by remember(chat.id) { mutableStateOf<ChatMessage?>(null) }
+    var isCustomEmojiInputActive by remember(chat.id) { mutableStateOf(false) }
+    var isMultiSelectMode by remember(chat.id) { mutableStateOf(false) }
+    var selectedMessageIds by remember(chat.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var multiDeleteDialogOpen by remember(chat.id) { mutableStateOf(false) }
+    val exitMultiSelect: () -> Unit = {
+        isMultiSelectMode = false
+        selectedMessageIds = emptySet()
+        multiDeleteDialogOpen = false
+    }
+    val toggleMultiSelectId: (String) -> Unit = { msgId ->
+        val next = com.example.data.MessageMultiSelectHelper.toggleId(selectedMessageIds, msgId)
+        selectedMessageIds = next
+        if (next.isEmpty()) {
+            isMultiSelectMode = false
+        }
+    }
     LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }
             .collect { scrolling ->
-                if (scrolling && actionTarget != null) {
+                if (scrolling && actionTarget != null && !isCustomEmojiInputActive) {
                     actionTarget = null
                 }
             }
     }
     BackHandler(enabled = actionTarget != null && deleteDialogTarget == null) {
         actionTarget = null
+    }
+    BackHandler(enabled = isMultiSelectMode && !multiDeleteDialogOpen) {
+        exitMultiSelect()
     }
     var infoTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var forwardTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -1271,117 +1292,32 @@ fun ConversationPane(
             .take(8)
     }
 
-    val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
-    val localDjState by VoiceCallManager.djState.collectAsStateWithLifecycle()
-    val soloMusicState by SoloMusicPlayer.state.collectAsStateWithLifecycle()
-    val chatVoiceChannelId = remember(chat.id) { VoiceCallManager.chatChannelId(chat.id) }
-    val canUseLiveVoice = !isAdminSpectating && !chat.isDemoChat
-    val voicePresenceFlow = remember(chatVoiceChannelId, canUseLiveVoice) {
-        if (canUseLiveVoice) VoiceCallManager.observeChannelPresence(chatVoiceChannelId)
-        else flowOf(emptyList())
-    }
-    val channelVoiceParticipants by voicePresenceFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val roomDjFlow = remember(chatVoiceChannelId, canUseLiveVoice) {
-        if (canUseLiveVoice) VoiceCallManager.observeChannelDjState(chatVoiceChannelId)
-        else flowOf(null)
-    }
-    val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
-    var showRoomDjSheet by remember(chat.id) { mutableStateOf(false) }
+    val voiceBundle = rememberChatVoiceUiBundle(
+        chat = chat,
+        title = title,
+        currentUserId = currentUserId,
+        currentUserDisplayName = currentUserDisplayName,
+        isAdminSpectating = isAdminSpectating,
+        chatColors = chatColors,
+        context = context,
+        startVoiceTrigger = startVoiceTrigger,
+        onShowSnackbar = onShowSnackbar
+    )
+    val voiceState = voiceBundle.voiceState
+    val soloMusicState = voiceBundle.soloMusicState
+    val canUseLiveVoice = voiceBundle.canUseLiveVoice
+    val channelVoiceParticipants = voiceBundle.channelVoiceParticipants
+    val roomDjState = voiceBundle.roomDjState
+    var showRoomDjSheet by voiceBundle.showRoomDjSheetState
     var showGamesAndPartySheet by remember(chat.id) { mutableStateOf(false) }
-    val isInThisChatVoice = canUseLiveVoice && voiceState.isInChannel(chatVoiceChannelId)
-    val isChatDjPlaying = isInThisChatVoice && (
-        (localDjState.activeChannelId == chatVoiceChannelId && localDjState.status == DjPlaybackStatus.PLAYING) ||
-            (roomDjState?.isPlaying == true)
-        )
-    val isChatDjActive = isInThisChatVoice && (
-        (localDjState.activeChannelId == chatVoiceChannelId && localDjState.isBroadcasting) ||
-            (roomDjState?.isActive == true)
-        )
-    val activeDjTrackTitle: String? = remember(isInThisChatVoice, localDjState, roomDjState, chatVoiceChannelId) {
-        if (!isInThisChatVoice) null
-        else if (localDjState.activeChannelId == chatVoiceChannelId && localDjState.isBroadcasting) {
-            localDjState.activeTrack?.title?.takeIf { it.isNotBlank() }
-        } else {
-            roomDjState?.takeIf { it.isActive }?.title?.takeIf { it.isNotBlank() }
-        }
-    }
-    val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = chatColors.isMidnightCarnival)
-    val resolvedDjUsername = remember(currentUserDisplayName, chat.participantInfo, currentUserId) {
-        chat.participantInfo[currentUserId]?.username?.ifBlank {
-            currentUserDisplayName.ifBlank { "DJ" }
-        } ?: currentUserDisplayName.ifBlank { "DJ" }
-    }
-    val otherVoiceParticipants = remember(channelVoiceParticipants, currentUserId) {
-        channelVoiceParticipants.filter { it.uid != currentUserId }
-    }
-
-    LaunchedEffect(isInThisChatVoice, channelVoiceParticipants, chat.participantIds) {
-        if (isInThisChatVoice) {
-            val uids = buildSet {
-                addAll(chat.participantIds)
-                channelVoiceParticipants.forEach { add(it.uid) }
-            }
-            VoiceCallManager.registerRoomParticipantUids(uids)
-        }
-    }
-
-    LaunchedEffect(voiceState.errorMessage) {
-        val err = voiceState.errorMessage ?: return@LaunchedEffect
-        onShowSnackbar(err)
-        VoiceCallManager.clearError()
-    }
-
-    LaunchedEffect(localDjState.toastMessage, showRoomDjSheet) {
-        if (!showRoomDjSheet) {
-            val msg = localDjState.toastMessage ?: return@LaunchedEffect
-            onShowSnackbar(msg)
-            VoiceCallManager.clearDjToast()
-        }
-    }
-
-    val startJoinChatVoice: () -> Unit = {
-        val resolvedName = currentUserDisplayName.ifBlank {
-            chat.participantInfo[currentUserId]?.displayName?.ifBlank {
-                chat.participantInfo[currentUserId]?.username
-            } ?: "You"
-        }
-        VoiceCallManager.joinChannel(
-            channelId = chatVoiceChannelId,
-            contextLabel = title,
-            firebaseUid = currentUserId,
-            displayName = resolvedName,
-            defaultSpeaker = true
-        )
-    }
-
-    val chatVoicePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            startJoinChatVoice()
-        } else {
-            onShowSnackbar("Microphone permission is needed to join live voice.")
-        }
-    }
-
-    val requestJoinChatVoice: () -> Unit = {
-        FeedbackManager.playUiTap()
-        val hasMic = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (hasMic) {
-            startJoinChatVoice()
-        } else {
-            chatVoicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
-    LaunchedEffect(startVoiceTrigger) {
-        if (startVoiceTrigger > 0 && canUseLiveVoice && !isInThisChatVoice) {
-            requestJoinChatVoice()
-        }
-    }
+    val isInThisChatVoice = voiceBundle.isInThisChatVoice
+    val isChatDjPlaying = voiceBundle.isChatDjPlaying
+    val isChatDjActive = voiceBundle.isChatDjActive
+    val activeDjTrackTitle = voiceBundle.activeDjTrackTitle
+    val djPalette = voiceBundle.djPalette
+    val resolvedDjUsername = voiceBundle.resolvedDjUsername
+    val otherVoiceParticipants = voiceBundle.otherVoiceParticipants
+    val requestJoinChatVoice = voiceBundle.requestJoinChatVoice
 
     val contextTarget = remember(actionTarget, messages) {
         actionTarget?.let { (target, _) ->
@@ -1494,6 +1430,28 @@ fun ConversationPane(
                 selectedReceiptStatus = contextReceiptStatus,
                 clipboardManager = clipboardManager,
                 onClearSelection = { actionTarget = null },
+                isMultiSelectMode = isMultiSelectMode,
+                multiSelectCount = selectedMessageIds.size,
+                onEnterMultiSelect = { msg ->
+                    actionTarget = null
+                    isMultiSelectMode = true
+                    selectedMessageIds = setOf(msg.id)
+                },
+                onExitMultiSelect = exitMultiSelect,
+                onCopyMultiSelected = {
+                    val chosen = messages.filter { it.id in selectedMessageIds }
+                    val joined = com.example.data.MessageMultiSelectHelper.formatCopyText(chosen)
+                    if (joined.isNotBlank()) {
+                        clipboardManager.setText(AnnotatedString(joined))
+                        onCopyMessage(joined)
+                    } else {
+                        onShowSnackbar("No text to copy")
+                    }
+                    exitMultiSelect()
+                },
+                onRequestMultiDelete = {
+                    if (selectedMessageIds.isNotEmpty()) multiDeleteDialogOpen = true
+                },
                 onStartReply = onStartReply,
                 onStartEditing = onStartEditing,
                 onCopyMessage = onCopyMessage,
@@ -1538,76 +1496,19 @@ fun ConversationPane(
                     )
                 }
 
-                when {
-                    messagesState.isLoading && messages.isEmpty() -> {
-                        MessageFeedSkeleton(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(vertical = 12.dp)
-                        )
-                    }
-
-                    messagesState.errorMessage != null && messages.isEmpty() -> {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(24.dp)
-                        ) {
-                            Text(
-                                text = messagesState.errorMessage,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(16.dp)
-                            )
-                        }
-                    }
-
-                    messages.isEmpty() && !uploadState.isUploading && uploadState.failedError.isNullOrBlank() && typingMembers.isEmpty() -> {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = chatColors.datePillBg
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.chats_no_messages_yet),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    searchQuery.isNotBlank() && filteredMessages.isEmpty() -> {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = chatColors.datePillBg
-                            ) {
-                                Text(
-                                    text = "No messages match \"${searchQuery.trim()}\"",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    else -> {
+                val hasPlaceholderState = (messagesState.isLoading && messages.isEmpty()) ||
+                    (messagesState.errorMessage != null && messages.isEmpty()) ||
+                    (messages.isEmpty() && !uploadState.isUploading && uploadState.failedError.isNullOrBlank() && typingMembers.isEmpty()) ||
+                    (searchQuery.isNotBlank() && filteredMessages.isEmpty())
+                if (hasPlaceholderState) {
+                    ConversationFeedPlaceholderOverlay(
+                        isLoading = messagesState.isLoading && messages.isEmpty(),
+                        errorMessage = messagesState.errorMessage?.takeIf { messages.isEmpty() },
+                        isEmptyChat = messages.isEmpty() && !uploadState.isUploading && uploadState.failedError.isNullOrBlank() && typingMembers.isEmpty(),
+                        searchQuery = searchQuery,
+                        datePillBg = chatColors.datePillBg
+                    )
+                } else {
                         ConversationMessageFeedBody(
                             uiMessageList = uiMessageList,
                             listState = listState,
@@ -1624,6 +1525,9 @@ fun ConversationPane(
                             uploadState = uploadState,
                             highlightedMessageId = highlightedMessageId,
                             selectedMenuMessageId = actionTarget?.first?.id,
+                            isMultiSelectMode = isMultiSelectMode,
+                            selectedMessageIds = selectedMessageIds,
+                            onToggleMultiSelect = toggleMultiSelectId,
                             audioState = audioState,
                             playbackManager = playbackManager,
                             haptics = haptics,
@@ -1661,65 +1565,38 @@ fun ConversationPane(
                             onActionTarget = { actionTarget = it },
                             onTruthDareFlexData = { truthDareFlexData = it }
                         )
-                    }
                 }
 
-                // Bare transparent typing indicator overlaid strictly inside feed Box —
-                // zero white rectangular slab, zero outer Column resize, zero LazyColumn index shift!
-                DockedTypingIndicatorPill(
-                    visible = showTypingBubble,
-                    members = dockedTypingMembers,
-                    labelOverride = typingLabel,
-                    testTag = "typing_indicator_bubble",
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        unseenWhileScrolledUpCount = 0
-                        latestUnreadPreview = null
-                        wasNearBottom = true
-                        scope.launch {
-                            scrollToTrueBottom(animated = true, respectUserTouch = false, cancelOngoing = true)
-                        }
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 12.dp, bottom = 6.dp)
-                )
-
-                // Floating Scroll-to-Bottom Arrow Button + unread badge + clickable preview pill
-                ScrollToBottomActionCluster(
-                    visible = showScrollToBottomButton && messages.isNotEmpty(),
-                    unreadCount = unseenWhileScrolledUpCount,
-                    unreadPreview = latestUnreadPreview,
-                    containerColor = chatColors.opaqueBarBg,
-                    borderColor = chatColors.barHairline,
-                    iconTint = MorganTheme.colors.textPrimary,
-                    contentDescription = stringResource(R.string.chats_scroll_bottom_desc),
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        unseenWhileScrolledUpCount = 0
-                        latestUnreadPreview = null
-                        wasNearBottom = true
-                        scope.launch {
-                            scrollToTrueBottom(animated = true, respectUserTouch = false, cancelOngoing = true)
-                        }
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 14.dp, bottom = 12.dp)
-                )
-
-                // Reactions-only long-press overlay kept inside the feed Box so the WhatsApp-style
-                // contextual top header bar stays completely unobstructed and clickable on first tap!
-                ConversationContextOverlayHost(
+                ConversationFeedOverlaysSection(
+                    showTypingBubble = showTypingBubble,
+                    dockedTypingMembers = dockedTypingMembers,
+                    typingLabel = typingLabel,
+                    showScrollToBottomButton = showScrollToBottomButton && messages.isNotEmpty(),
+                    unseenWhileScrolledUpCount = unseenWhileScrolledUpCount,
+                    latestUnreadPreview = latestUnreadPreview,
+                    chatColors = chatColors,
+                    chat = chat,
+                    chatTheme = chatTheme,
+                    messages = messages,
                     contextTarget = contextTarget,
                     contextTargetBounds = contextTargetBounds,
                     contextReceiptStatus = contextReceiptStatus,
-                    chat = chat,
                     currentUserId = currentUserId,
                     isSuperAdmin = isSuperAdmin,
                     clipboardManager = clipboardManager,
-                    chatTheme = chatTheme,
-                    onDismiss = { actionTarget = null },
+                    multiDeleteDialogOpen = multiDeleteDialogOpen,
+                    selectedMessageIds = selectedMessageIds,
+                    context = context,
+                    scope = scope,
+                    onJumpToBottom = {
+                        unseenWhileScrolledUpCount = 0
+                        latestUnreadPreview = null
+                        wasNearBottom = true
+                        scope.launch {
+                            scrollToTrueBottom(animated = true, respectUserTouch = false, cancelOngoing = true)
+                        }
+                    },
+                    onDismissContext = { actionTarget = null },
                     onToggleReaction = onToggleReaction,
                     onInfo = { msg -> infoTargetMessage = msg },
                     onStartReply = onStartReply,
@@ -1728,31 +1605,13 @@ fun ConversationPane(
                     onStartEditing = onStartEditing,
                     onPinMessage = onPinMessage,
                     onUnpinMessage = onUnpinMessage,
-                    onSaveMessage = { msg ->
-                        scope.launch {
-                            val result = saveChatMessageMediaToDevice(context, msg)
-                            result.onSuccess { label ->
-                                onShowSnackbar(label)
-                            }.onFailure { err ->
-                                onShowSnackbar(err.message?.takeIf { it.isNotBlank() } ?: "Could not save media.")
-                            }
-                        }
-                    },
+                    onShowSnackbar = onShowSnackbar,
                     onDeleteMessageForMe = onDeleteMessageForMe,
-                    onDeleteMessage = onDeleteMessage
+                    onDeleteMessage = onDeleteMessage,
+                    onCustomEmojiInputActiveChanged = { isCustomEmojiInputActive = it },
+                    onExitMultiSelect = exitMultiSelect,
+                    onDismissMultiDelete = { multiDeleteDialogOpen = false }
                 )
-
-                if (contextTarget != null && (contextTarget.isDeletedEffective || contextTarget.isSystemMessage)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { actionTarget = null }
-                            )
-                    )
-                }
             }
 
             // 3. Opaque Bottom Composer with @mention autocomplete OR Blocked / Announcement Lock Banner
@@ -1851,7 +1710,7 @@ fun ConversationPane(
             }
         )
 
-        ConversationOverflowAndThemeHost(
+        ConversationOverflowActionHost(
             isOverflowMenuOpen = isOverflowMenuOpen,
             isChatThemeDialogOpen = isChatThemeDialogOpen,
             chat = chat,
@@ -1867,94 +1726,35 @@ fun ConversationPane(
                 (overflowAnchorBottomInWindowPx - paneTopInWindowPx).roundToInt() +
                     with(density) { 6.dp.roundToPx() }
                 ).coerceAtLeast(with(density) { 64.dp.roundToPx() }),
-            onDismissOverflow = { isOverflowMenuOpen = false },
-            onToggleSearch = {
-                isOverflowMenuOpen = false
-                isSearchOpen = !isSearchOpen
-                if (!isSearchOpen) searchQuery = ""
-            },
-            onToggleMute = {
-                isOverflowMenuOpen = false
-                FeedbackManager.playUiTap()
-                onToggleMuteChat()
-            },
-            onOpenProfileOrGroupInfo = {
-                isOverflowMenuOpen = false
-                FeedbackManager.playUiTap()
-                if (chat.isGroup) onOpenGroupInfo() else onOpenContactProfile()
-            },
-            onPinnedMessages = {
-                isOverflowMenuOpen = false
-                val pinnedId = chat.pinnedMessageId
-                if (pinnedId != null) {
-                    val idx = reversedMessages.indexOfFirst { it.id == pinnedId }
-                    if (idx >= 0) {
-                        scope.launch { listState.animateScrollToItem(idx) }
-                    } else if (searchQuery.isNotBlank()) {
-                        onShowSnackbar("Clear search to jump to pinned message.")
-                    } else {
-                        onShowSnackbar("Pinned: ${chat.pinnedMessageText.orEmpty()}")
-                    }
-                } else {
-                    onShowSnackbar("Long-press any message to pin it to this chat.")
-                }
-            },
-            onToggleLock = {
-                isOverflowMenuOpen = false
-                FeedbackManager.playUiTap()
-                if (isChatLocked) {
-                    showChatLockSettingsSheet = true
-                } else {
-                    onOpenChatLockFlow(chat, com.example.data.PinFlowMode.SET_NEW)
-                }
-            },
-            onOpenChatTheme = {
-                isOverflowMenuOpen = false
-                FeedbackManager.playUiTap()
-                isChatThemeDialogOpen = true
-            },
-            onOpenRoomDj = if (canUseLiveVoice) {
-                {
-                    isOverflowMenuOpen = false
-                    FeedbackManager.playUiTap()
-                    showRoomDjSheet = true
-                }
-            } else null,
-            onDeleteChat = {
-                isOverflowMenuOpen = false
-                FeedbackManager.playUiTap()
-                onDeleteChat()
-            },
-            onSelectChatTheme = { option ->
-                isChatThemeDialogOpen = false
-                onSelectChatTheme(option)
-                onShowSnackbar("Chat theme: ${option.displayLabel}")
-            },
-            onDismissChatTheme = { isChatThemeDialogOpen = false }
+            reversedMessages = reversedMessages,
+            listState = listState,
+            searchQuery = searchQuery,
+            scope = scope,
+            onOverflowMenuOpenChanged = { isOverflowMenuOpen = it },
+            onIsSearchOpenChanged = { isSearchOpen = it },
+            onSearchQueryChanged = { searchQuery = it },
+            onShowChatLockSettingsChanged = { showChatLockSettingsSheet = it },
+            onIsChatThemeDialogOpenChanged = { isChatThemeDialogOpen = it },
+            onShowRoomDjSheetChanged = { showRoomDjSheet = it },
+            onToggleMuteChat = onToggleMuteChat,
+            onOpenGroupInfo = onOpenGroupInfo,
+            onOpenContactProfile = onOpenContactProfile,
+            onOpenChatLockFlow = onOpenChatLockFlow,
+            onDeleteChat = onDeleteChat,
+            onSelectChatTheme = onSelectChatTheme,
+            onShowSnackbar = onShowSnackbar
         )
 
-        deleteDialogTarget?.let { pendingDelete ->
-            MessageDeleteChoiceDialog(
-                message = pendingDelete,
-                isOwn = pendingDelete.senderId == currentUserId,
-                canDeleteForEveryone = !pendingDelete.isDeletedEffective &&
-                    !pendingDelete.isSystemMessage &&
-                    (pendingDelete.senderId == currentUserId || chat.isGroupAdmin(currentUserId) || isSuperAdmin),
-                onDeleteForMe = {
-                    deleteDialogTarget = null
-                    actionTarget = null
-                    onDeleteMessageForMe(pendingDelete)
-                },
-                onDeleteForEveryone = {
-                    deleteDialogTarget = null
-                    actionTarget = null
-                    onDeleteMessage(pendingDelete)
-                },
-                onDismiss = {
-                    deleteDialogTarget = null
-                }
-            )
-        }
+        ConversationSingleDeleteDialogHost(
+            pendingDelete = deleteDialogTarget,
+            currentUserId = currentUserId,
+            chat = chat,
+            isSuperAdmin = isSuperAdmin,
+            onDeleteMessageForMe = onDeleteMessageForMe,
+            onDeleteMessage = onDeleteMessage,
+            onClearActionTarget = { actionTarget = null },
+            onDismiss = { deleteDialogTarget = null }
+        )
     }
 
     ConversationSecondarySheetsHost(
@@ -2918,6 +2718,9 @@ private fun ChatMessageList(
     isLoadingOlder: Boolean,
     highlightedMessageId: String?,
     selectedMenuMessageId: String? = null,
+    isMultiSelectMode: Boolean = false,
+    selectedMessageIds: Set<String> = emptySet(),
+    onToggleMultiSelect: (String) -> Unit = {},
     audioState: AudioPlaybackUiState,
     callbacks: MessageRowCallbacks,
     onCancelUpload: () -> Unit,
@@ -3008,6 +2811,9 @@ private fun ChatMessageList(
                         currentUserId = currentUserId,
                         isHighlighted = highlightedMessageId == item.message.id,
                         isSelectedForMenu = selectedMenuMessageId == item.message.id,
+                        isMultiSelectMode = isMultiSelectMode,
+                        isMultiSelected = item.message.id in selectedMessageIds,
+                        onToggleMultiSelect = { onToggleMultiSelect(item.message.id) },
                         shouldAnimateSendEntrance = isFreshOwnSend,
                         onSendEntranceFinished = onSendAnimCompleted,
                         audioState = rowAudioState,
@@ -3273,6 +3079,9 @@ private fun SwipeableMessageBubbleRow(
     currentUserId: String,
     isHighlighted: Boolean,
     isSelectedForMenu: Boolean = false,
+    isMultiSelectMode: Boolean = false,
+    isMultiSelected: Boolean = false,
+    onToggleMultiSelect: () -> Unit = {},
     shouldAnimateSendEntrance: Boolean = false,
     onSendEntranceFinished: (String) -> Unit = {},
     audioState: AudioPlaybackUiState,
@@ -3423,7 +3232,7 @@ private fun SwipeableMessageBubbleRow(
     val timeColor = if (isOwnMessage) chatColors.outgoingTimestamp else chatColors.incomingTimestamp
     val isDeleted = message.isDeletedEffective
     val latestCanSwipeReply by rememberUpdatedState(
-        !isDeleted && !(isOwnMessage && (message.isSendingLocal || message.isFailedLocal))
+        !isMultiSelectMode && !isDeleted && !(isOwnMessage && (message.isSendingLocal || message.isFailedLocal))
     )
     val resolvedGameInvite = remember(message.id, message.type, message.gameType, message.roomCode, message.roomId, message.metaLabel, message.text, isDeleted, precomputedGameInvite, precomputedLudoCode) {
         if (isDeleted) {
@@ -3504,9 +3313,10 @@ private fun SwipeableMessageBubbleRow(
         Modifier
     }
 
+    val isVisuallySelected = isSelectedForMenu || (isMultiSelectMode && isMultiSelected)
     val selectionRowTint = when {
-        !isSelectedForMenu -> Color.Transparent
-        chatColors.isNothing && !chatColors.isNoirDark -> chatColors.displayAccent.copy(alpha = 0.09f)
+        !isVisuallySelected -> Color.Transparent
+        chatColors.isNothing && !chatColors.isNoirDark -> chatColors.displayAccent.copy(alpha = if (isMultiSelectMode) 0.10f else 0.09f)
         chatColors.isNothing -> chatColors.displayAccent.copy(alpha = 0.18f)
         MorganTheme.colors.isDark -> MorganTheme.colors.primary.copy(alpha = 0.18f)
         else -> MorganTheme.colors.primary.copy(alpha = 0.12f)
@@ -3516,11 +3326,24 @@ private fun SwipeableMessageBubbleRow(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (isSelectedForMenu) {
+                if (isVisuallySelected) {
                     Modifier
                         .clip(RoundedCornerShape(14.dp))
                         .background(selectionRowTint)
-                        .padding(vertical = 2.dp)
+                } else {
+                    Modifier
+                }
+            )
+            .then(
+                if (isMultiSelectMode) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            onToggleMultiSelect()
+                        }
+                    )
                 } else {
                     Modifier
                 }
@@ -3829,9 +3652,14 @@ private fun SwipeableMessageBubbleRow(
                                 .combinedClickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
-                                    onClick = {},
-                                    onDoubleClick = { triggerHeartBurst() },
-                                    onLongClick = { latestOnLongPressActions() }
+                                    onClick = {
+                                        if (isMultiSelectMode) {
+                                            FeedbackManager.playUiTap()
+                                            onToggleMultiSelect()
+                                        }
+                                    },
+                                    onDoubleClick = { if (!isMultiSelectMode) triggerHeartBurst() },
+                                    onLongClick = { if (!isMultiSelectMode) latestOnLongPressActions() }
                                 )
                                 .padding(horizontal = 4.dp, vertical = 2.dp)
                                 .testTag("message_bubble_${message.id}")
@@ -3959,9 +3787,14 @@ private fun SwipeableMessageBubbleRow(
                                 .combinedClickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
-                                    onClick = {},
-                                    onDoubleClick = { if (!isDeleted) triggerHeartBurst() },
-                                    onLongClick = { latestOnLongPressActions() }
+                                    onClick = {
+                                        if (isMultiSelectMode) {
+                                            FeedbackManager.playUiTap()
+                                            onToggleMultiSelect()
+                                        }
+                                    },
+                                    onDoubleClick = { if (!isMultiSelectMode && !isDeleted) triggerHeartBurst() },
+                                    onLongClick = { if (!isMultiSelectMode) latestOnLongPressActions() }
                                 )
                                 .testTag("message_bubble_${message.id}"),
                             contentAlignment = Alignment.CenterStart
@@ -4085,7 +3918,18 @@ private fun SwipeableMessageBubbleRow(
                                         WhatsAppMediaGrid(
                                             items = resolvedMedia,
                                             onItemClick = { index ->
-                                                onOpenMediaViewer(resolvedMedia, index, message)
+                                                if (isMultiSelectMode) {
+                                                    FeedbackManager.playUiTap()
+                                                    onToggleMultiSelect()
+                                                } else {
+                                                    onOpenMediaViewer(resolvedMedia, index, message)
+                                                }
+                                            },
+                                            onItemLongClick = {
+                                                if (!isMultiSelectMode) latestOnLongPressActions()
+                                            },
+                                            onItemDoubleClick = {
+                                                if (!isMultiSelectMode && !isDeleted) triggerHeartBurst()
                                             },
                                             overlayFooter = if (isCaptionlessMedia) {
                                                 {
@@ -4399,6 +4243,55 @@ private fun SwipeableMessageBubbleRow(
                             }
                         }
                     }
+                }
+            }
+        }
+        if (isMultiSelectMode) {
+            val checkAlpha by animateFloatAsState(
+                targetValue = if (isMultiSelected) 1f else 0.72f,
+                animationSpec = tween(120),
+                label = "multiselect_check_alpha"
+            )
+            val checkScale by animateFloatAsState(
+                targetValue = if (isMultiSelected) 1f else 0.88f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
+                label = "multiselect_check_scale"
+            )
+            val badgeAccent = if (chatColors.isNothing && !chatColors.isNoirDark) {
+                com.example.ui.theme.NothingLightTokens.signalAccent
+            } else {
+                chatColors.displayAccent
+            }
+            val badgeBorder = if (isMultiSelected) {
+                badgeAccent
+            } else if (chatColors.isNoirDark || MorganTheme.colors.isDark) {
+                Color.White.copy(alpha = 0.42f)
+            } else {
+                Color(0xFF111113).copy(alpha = 0.28f)
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp)
+                    .size(22.dp)
+                    .graphicsLayer {
+                        alpha = checkAlpha
+                        scaleX = checkScale
+                        scaleY = checkScale
+                    }
+                    .clip(CircleShape)
+                    .background(if (isMultiSelected) badgeAccent else Color.Transparent)
+                    .border(1.5.dp, badgeBorder, CircleShape)
+                    .testTag("message_multiselect_check_${message.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isMultiSelected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
                 }
             }
         }
@@ -4781,18 +4674,35 @@ private fun StandaloneGameInviteCard(
     val createdAtMs = remember(message.id, message.createdAt, message.serverTimestampMs) {
         message.createdAt?.toDate()?.time ?: message.serverTimestampMs
     }
-    var isTimeExpired by remember(message.id, createdAtMs) {
-        mutableStateOf(createdAtMs > 0L && (System.currentTimeMillis() - createdAtMs) > GAME_INVITE_EXPIRY_MS)
+    val initialCachedEntry = remember(normalizedType, roomCode) {
+        com.example.data.RoomStateCache.get(normalizedType, roomCode)
     }
-    var isRoomExpired by remember(invite.rtdbRootNode, roomId) { mutableStateOf(false) }
+    var isTimeExpired by remember(message.id, createdAtMs) {
+        val expiredNow = createdAtMs > 0L && (System.currentTimeMillis() - createdAtMs) > GAME_INVITE_EXPIRY_MS
+        if (expiredNow) {
+            com.example.data.RoomStateCache.markClosed(normalizedType, roomCode, "EXPIRED")
+        }
+        mutableStateOf(expiredNow)
+    }
+    var isRoomExpired by remember(normalizedType, roomCode, initialCachedEntry) {
+        mutableStateOf(initialCachedEntry?.isClosedOrEnded == true)
+    }
     var isJoining by remember(message.id, roomId) { mutableStateOf(false) }
 
-    // Check RTDB room existence/status once for non-time-expired invites, and auto-expire at the 10-min mark.
-    LaunchedEffect(invite.rtdbRootNode, roomId, createdAtMs) {
-        if (isTimeExpired) return@LaunchedEffect
+    // SWR check: never flash closed rooms as OPEN; only hit RTDB when cache entry is missing or stale.
+    LaunchedEffect(invite.rtdbRootNode, normalizedType, roomCode, roomId, createdAtMs) {
+        if (isTimeExpired) {
+            com.example.data.RoomStateCache.markClosed(normalizedType, roomCode, "EXPIRED")
+            return@LaunchedEffect
+        }
+        val latestCached = com.example.data.RoomStateCache.get(normalizedType, roomCode)
+        if (latestCached?.isClosedOrEnded == true) {
+            isRoomExpired = true
+            return@LaunchedEffect
+        }
         val normalizedId = roomId.trim().uppercase()
-        if (normalizedId.isNotEmpty()) {
-            val statusResult = runCatching {
+        if (normalizedId.isNotEmpty() && com.example.data.RoomStateCache.shouldRevalidate(latestCached)) {
+            val fetched = runCatching {
                 val db = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return@runCatching null
                 val snap = db.getReference(invite.rtdbRootNode)
                     .child(normalizedId)
@@ -4800,13 +4710,16 @@ private fun StandaloneGameInviteCard(
                     .child("status")
                     .get()
                     .await()
-                if (!snap.exists()) "MISSING" else snap.getValue(String::class.java).orEmpty()
+                val notFound = !snap.exists()
+                val rawStatus = if (notFound) "MISSING" else snap.getValue(String::class.java).orEmpty()
+                com.example.data.RoomStateCache.put(
+                    gameType = normalizedType,
+                    roomCode = roomCode,
+                    rawStatus = rawStatus,
+                    notFound = notFound
+                )
             }.getOrNull()
-            if (statusResult != null && (
-                statusResult.equals("MISSING", ignoreCase = true) ||
-                statusResult.equals("FINISHED", ignoreCase = true) ||
-                statusResult.equals("CLOSED", ignoreCase = true)
-            )) {
+            if (fetched?.isClosedOrEnded == true) {
                 isRoomExpired = true
                 return@LaunchedEffect
             }
@@ -4816,6 +4729,7 @@ private fun StandaloneGameInviteCard(
             if (remainingMs > 0L) {
                 delay(remainingMs)
             }
+            com.example.data.RoomStateCache.markClosed(normalizedType, roomCode, "EXPIRED")
             isTimeExpired = true
         }
     }
@@ -4972,7 +4886,7 @@ private fun StandaloneGameInviteCard(
                 }
             }
 
-            // 2. Action Row: Join Room (Recipient) / Open Room (Host) / Expired
+            // 2. Action Row: Join Room (Recipient) / Open Room (Host) / Expired (fixed 42.dp slot to avoid height jump)
             if (isExpired) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -4980,12 +4894,11 @@ private fun StandaloneGameInviteCard(
                     border = BorderStroke(1.dp, colors.hairline),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(42.dp)
                         .testTag("game_invite_expired_$roomCode")
                 ) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
+                        modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -5009,13 +4922,13 @@ private fun StandaloneGameInviteCard(
                     border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.36f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 40.dp)
+                        .height(42.dp)
                         .testTag("game_invite_open_$roomCode")
                 ) {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
                     ) {
@@ -5053,7 +4966,7 @@ private fun StandaloneGameInviteCard(
                     color = if (isJoining) colors.primary.copy(alpha = 0.78f) else colors.primary,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 42.dp)
+                        .height(42.dp)
                         .testTag("game_invite_join_$roomCode")
                 ) {
                     Row(
@@ -5364,46 +5277,55 @@ private fun LiveVoiceJoinBanner(
         label = "banner_dot_alpha"
     )
 
-    Surface(
-        onClick = onJoinClick,
-        shape = RoundedCornerShape(16.dp),
-        color = colors.secondaryContainer,
-        modifier = modifier.testTag("chat_voice_join_banner")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+    val glassFill = if (colors.isDark) Color(0xE8141418) else Color(0xE8F9F9F6)
+    val glassBorder = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF111113).copy(alpha = 0.10f)
+
+    Box(modifier = modifier.background(Color.Transparent)) {
+        Surface(
+            onClick = onJoinClick,
+            shape = RoundedCornerShape(16.dp),
+            color = glassFill,
+            border = BorderStroke(1.dp, glassBorder),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier.testTag("chat_voice_join_banner")
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(colors.secondary.copy(alpha = dotAlpha))
-            )
-            Text(
-                text = bannerLabel,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp
-                ),
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Surface(
-                shape = CircleShape,
-                color = colors.secondary
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Join",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.canvas,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(colors.secondary.copy(alpha = dotAlpha))
                 )
+                Text(
+                    text = bannerLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = colors.secondary,
+                    shadowElevation = 0.dp
+                ) {
+                    Text(
+                        text = "Join",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.canvas,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
             }
         }
     }
@@ -5463,13 +5385,18 @@ private fun ActiveChatVoiceBar(
     val controlBg = if (colors.isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.07f)
     val mutedCrimsonBg = Color(0xFFDC2626).copy(alpha = if (colors.isDark) 0.22f else 0.14f)
     val mutedCrimsonFg = Color(0xFFEF4444)
+    val voiceBarFill = if (colors.isDark) Color(0xE8141418) else Color(0xE8F9F9F6)
+    val voiceBarBorder = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF111113).copy(alpha = 0.10f)
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = colors.secondaryContainer,
-        shadowElevation = 2.dp,
-        modifier = modifier.testTag("chat_active_voice_bar")
-    ) {
+    Box(modifier = modifier.background(Color.Transparent)) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = voiceBarFill,
+            border = BorderStroke(1.dp, voiceBarBorder),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier.testTag("chat_active_voice_bar")
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -5638,6 +5565,7 @@ private fun ActiveChatVoiceBar(
                     )
                 }
             }
+        }
         }
     }
 }
@@ -6258,7 +6186,8 @@ private fun ConversationContextOverlayHost(
     onUnpinMessage: () -> Unit,
     onSaveMessage: (ChatMessage) -> Unit,
     onDeleteMessageForMe: (ChatMessage) -> Unit,
-    onDeleteMessage: (ChatMessage) -> Unit
+    onDeleteMessage: (ChatMessage) -> Unit,
+    onCustomEmojiInputActiveChanged: (Boolean) -> Unit = {}
 ) {
     val seenSummaryText = remember(contextTarget, contextReceiptStatus, chat.readCursors, chat.participantIds, chat.isGroup) {
         if (contextTarget == null || contextTarget.isDeletedEffective || contextTarget.isSystemMessage) {
@@ -6311,7 +6240,8 @@ private fun ConversationContextOverlayHost(
         onDeleteForMe = onDeleteMessageForMe,
         onDelete = onDeleteMessage,
         chatTheme = chatTheme,
-        useRootInsets = false
+        useRootInsets = false,
+        onCustomEmojiInputActiveChanged = onCustomEmojiInputActiveChanged
     )
 }
 
@@ -6380,6 +6310,9 @@ private fun ConversationMessageFeedBody(
     uploadState: MediaUploadState,
     highlightedMessageId: String?,
     selectedMenuMessageId: String?,
+    isMultiSelectMode: Boolean = false,
+    selectedMessageIds: Set<String> = emptySet(),
+    onToggleMultiSelect: (String) -> Unit = {},
     audioState: AudioPlaybackUiState,
     playbackManager: VoicePlaybackManager,
     haptics: androidx.compose.ui.hapticfeedback.HapticFeedback,
@@ -6539,6 +6472,9 @@ private fun ConversationMessageFeedBody(
         isLoadingOlder = messagesState.isLoadingOlder,
         highlightedMessageId = highlightedMessageId,
         selectedMenuMessageId = selectedMenuMessageId,
+        isMultiSelectMode = isMultiSelectMode,
+        selectedMessageIds = selectedMessageIds,
+        onToggleMultiSelect = onToggleMultiSelect,
         audioState = audioState,
         callbacks = stableMessageCallbacks,
         onCancelUpload = onCancelUpload,
@@ -6894,6 +6830,12 @@ private fun ConversationTopBarSection(
     selectedReceiptStatus: MessageDeliveryStatus = MessageDeliveryStatus.SENT,
     clipboardManager: androidx.compose.ui.platform.ClipboardManager? = null,
     onClearSelection: () -> Unit = {},
+    isMultiSelectMode: Boolean = false,
+    multiSelectCount: Int = 0,
+    onEnterMultiSelect: (ChatMessage) -> Unit = {},
+    onExitMultiSelect: () -> Unit = {},
+    onCopyMultiSelected: () -> Unit = {},
+    onRequestMultiDelete: () -> Unit = {},
     onStartReply: (ChatMessage) -> Unit = {},
     onStartEditing: (ChatMessage) -> Unit = {},
     onCopyMessage: (String) -> Unit = {},
@@ -6979,6 +6921,7 @@ private fun ConversationTopBarSection(
     }
     val voicePulseColor = chatThemeAccentTint
     val isSelectionMode = selectedMessage != null
+    val isAnySelectionActive = isSelectionMode || isMultiSelectMode
     val selectionBarBg = when {
         chatColors.isNothing && !chatTheme.isLight -> Color(0xFF1A1A20)
         chatColors.isNothing -> com.example.ui.theme.NothingLightTokens.surfaceCard
@@ -6989,7 +6932,7 @@ private fun ConversationTopBarSection(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (isSelectionMode) {
+                if (isAnySelectionActive) {
                     Modifier.background(selectionBarBg)
                 } else {
                     Modifier
@@ -7000,11 +6943,24 @@ private fun ConversationTopBarSection(
             .safeCutoutTopPadding(extraTop = 4.dp)
     ) {
         AnimatedContent(
-            targetState = isSelectionMode,
+            targetState = when {
+                isMultiSelectMode -> 2
+                isSelectionMode -> 1
+                else -> 0
+            },
             transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(110)) },
             label = "chat_topbar_selection_morph"
-        ) { selecting ->
-            if (selecting && selectedMessage != null) {
+        ) { barMode ->
+            if (barMode == 2) {
+                MultiSelectTopBar(
+                    selectedCount = multiSelectCount,
+                    chatTheme = chatTheme,
+                    chatColors = chatColors,
+                    onClose = onExitMultiSelect,
+                    onCopy = onCopyMultiSelected,
+                    onDelete = onRequestMultiDelete
+                )
+            } else if (barMode == 1 && selectedMessage != null) {
                 val seenSummaryText = remember(
                     selectedMessage,
                     selectedReceiptStatus,
@@ -7037,6 +6993,7 @@ private fun ConversationTopBarSection(
                     seenSummaryText = seenSummaryText,
                     clipboardManager = clipboardManager,
                     onClearSelection = onClearSelection,
+                    onEnterMultiSelect = onEnterMultiSelect,
                     onStartReply = { msg ->
                         onClearSelection()
                         onStartReply(msg)
@@ -7628,6 +7585,7 @@ private fun ConversationSelectionTopBar(
     seenSummaryText: String?,
     clipboardManager: androidx.compose.ui.platform.ClipboardManager?,
     onClearSelection: () -> Unit,
+    onEnterMultiSelect: (ChatMessage) -> Unit = {},
     onStartReply: (ChatMessage) -> Unit,
     onStartEditing: (ChatMessage) -> Unit,
     onCopyMessage: (String) -> Unit,
@@ -7647,9 +7605,10 @@ private fun ConversationSelectionTopBar(
     val canSave = !isDeleted && !isSystem && message.isSaveableMedia()
     val canShowInfo = !isDeleted && !isSystem && (isOwn || chat.isGroup)
     val canForward = !isDeleted && !isSystem
+    val canSelectMultiple = !isSystem
     val canDelete = !isSystem
     val isPinned = message.id == chat.pinnedMessageId
-    val hasOverflowItems = canShowInfo || canForward || canPin || canSave
+    val hasOverflowItems = canSelectMultiple || canShowInfo || canForward || canPin || canSave
 
     val iconTint = when {
         chatColors.isNothing && !chatTheme.isLight -> Color(0xFFF6F7FA)
@@ -7836,6 +7795,42 @@ private fun ConversationSelectionTopBar(
                     border = BorderStroke(1.dp, menuRim),
                     modifier = Modifier.widthIn(min = 212.dp)
                 ) {
+                    if (canSelectMultiple) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Select",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = menuTextPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(wellBg)
+                                        .border(0.75.dp, wellBorder, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = menuTextPrimary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                FeedbackManager.playUiTap()
+                                onEnterMultiSelect(message)
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("message_action_select_multiple")
+                        )
+                    }
                     if (canShowInfo) {
                         DropdownMenuItem(
                             text = {
@@ -8276,6 +8271,785 @@ private fun MessageDeleteChoiceDialog(
         }
     }
 }
+
+@Composable
+private fun MultiSelectTopBar(
+    selectedCount: Int,
+    chatTheme: MorganChatTheme,
+    chatColors: com.example.ui.theme.MorganChatColors,
+    onClose: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val iconTint = when {
+        chatColors.isNothing && !chatTheme.isLight -> Color(0xFFF6F7FA)
+        chatColors.isNothing -> com.example.ui.theme.NothingLightTokens.inkPrimary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val deleteTint = if (chatTheme.isLight) Color(0xFFD71921) else Color(0xFFFF453A)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .padding(horizontal = 4.dp)
+            .testTag("chat_multiselect_topbar"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(
+            onClick = {
+                FeedbackManager.playUiTap()
+                onClose()
+            },
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("chat_multiselect_close_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Exit multi-select",
+                tint = iconTint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        Text(
+            text = "$selectedCount selected",
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontFamily = DisplayFontFamily,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            ).withTabularDigits(),
+            color = iconTint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 2.dp)
+                .testTag("chat_multiselect_count")
+        )
+
+        IconButton(
+            onClick = {
+                FeedbackManager.playUiTap()
+                onCopy()
+            },
+            enabled = selectedCount > 0,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("chat_multiselect_copy_button")
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = "Copy selected messages",
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        IconButton(
+            onClick = {
+                FeedbackManager.playUiTap()
+                onDelete()
+            },
+            enabled = selectedCount > 0,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("chat_multiselect_delete_button")
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.DeleteOutline,
+                contentDescription = "Delete selected messages",
+                tint = deleteTint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MultiMessageDeleteChoiceDialog(
+    count: Int,
+    canDeleteForEveryone: Boolean,
+    onDeleteForMe: () -> Unit,
+    onDeleteForEveryone: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = MorganTheme.colors
+    val isLight = !colors.isDark
+    val cardBg = if (isLight) Color(0xFFFFFFFF) else Color(0xFF141418)
+    val rimColor = if (isLight) Color(0xFFD4D4CC) else Color(0xFF2A2A32)
+    val dividerColor = if (isLight) Color(0xFFD4D4CC).copy(alpha = 0.72f) else Color(0xFF2A2A32)
+    val textPrimary = if (isLight) Color(0xFF111113) else Color(0xFFFFFFFF)
+    val textSecondary = if (isLight) Color(0xFF4C4C52) else Color(0xFFB4B4BE)
+    val destructiveColor = if (isLight) Color(0xFFD71921) else Color(0xFFFF453A)
+    val label = if (count == 1) "Delete 1 message?" else "Delete $count messages?"
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, rimColor),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 336.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = DisplayFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = textPrimary
+                    )
+                    Text(
+                        text = if (canDeleteForEveryone) {
+                            "Choose whether to delete these messages just for you or for everyone."
+                        } else {
+                            "Selected messages will be removed only from your view."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = textSecondary
+                    )
+                }
+
+                HorizontalDivider(color = dividerColor, thickness = 0.75.dp)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (canDeleteForEveryone) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(destructiveColor.copy(alpha = if (isLight) 0.06f else 0.12f))
+                                .clickable {
+                                    FeedbackManager.dispatchUi(
+                                        com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
+                                        id = "multi_del_all_$count"
+                                    )
+                                    onDeleteForEveryone()
+                                }
+                                .padding(horizontal = 14.dp)
+                                .testTag("multiselect_delete_for_everyone"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Delete for everyone",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = destructiveColor
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                FeedbackManager.dispatchUi(
+                                    com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
+                                    id = "multi_del_me_$count"
+                                )
+                                onDeleteForMe()
+                            }
+                            .padding(horizontal = 14.dp)
+                            .testTag("multiselect_delete_for_me"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Delete for me",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (canDeleteForEveryone) textPrimary else destructiveColor
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = dividerColor, thickness = 0.75.dp)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Cancel",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = textSecondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationMultiDeleteDialogHost(
+    visible: Boolean,
+    messages: List<ChatMessage>,
+    selectedMessageIds: Set<String>,
+    currentUserId: String,
+    chat: ChatRoom,
+    isSuperAdmin: Boolean,
+    onDeleteMessageForMe: (ChatMessage) -> Unit,
+    onDeleteMessage: (ChatMessage) -> Unit,
+    onExitMultiSelect: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (!visible) return
+    val chosenMessages = remember(messages, selectedMessageIds) {
+        messages.filter { it.id in selectedMessageIds }
+    }
+    val canDeleteAllForEveryone = remember(chosenMessages, currentUserId, chat, isSuperAdmin) {
+        com.example.data.MessageMultiSelectHelper.canDeleteAllForEveryone(
+            selectedMessages = chosenMessages,
+            currentUserId = currentUserId,
+            allowAdminOverride = chat.isGroupAdmin(currentUserId) || isSuperAdmin
+        )
+    }
+    MultiMessageDeleteChoiceDialog(
+        count = chosenMessages.size,
+        canDeleteForEveryone = canDeleteAllForEveryone,
+        onDeleteForMe = {
+            chosenMessages.forEach { onDeleteMessageForMe(it) }
+            onExitMultiSelect()
+        },
+        onDeleteForEveryone = {
+            chosenMessages.forEach { onDeleteMessage(it) }
+            onExitMultiSelect()
+        },
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+private fun ConversationSingleDeleteDialogHost(
+    pendingDelete: ChatMessage?,
+    currentUserId: String,
+    chat: ChatRoom,
+    isSuperAdmin: Boolean,
+    onDeleteMessageForMe: (ChatMessage) -> Unit,
+    onDeleteMessage: (ChatMessage) -> Unit,
+    onClearActionTarget: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    pendingDelete?.let { msg ->
+        MessageDeleteChoiceDialog(
+            message = msg,
+            isOwn = msg.senderId == currentUserId,
+            canDeleteForEveryone = !msg.isDeletedEffective &&
+                !msg.isSystemMessage &&
+                (msg.senderId == currentUserId || chat.isGroupAdmin(currentUserId) || isSuperAdmin),
+            onDeleteForMe = {
+                onDismiss()
+                onClearActionTarget()
+                onDeleteMessageForMe(msg)
+            },
+            onDeleteForEveryone = {
+                onDismiss()
+                onClearActionTarget()
+                onDeleteMessage(msg)
+            },
+            onDismiss = onDismiss
+        )
+    }
+}
+
+@Composable
+private fun ConversationOverflowActionHost(
+    isOverflowMenuOpen: Boolean,
+    isChatThemeDialogOpen: Boolean,
+    chat: ChatRoom,
+    chatTheme: MorganChatTheme,
+    currentUserId: String,
+    isSearchOpen: Boolean,
+    isChatMuted: Boolean,
+    isChatLocked: Boolean,
+    isAdminSpectating: Boolean,
+    isSuperAdmin: Boolean,
+    canUseLiveVoice: Boolean,
+    anchorTopPx: Int,
+    reversedMessages: List<ChatMessage>,
+    listState: LazyListState,
+    searchQuery: String,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onOverflowMenuOpenChanged: (Boolean) -> Unit,
+    onIsSearchOpenChanged: (Boolean) -> Unit,
+    onSearchQueryChanged: (String) -> Unit,
+    onShowChatLockSettingsChanged: (Boolean) -> Unit,
+    onIsChatThemeDialogOpenChanged: (Boolean) -> Unit,
+    onShowRoomDjSheetChanged: (Boolean) -> Unit,
+    onToggleMuteChat: () -> Unit,
+    onOpenGroupInfo: () -> Unit,
+    onOpenContactProfile: () -> Unit,
+    onOpenChatLockFlow: (ChatRoom, com.example.data.PinFlowMode) -> Unit,
+    onDeleteChat: () -> Unit,
+    onSelectChatTheme: (MorganChatTheme) -> Unit,
+    onShowSnackbar: (String) -> Unit
+) {
+    ConversationOverflowAndThemeHost(
+        isOverflowMenuOpen = isOverflowMenuOpen,
+        isChatThemeDialogOpen = isChatThemeDialogOpen,
+        chat = chat,
+        chatTheme = chatTheme,
+        currentUserId = currentUserId,
+        isSearchOpen = isSearchOpen,
+        isChatMuted = isChatMuted,
+        isChatLocked = isChatLocked,
+        isAdminSpectating = isAdminSpectating,
+        isSuperAdmin = isSuperAdmin,
+        canUseLiveVoice = canUseLiveVoice,
+        anchorTopPx = anchorTopPx,
+        onDismissOverflow = { onOverflowMenuOpenChanged(false) },
+        onToggleSearch = {
+            onOverflowMenuOpenChanged(false)
+            val next = !isSearchOpen
+            onIsSearchOpenChanged(next)
+            if (!next) onSearchQueryChanged("")
+        },
+        onToggleMute = {
+            onOverflowMenuOpenChanged(false)
+            FeedbackManager.playUiTap()
+            onToggleMuteChat()
+        },
+        onOpenProfileOrGroupInfo = {
+            onOverflowMenuOpenChanged(false)
+            FeedbackManager.playUiTap()
+            if (chat.isGroup) onOpenGroupInfo() else onOpenContactProfile()
+        },
+        onPinnedMessages = {
+            onOverflowMenuOpenChanged(false)
+            val pinnedId = chat.pinnedMessageId
+            if (pinnedId != null) {
+                val idx = reversedMessages.indexOfFirst { it.id == pinnedId }
+                if (idx >= 0) {
+                    scope.launch { listState.animateScrollToItem(idx) }
+                } else if (searchQuery.isNotBlank()) {
+                    onShowSnackbar("Clear search to jump to pinned message.")
+                } else {
+                    onShowSnackbar("Pinned: ${chat.pinnedMessageText.orEmpty()}")
+                }
+            } else {
+                onShowSnackbar("Long-press any message to pin it to this chat.")
+            }
+        },
+        onToggleLock = {
+            onOverflowMenuOpenChanged(false)
+            FeedbackManager.playUiTap()
+            if (isChatLocked) {
+                onShowChatLockSettingsChanged(true)
+            } else {
+                onOpenChatLockFlow(chat, com.example.data.PinFlowMode.SET_NEW)
+            }
+        },
+        onOpenChatTheme = {
+            onOverflowMenuOpenChanged(false)
+            FeedbackManager.playUiTap()
+            onIsChatThemeDialogOpenChanged(true)
+        },
+        onOpenRoomDj = if (canUseLiveVoice) {
+            {
+                onOverflowMenuOpenChanged(false)
+                FeedbackManager.playUiTap()
+                onShowRoomDjSheetChanged(true)
+            }
+        } else null,
+        onDeleteChat = {
+            onOverflowMenuOpenChanged(false)
+            FeedbackManager.playUiTap()
+            onDeleteChat()
+        },
+        onSelectChatTheme = { option ->
+            onIsChatThemeDialogOpenChanged(false)
+            onSelectChatTheme(option)
+            onShowSnackbar("Chat theme: ${option.displayLabel}")
+        },
+        onDismissChatTheme = { onIsChatThemeDialogOpenChanged(false) }
+    )
+}
+
+@Composable
+private fun BoxScope.ConversationFeedPlaceholderOverlay(
+    isLoading: Boolean,
+    errorMessage: String?,
+    isEmptyChat: Boolean,
+    searchQuery: String,
+    datePillBg: Color
+) {
+    when {
+        isLoading -> {
+            MessageFeedSkeleton(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(vertical = 12.dp)
+            )
+        }
+        errorMessage != null -> {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+            ) {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+        }
+        isEmptyChat -> {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = datePillBg
+                ) {
+                    Text(
+                        text = stringResource(R.string.chats_no_messages_yet),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        }
+        searchQuery.isNotBlank() -> {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = datePillBg
+                ) {
+                    Text(
+                        text = "No messages match \"${searchQuery.trim()}\"",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.ConversationFeedOverlaysSection(
+    showTypingBubble: Boolean,
+    dockedTypingMembers: List<com.example.ui.components.DockedTypingMember>,
+    typingLabel: String?,
+    showScrollToBottomButton: Boolean,
+    unseenWhileScrolledUpCount: Int,
+    latestUnreadPreview: com.example.ui.components.UnreadMessagePreview?,
+    chatColors: com.example.ui.theme.MorganChatColors,
+    chat: ChatRoom,
+    chatTheme: MorganChatTheme,
+    messages: List<ChatMessage>,
+    contextTarget: ChatMessage?,
+    contextTargetBounds: Rect?,
+    contextReceiptStatus: MessageDeliveryStatus,
+    currentUserId: String,
+    isSuperAdmin: Boolean,
+    clipboardManager: androidx.compose.ui.platform.ClipboardManager,
+    multiDeleteDialogOpen: Boolean,
+    selectedMessageIds: Set<String>,
+    context: Context,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onJumpToBottom: () -> Unit,
+    onDismissContext: () -> Unit,
+    onToggleReaction: (String, String) -> Unit,
+    onInfo: (ChatMessage) -> Unit,
+    onStartReply: (ChatMessage) -> Unit,
+    onForward: (ChatMessage) -> Unit,
+    onCopyMessage: (String) -> Unit,
+    onStartEditing: (ChatMessage) -> Unit,
+    onPinMessage: (ChatMessage) -> Unit,
+    onUnpinMessage: () -> Unit,
+    onShowSnackbar: (String) -> Unit,
+    onDeleteMessageForMe: (ChatMessage) -> Unit,
+    onDeleteMessage: (ChatMessage) -> Unit,
+    onCustomEmojiInputActiveChanged: (Boolean) -> Unit,
+    onExitMultiSelect: () -> Unit,
+    onDismissMultiDelete: () -> Unit
+) {
+    DockedTypingIndicatorPill(
+        visible = showTypingBubble,
+        members = dockedTypingMembers,
+        labelOverride = typingLabel,
+        testTag = "typing_indicator_bubble",
+        onClick = {
+            FeedbackManager.playUiTap()
+            onJumpToBottom()
+        },
+        modifier = Modifier
+            .align(Alignment.BottomStart)
+            .padding(start = 12.dp, bottom = 6.dp)
+    )
+
+    ScrollToBottomActionCluster(
+        visible = showScrollToBottomButton,
+        unreadCount = unseenWhileScrolledUpCount,
+        unreadPreview = latestUnreadPreview,
+        containerColor = chatColors.opaqueBarBg,
+        borderColor = chatColors.barHairline,
+        iconTint = MorganTheme.colors.textPrimary,
+        contentDescription = stringResource(R.string.chats_scroll_bottom_desc),
+        onClick = {
+            FeedbackManager.playUiTap()
+            onJumpToBottom()
+        },
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(end = 14.dp, bottom = 12.dp)
+    )
+
+    ConversationContextOverlayHost(
+        contextTarget = contextTarget,
+        contextTargetBounds = contextTargetBounds,
+        contextReceiptStatus = contextReceiptStatus,
+        chat = chat,
+        currentUserId = currentUserId,
+        isSuperAdmin = isSuperAdmin,
+        clipboardManager = clipboardManager,
+        chatTheme = chatTheme,
+        onDismiss = onDismissContext,
+        onToggleReaction = onToggleReaction,
+        onInfo = onInfo,
+        onStartReply = onStartReply,
+        onForward = onForward,
+        onCopyMessage = onCopyMessage,
+        onStartEditing = onStartEditing,
+        onPinMessage = onPinMessage,
+        onUnpinMessage = onUnpinMessage,
+        onSaveMessage = { msg ->
+            scope.launch {
+                val result = saveChatMessageMediaToDevice(context, msg)
+                result.onSuccess { label ->
+                    onShowSnackbar(label)
+                }.onFailure { err ->
+                    onShowSnackbar(err.message?.takeIf { it.isNotBlank() } ?: "Could not save media.")
+                }
+            }
+        },
+        onDeleteMessageForMe = onDeleteMessageForMe,
+        onDeleteMessage = onDeleteMessage,
+        onCustomEmojiInputActiveChanged = onCustomEmojiInputActiveChanged
+    )
+
+    ConversationMultiDeleteDialogHost(
+        visible = multiDeleteDialogOpen,
+        messages = messages,
+        selectedMessageIds = selectedMessageIds,
+        currentUserId = currentUserId,
+        chat = chat,
+        isSuperAdmin = isSuperAdmin,
+        onDeleteMessageForMe = onDeleteMessageForMe,
+        onDeleteMessage = onDeleteMessage,
+        onExitMultiSelect = onExitMultiSelect,
+        onDismiss = onDismissMultiDelete
+    )
+
+    if (contextTarget != null && (contextTarget.isDeletedEffective || contextTarget.isSystemMessage)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismissContext
+                )
+        )
+    }
+}
+
+private class ChatVoiceUiBundle(
+    val voiceState: VoiceCallUiState,
+    val soloMusicState: com.example.data.SoloPlaybackState,
+    val canUseLiveVoice: Boolean,
+    val channelVoiceParticipants: List<VoiceParticipant>,
+    val roomDjState: com.example.data.RoomDjState?,
+    val showRoomDjSheetState: androidx.compose.runtime.MutableState<Boolean>,
+    val isInThisChatVoice: Boolean,
+    val isChatDjPlaying: Boolean,
+    val isChatDjActive: Boolean,
+    val activeDjTrackTitle: String?,
+    val djPalette: RoomDjPalette,
+    val resolvedDjUsername: String,
+    val otherVoiceParticipants: List<VoiceParticipant>,
+    val requestJoinChatVoice: () -> Unit
+)
+
+@Composable
+private fun rememberChatVoiceUiBundle(
+    chat: ChatRoom,
+    title: String,
+    currentUserId: String,
+    currentUserDisplayName: String,
+    isAdminSpectating: Boolean,
+    chatColors: com.example.ui.theme.MorganChatColors,
+    context: Context,
+    startVoiceTrigger: Int,
+    onShowSnackbar: (String) -> Unit
+): ChatVoiceUiBundle {
+    val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val localDjState by VoiceCallManager.djState.collectAsStateWithLifecycle()
+    val soloMusicState by SoloMusicPlayer.state.collectAsStateWithLifecycle()
+    val chatVoiceChannelId = remember(chat.id) { VoiceCallManager.chatChannelId(chat.id) }
+    val canUseLiveVoice = !isAdminSpectating && !chat.isDemoChat
+    val voicePresenceFlow = remember(chatVoiceChannelId, canUseLiveVoice) {
+        if (canUseLiveVoice) VoiceCallManager.observeChannelPresence(chatVoiceChannelId)
+        else flowOf(emptyList())
+    }
+    val channelVoiceParticipants by voicePresenceFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val roomDjFlow = remember(chatVoiceChannelId, canUseLiveVoice) {
+        if (canUseLiveVoice) VoiceCallManager.observeChannelDjState(chatVoiceChannelId)
+        else flowOf(null)
+    }
+    val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
+    val showRoomDjSheetState = remember(chat.id) { mutableStateOf(false) }
+    val isInThisChatVoice = canUseLiveVoice && voiceState.isInChannel(chatVoiceChannelId)
+    val isChatDjPlaying = isInThisChatVoice && (
+        (localDjState.activeChannelId == chatVoiceChannelId && localDjState.status == DjPlaybackStatus.PLAYING) ||
+            (roomDjState?.isPlaying == true)
+        )
+    val isChatDjActive = isInThisChatVoice && (
+        (localDjState.activeChannelId == chatVoiceChannelId && localDjState.isBroadcasting) ||
+            (roomDjState?.isActive == true)
+        )
+    val activeDjTrackTitle: String? = remember(isInThisChatVoice, localDjState, roomDjState, chatVoiceChannelId) {
+        if (!isInThisChatVoice) null
+        else if (localDjState.activeChannelId == chatVoiceChannelId && localDjState.isBroadcasting) {
+            localDjState.activeTrack?.title?.takeIf { it.isNotBlank() }
+        } else {
+            roomDjState?.takeIf { it.isActive }?.title?.takeIf { it.isNotBlank() }
+        }
+    }
+    val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = chatColors.isMidnightCarnival)
+    val resolvedDjUsername = remember(currentUserDisplayName, chat.participantInfo, currentUserId) {
+        chat.participantInfo[currentUserId]?.username?.ifBlank {
+            currentUserDisplayName.ifBlank { "DJ" }
+        } ?: currentUserDisplayName.ifBlank { "DJ" }
+    }
+    val otherVoiceParticipants = remember(channelVoiceParticipants, currentUserId) {
+        channelVoiceParticipants.filter { it.uid != currentUserId }
+    }
+
+    LaunchedEffect(isInThisChatVoice, channelVoiceParticipants, chat.participantIds) {
+        if (isInThisChatVoice) {
+            val uids = buildSet {
+                addAll(chat.participantIds)
+                channelVoiceParticipants.forEach { add(it.uid) }
+            }
+            VoiceCallManager.registerRoomParticipantUids(uids)
+        }
+    }
+
+    LaunchedEffect(voiceState.errorMessage) {
+        val err = voiceState.errorMessage ?: return@LaunchedEffect
+        onShowSnackbar(err)
+        VoiceCallManager.clearError()
+    }
+
+    LaunchedEffect(localDjState.toastMessage, showRoomDjSheetState.value) {
+        if (!showRoomDjSheetState.value) {
+            val msg = localDjState.toastMessage ?: return@LaunchedEffect
+            onShowSnackbar(msg)
+            VoiceCallManager.clearDjToast()
+        }
+    }
+
+    val startJoinChatVoice: () -> Unit = {
+        val resolvedName = currentUserDisplayName.ifBlank {
+            chat.participantInfo[currentUserId]?.displayName?.ifBlank {
+                chat.participantInfo[currentUserId]?.username
+            } ?: "You"
+        }
+        VoiceCallManager.joinChannel(
+            channelId = chatVoiceChannelId,
+            contextLabel = title,
+            firebaseUid = currentUserId,
+            displayName = resolvedName,
+            defaultSpeaker = true
+        )
+    }
+
+    val chatVoicePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startJoinChatVoice()
+        } else {
+            onShowSnackbar("Microphone permission is needed to join live voice.")
+        }
+    }
+
+    val requestJoinChatVoice: () -> Unit = {
+        FeedbackManager.playUiTap()
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            startJoinChatVoice()
+        } else {
+            chatVoicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(startVoiceTrigger) {
+        if (startVoiceTrigger > 0 && canUseLiveVoice && !isInThisChatVoice) {
+            requestJoinChatVoice()
+        }
+    }
+
+    return ChatVoiceUiBundle(
+        voiceState = voiceState,
+        soloMusicState = soloMusicState,
+        canUseLiveVoice = canUseLiveVoice,
+        channelVoiceParticipants = channelVoiceParticipants,
+        roomDjState = roomDjState,
+        showRoomDjSheetState = showRoomDjSheetState,
+        isInThisChatVoice = isInThisChatVoice,
+        isChatDjPlaying = isChatDjPlaying,
+        isChatDjActive = isChatDjActive,
+        activeDjTrackTitle = activeDjTrackTitle,
+        djPalette = djPalette,
+        resolvedDjUsername = resolvedDjUsername,
+        otherVoiceParticipants = otherVoiceParticipants,
+        requestJoinChatVoice = requestJoinChatVoice
+    )
+}
+
+
+
 
 
 

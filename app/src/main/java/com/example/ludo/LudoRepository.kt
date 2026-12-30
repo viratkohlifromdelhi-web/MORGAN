@@ -15,6 +15,7 @@ import com.example.games.SeatPlanResult
 import android.util.Log
 import com.example.data.DiagnosticErrorFormatter
 import com.example.data.FirebaseProvider
+import com.example.data.RoomStateCache
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
@@ -350,6 +351,7 @@ class LudoRepository(
                 allocated
             }
             attachPresence(roomCode, hostUid)
+            RoomStateCache.put("LUDO", roomCode, LudoRoomStatus.WAITING.wire)
             Result.success(roomCode)
         } catch (t: Throwable) {
             Log.e(TAG, "createRoom failed", t)
@@ -407,13 +409,16 @@ class LudoRepository(
                 targetRef.get().await()
             }
             if (!initialSnap.exists() || !initialSnap.child("meta").exists()) {
+                RoomStateCache.put("LUDO", roomCode, "NOT_FOUND", notFound = true)
                 return Result.failure(IllegalStateException("Room $roomCode was not found."))
             }
 
             val meta = parseMetaFromSnapshot(initialSnap.child("meta"), fallbackCode = roomCode)
             val maxPlayers = meta.maxPlayers.coerceIn(2, 6)
+            RoomStateCache.put("LUDO", roomCode, meta.status.wire)
 
             if (meta.status == LudoRoomStatus.CLOSED) {
+                RoomStateCache.markClosed("LUDO", roomCode, meta.closedReason.ifBlank { LudoRoomStatus.CLOSED.wire })
                 return Result.failure(IllegalStateException("Room $roomCode has closed."))
             }
 
@@ -502,6 +507,7 @@ class LudoRepository(
                 targetRef.get().await()
             }
             if (!snap.exists() || !snap.child("meta").exists()) {
+                RoomStateCache.put("LUDO", code, "NOT_FOUND", notFound = true)
                 return Result.failure(IllegalStateException("Room $code was not found."))
             }
 
@@ -582,6 +588,7 @@ class LudoRepository(
             withTimeout(RTDB_OP_TIMEOUT_MS) {
                 targetRef.commitSeat(snap, updates)
             }
+            RoomStateCache.put("LUDO", code, LudoRoomStatus.PLAYING.wire)
 
             val updatedMeta = currentMeta.copy(
                 status = LudoRoomStatus.PLAYING,
@@ -620,9 +627,11 @@ class LudoRepository(
                 roomRef(code).get().await()
             }
             if (!snap.exists() || !snap.child("meta").exists()) {
+                RoomStateCache.put("LUDO", code, "NOT_FOUND", notFound = true)
                 return Result.success(null)
             }
             val meta = parseMetaFromSnapshot(snap.child("meta"), fallbackCode = code, rulesSnap = snap.child("rules"))
+            RoomStateCache.put("LUDO", code, meta.status.wire)
             val players = parsePlayersFromSnapshot(snap.child("players"))
             val activeSeats = players.values.filter { !it.isLeft }.map { it.seat }.distinct().sorted()
             val game = if (snap.child("game").exists()) {
@@ -1260,6 +1269,7 @@ class LudoRepository(
             }
             if (outcome.matchFinished) {
                 roomUpdates["meta/status"] = LudoRoomStatus.FINISHED.wire
+                RoomStateCache.markClosed("LUDO", roomCode, LudoRoomStatus.FINISHED.wire)
             }
             if (resetMissedTurns && (players[actorUid]?.missedTurns ?: 0) != 0) {
                 roomUpdates["players/$actorUid/missedTurns"] = 0
@@ -1750,6 +1760,7 @@ class LudoRepository(
             }
             if (matchFinished) {
                 roomUpdates["meta/status"] = LudoRoomStatus.FINISHED.wire
+                RoomStateCache.markClosed("LUDO", roomCode, LudoRoomStatus.FINISHED.wire)
             }
             if (activePlayer != null) {
                 val nextMissed = (activePlayer.missedTurns + 1).coerceAtMost(99)
@@ -1883,6 +1894,7 @@ class LudoRepository(
             }
             if (matchFinished) {
                 roomUpdates["meta/status"] = LudoRoomStatus.FINISHED.wire
+                RoomStateCache.markClosed("LUDO", roomCode, LudoRoomStatus.FINISHED.wire)
             }
             withTimeout(RTDB_OP_TIMEOUT_MS) {
                 targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
@@ -2186,6 +2198,7 @@ class LudoRepository(
                         updates["game/$k"] = v
                     }
                     updates["meta/status"] = LudoRoomStatus.FINISHED.wire
+                    RoomStateCache.markClosed("LUDO", code, LudoRoomStatus.FINISHED.wire)
                 } else if (game.turnSeat == targetSeat || game.currentTurnUid == targetUid) {
                     val nextSeat = LudoEngine.nextActiveSeat(targetSeat, remainingActiveSeats, finishedSeats.toList())
                     val advancedGame = game.copy(
@@ -2305,6 +2318,8 @@ class LudoRepository(
                 updates["meta/closedReason"] = closeReason
                 updates["game/phase"] = LudoGamePhase.CLOSED.wire
 
+                // Write-through synchronously BEFORE async RTDB write so returning to chat never flashes open
+                RoomStateCache.markClosed("LUDO", code, closeReason, nowMs)
                 targetRef.updateChildren(updates).await()
 
                 com.example.data.AppAuditLogger.log(
@@ -2386,9 +2401,11 @@ class LudoRepository(
                 if (!metaSeen) return
                 val meta = latestMeta
                 if (meta == null) {
+                    RoomStateCache.put("LUDO", code, "NOT_FOUND", notFound = true)
                     trySend(LudoRoomMetaEvent.Missing)
                 } else {
                     val merged = if (latestRules != null) meta.copy(rules = latestRules!!) else meta
+                    RoomStateCache.put("LUDO", code, merged.status.wire)
                     trySend(LudoRoomMetaEvent.Loaded(meta = merged, players = latestPlayers))
                 }
             }
@@ -2798,6 +2815,7 @@ class LudoRepository(
             }
             if (outcome.matchFinished) {
                 roomUpdates["meta/status"] = LudoRoomStatus.FINISHED.wire
+                RoomStateCache.markClosed("LUDO", roomCode, LudoRoomStatus.FINISHED.wire)
             }
 
             withTimeout(RTDB_OP_TIMEOUT_MS) {

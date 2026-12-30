@@ -1,8 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -56,11 +57,14 @@ import com.example.ui.theme.MorganTheme
  * - 4 items: 2x2 square grid (252dp x 252dp).
  * - 5+ items: 2x2 grid with dark scrim "+N" overlay on the 4th tile (N = total - 3).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WhatsAppMediaGrid(
     items: List<MediaItem>,
     onItemClick: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    onItemLongClick: (() -> Unit)? = null,
+    onItemDoubleClick: (() -> Unit)? = null,
     overlayFooter: (@Composable BoxScope.() -> Unit)? = null
 ) {
     if (items.isEmpty()) return
@@ -113,6 +117,8 @@ fun WhatsAppMediaGrid(
                     item = items.first(),
                     playCircleSize = 46.dp,
                     onClick = { onItemClick(0) },
+                    onLongClick = onItemLongClick,
+                    onDoubleClick = onItemDoubleClick,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -126,6 +132,8 @@ fun WhatsAppMediaGrid(
                         item = items[0],
                         playCircleSize = 36.dp,
                         onClick = { onItemClick(0) },
+                        onLongClick = onItemLongClick,
+                        onDoubleClick = onItemDoubleClick,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -135,6 +143,8 @@ fun WhatsAppMediaGrid(
                         item = items[1],
                         playCircleSize = 36.dp,
                         onClick = { onItemClick(1) },
+                        onLongClick = onItemLongClick,
+                        onDoubleClick = onItemDoubleClick,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -152,6 +162,8 @@ fun WhatsAppMediaGrid(
                         item = items[0],
                         playCircleSize = 38.dp,
                         onClick = { onItemClick(0) },
+                        onLongClick = onItemLongClick,
+                        onDoubleClick = onItemDoubleClick,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -167,6 +179,8 @@ fun WhatsAppMediaGrid(
                             item = items[1],
                             playCircleSize = 32.dp,
                             onClick = { onItemClick(1) },
+                            onLongClick = onItemLongClick,
+                            onDoubleClick = onItemDoubleClick,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
@@ -176,6 +190,8 @@ fun WhatsAppMediaGrid(
                             item = items[2],
                             playCircleSize = 32.dp,
                             onClick = { onItemClick(2) },
+                            onLongClick = onItemLongClick,
+                            onDoubleClick = onItemDoubleClick,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
@@ -202,6 +218,8 @@ fun WhatsAppMediaGrid(
                             item = items[0],
                             playCircleSize = 34.dp,
                             onClick = { onItemClick(0) },
+                            onLongClick = onItemLongClick,
+                            onDoubleClick = onItemDoubleClick,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -211,6 +229,8 @@ fun WhatsAppMediaGrid(
                             item = items[1],
                             playCircleSize = 34.dp,
                             onClick = { onItemClick(1) },
+                            onLongClick = onItemLongClick,
+                            onDoubleClick = onItemDoubleClick,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -227,6 +247,8 @@ fun WhatsAppMediaGrid(
                             item = items[2],
                             playCircleSize = 34.dp,
                             onClick = { onItemClick(2) },
+                            onLongClick = onItemLongClick,
+                            onDoubleClick = onItemDoubleClick,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -243,6 +265,8 @@ fun WhatsAppMediaGrid(
                                 playCircleSize = 34.dp,
                                 hideVideoBadge = showOverflowScrim,
                                 onClick = { onItemClick(3) },
+                                onLongClick = onItemLongClick,
+                                onDoubleClick = onItemDoubleClick,
                                 modifier = Modifier.fillMaxSize()
                             )
                             if (showOverflowScrim) {
@@ -250,7 +274,11 @@ fun WhatsAppMediaGrid(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .background(Color.Black.copy(alpha = 0.58f))
-                                        .clickable { onItemClick(3) },
+                                        .combinedClickable(
+                                            onClick = { onItemClick(3) },
+                                            onDoubleClick = onItemDoubleClick,
+                                            onLongClick = onItemLongClick
+                                        ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -301,12 +329,15 @@ fun WhatsAppMediaGrid(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MediaGridTile(
     item: MediaItem,
     playCircleSize: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    onDoubleClick: (() -> Unit)? = null,
     hideVideoBadge: Boolean = false
 ) {
     val context = LocalContext.current
@@ -347,7 +378,11 @@ private fun MediaGridTile(
                     Modifier.background(colors.surfaceElevated)
                 }
             )
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onDoubleClick = onDoubleClick,
+                onLongClick = onLongClick
+            )
     ) {
         if (request != null) {
             AsyncImage(

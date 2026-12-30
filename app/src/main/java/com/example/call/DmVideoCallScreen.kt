@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -346,13 +348,14 @@ fun DmVideoCallScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 96.dp)
+                    .widthIn(max = 420.dp)
+                    .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 160.dp)
                     .fillMaxWidth()
                     .testTag("dm_call_saved_video_banner"),
                 shape = RoundedCornerShape(16.dp),
                 color = NothingDarkTokens.surfaceGlass,
                 border = androidx.compose.foundation.BorderStroke(1.dp, NothingDarkTokens.hairline),
-                shadowElevation = 8.dp
+                shadowElevation = 0.dp
             ) {
                 Row(
                     modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
@@ -459,112 +462,136 @@ fun DmVideoCallScreen(
             }
         }
 
-        // Bottom glass dock: Mute, Cam On/Off, Flip, Speaker, Pause, End
+        // Balanced two-tier glass dock (prevents overflow on ~360dp narrow portrait screens)
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 18.dp),
-            shape = RoundedCornerShape(30.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
             color = NothingDarkTokens.surfaceGlass,
             border = androidx.compose.foundation.BorderStroke(1.dp, NothingDarkTokens.hairline),
-            shadowElevation = 12.dp
+            shadowElevation = 0.dp
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                DockToggle(
-                    icon = if (voiceState.isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                    active = voiceState.isMuted,
-                    description = if (voiceState.isMuted) "Unmute microphone" else "Mute microphone",
-                    testTag = "dm_call_mute",
-                    onClick = { VoiceCallManager.toggleMute() }
-                )
-                DockToggle(
-                    icon = if (voiceState.isLocalVideoEnabled) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
-                    active = !voiceState.isLocalVideoEnabled,
-                    description = if (voiceState.isLocalVideoEnabled) "Turn camera off" else "Turn camera on",
-                    testTag = "dm_call_camera",
-                    onClick = {
-                        if (voiceState.isLocalVideoEnabled) {
-                            scope.launch { VoiceCallManager.setLocalCameraEnabled(false) }
-                        } else {
-                            val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                                PackageManager.PERMISSION_GRANTED
-                            if (hasCam) {
-                                scope.launch {
-                                    VoiceCallManager.setLocalCameraEnabled(
-                                        enabled = true,
-                                        profile = com.example.data.VideoEncoderProfile.DM_CALL
-                                    )
-                                }
-                            } else {
-                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                            }
-                        }
-                    }
-                )
-                DockToggle(
-                    icon = Icons.Filled.Cameraswitch,
-                    active = false,
-                    description = "Flip camera",
-                    testTag = "dm_call_flip",
-                    onClick = { VoiceCallManager.switchCamera() }
-                )
-                DockToggle(
-                    icon = Icons.AutoMirrored.Filled.VolumeUp,
-                    active = voiceState.isSpeakerOn,
-                    activeColor = NothingDarkTokens.frostedBlueTint,
-                    description = "Toggle speaker",
-                    testTag = "dm_call_speaker",
-                    onClick = { VoiceCallManager.toggleSpeaker() }
-                )
-                DockToggle(
-                    icon = if (screenRecState.isRecording) Icons.Rounded.StopCircle else Icons.Rounded.FiberManualRecord,
-                    active = screenRecState.isRecording,
-                    activeColor = NothingDarkTokens.nothingRed,
-                    description = if (screenRecState.isRecording) "Stop video recording" else "Record call video locally",
-                    testTag = "dm_call_record_video",
-                    onClick = {
-                        if (screenRecState.isRecording) {
-                            LocalScreenRecorder.stopRecording(context)
-                        } else {
-                            LocalScreenRecorder.createCaptureIntent(context)?.let { intent ->
-                                screenRecLauncher.launch(intent)
-                            }
-                        }
-                    }
-                )
-                DockToggle(
-                    icon = if (voiceState.isCallPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                    active = voiceState.isCallPaused,
-                    activeColor = NothingDarkTokens.nothingYellow,
-                    description = if (voiceState.isCallPaused) "Resume call" else "Pause call",
-                    testTag = "dm_call_pause",
-                    onClick = {
-                        scope.launch { VoiceCallManager.setCallPaused(!voiceState.isCallPaused) }
-                    }
-                )
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(NothingDarkTokens.nothingRed)
-                        .clickable(onClick = handleEndCall)
-                        .testTag("dm_call_end"),
-                    contentAlignment = Alignment.Center
+                // Secondary utility row: Flip camera, Record video, Pause/Resume call
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.CallEnd,
-                        contentDescription = "End call",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
+                    SecondaryDockToggle(
+                        icon = Icons.Filled.Cameraswitch,
+                        label = "Flip",
+                        active = false,
+                        description = "Flip camera",
+                        testTag = "dm_call_flip",
+                        onClick = { VoiceCallManager.switchCamera() }
                     )
+                    SecondaryDockToggle(
+                        icon = if (screenRecState.isRecording) Icons.Rounded.StopCircle else Icons.Rounded.FiberManualRecord,
+                        label = if (screenRecState.isRecording) "Stop" else "Record",
+                        active = screenRecState.isRecording,
+                        activeColor = NothingDarkTokens.nothingRed,
+                        description = if (screenRecState.isRecording) "Stop video recording" else "Record call video locally",
+                        testTag = "dm_call_record_video",
+                        onClick = {
+                            if (screenRecState.isRecording) {
+                                LocalScreenRecorder.stopRecording(context)
+                            } else {
+                                LocalScreenRecorder.createCaptureIntent(context)?.let { intent ->
+                                    screenRecLauncher.launch(intent)
+                                }
+                            }
+                        }
+                    )
+                    SecondaryDockToggle(
+                        icon = if (voiceState.isCallPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                        label = if (voiceState.isCallPaused) "Resume" else "Pause",
+                        active = voiceState.isCallPaused,
+                        activeColor = NothingDarkTokens.nothingYellow,
+                        description = if (voiceState.isCallPaused) "Resume call" else "Pause call",
+                        testTag = "dm_call_pause",
+                        onClick = {
+                            scope.launch { VoiceCallManager.setCallPaused(!voiceState.isCallPaused) }
+                        }
+                    )
+                }
+
+                HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = Color.White.copy(alpha = 0.12f),
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
+
+                // Primary row (max 4 buttons): Mic Mute, Camera, Speaker, End Call
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    DockToggle(
+                        icon = if (voiceState.isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                        active = voiceState.isMuted,
+                        description = if (voiceState.isMuted) "Unmute microphone" else "Mute microphone",
+                        testTag = "dm_call_mute",
+                        onClick = { VoiceCallManager.toggleMute() }
+                    )
+                    DockToggle(
+                        icon = if (voiceState.isLocalVideoEnabled) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
+                        active = !voiceState.isLocalVideoEnabled,
+                        description = if (voiceState.isLocalVideoEnabled) "Turn camera off" else "Turn camera on",
+                        testTag = "dm_call_camera",
+                        onClick = {
+                            if (voiceState.isLocalVideoEnabled) {
+                                scope.launch { VoiceCallManager.setLocalCameraEnabled(false) }
+                            } else {
+                                val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                                    PackageManager.PERMISSION_GRANTED
+                                if (hasCam) {
+                                    scope.launch {
+                                        VoiceCallManager.setLocalCameraEnabled(
+                                            enabled = true,
+                                            profile = com.example.data.VideoEncoderProfile.DM_CALL
+                                        )
+                                    }
+                                } else {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            }
+                        }
+                    )
+                    DockToggle(
+                        icon = Icons.AutoMirrored.Filled.VolumeUp,
+                        active = voiceState.isSpeakerOn,
+                        activeColor = NothingDarkTokens.frostedBlueTint,
+                        description = "Toggle speaker",
+                        testTag = "dm_call_speaker",
+                        onClick = { VoiceCallManager.toggleSpeaker() }
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(width = 62.dp, height = 48.dp)
+                            .clip(CircleShape)
+                            .background(NothingDarkTokens.nothingRed)
+                            .clickable(onClick = handleEndCall)
+                            .testTag("dm_call_end"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CallEnd,
+                            contentDescription = "End call",
+                            tint = Color.White,
+                            modifier = Modifier.size(23.dp)
+                        )
+                    }
                 }
             }
         }
@@ -693,6 +720,45 @@ private fun DockToggle(
             contentDescription = description,
             tint = fg,
             modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@Composable
+private fun SecondaryDockToggle(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    description: String,
+    testTag: String,
+    activeColor: Color = Color.White,
+    onClick: () -> Unit
+) {
+    val bg = if (active) activeColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f)
+    val fg = if (active) activeColor else Color.White.copy(alpha = 0.90f)
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(bg)
+            .clickable(onClick = onClick)
+            .minimumInteractiveComponentSize()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = fg,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

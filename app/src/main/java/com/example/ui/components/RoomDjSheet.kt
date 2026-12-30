@@ -47,6 +47,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -1413,6 +1415,13 @@ private fun DjDeckBar(
     val showRemoteVoiceDeck = isInActiveVoice && !showLocalVoiceDeck && roomDjState != null && roomDjState.isActive
     val showSoloDeck = !showLocalVoiceDeck && !showRemoteVoiceDeck && soloState.isActive && soloState.activeTrack != null
     val isVoiceDeck = showLocalVoiceDeck || showRemoteVoiceDeck
+    var isDeckExpanded by remember { mutableStateOf(false) }
+
+    val deckSurfaceColor = if (palette.isDark) {
+        palette.deckBg.copy(alpha = 0.90f)
+    } else {
+        Color(0xE8F6F6F2)
+    }
 
     AnimatedVisibility(
         visible = isVoiceDeck || showSoloDeck,
@@ -1420,13 +1429,13 @@ private fun DjDeckBar(
         exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
     ) {
         Surface(
-            color = palette.deckBg,
+            color = deckSurfaceColor,
             border = BorderStroke(1.dp, palette.borderSubtle),
             shape = RoundedCornerShape(18.dp),
-            shadowElevation = 8.dp,
+            shadowElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 7.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
                 .testTag("room_dj_deck_bar")
         ) {
             val rawTitle = when {
@@ -1481,17 +1490,49 @@ private fun DjDeckBar(
                 isVoiceDeck && isBuffering -> "DJ: @$activeDjHandle · Buffering…"
                 isVoiceDeck && isPlaying -> "DJ: @$activeDjHandle · $displaySubtitle"
                 isVoiceDeck -> "DJ: @$activeDjHandle · Paused"
-                isBuffering -> "Solo listen · Buffering…"
-                isPlaying -> "Solo listen · $displaySubtitle"
-                else -> "Solo listen · Paused"
+                isBuffering -> "Solo · Buffering…"
+                isPlaying -> "Solo · $displaySubtitle"
+                else -> "Solo · Paused"
+            }
+            val isFailed = (showLocalVoiceDeck && localDj.status == DjPlaybackStatus.FAILED) ||
+                (showSoloDeck && soloState.isFailed)
+            val isFiniteTrack = sourceType != DjSourceType.RADIO
+            val fallbackDurMs = when {
+                soloState.durationMs > 0L -> soloState.durationMs
+                (roomDjState?.durationMs ?: 0L) > 0L -> roomDjState?.durationMs ?: 0L
+                else -> 0L
             }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                // Drag handle visible when expanded to collapse cleanly
+                AnimatedVisibility(
+                    visible = isDeckExpanded,
+                    enter = expandVertically(tween(150)) + fadeIn(tween(140)),
+                    exit = shrinkVertically(tween(140)) + fadeOut(tween(120))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isDeckExpanded = false }
+                            .padding(top = 2.dp, bottom = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(34.dp)
+                                .height(3.5.dp)
+                                .clip(CircleShape)
+                                .background(palette.textSecondary.copy(alpha = 0.35f))
+                        )
+                    }
+                }
+
+                // Compact primary mini-player row (~44dp)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -1501,10 +1542,14 @@ private fun DjDeckBar(
                         sourceType = sourceType,
                         isPlaying = isPlaying,
                         accentColor = palette.accent,
-                        size = 38.dp
+                        size = 34.dp
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { isDeckExpanded = !isDeckExpanded }
+                    ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1514,46 +1559,47 @@ private fun DjDeckBar(
                                 text = displayTitle,
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.5.sp
+                                    fontSize = 13.sp
                                 ),
                                 color = palette.textPrimary,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
-                                    .padding(start = 2.dp, end = 4.dp)
+                                    .padding(end = 4.dp)
                                     .basicMarquee(
                                         iterations = Int.MAX_VALUE,
-                                        velocity = 34.dp,
+                                        velocity = 32.dp,
                                         initialDelayMillis = 1200
                                     )
                             )
                         }
                         Text(
                             text = statusSubtitle,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                             color = if (isBuffering || isPlaying) palette.accent else palette.textSecondary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 2.dp)
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
 
-                    // Play / Pause button (48.dp touch target with 36.dp circle visual)
+                    // Play / Pause button
                     IconButton(
                         onClick = onTogglePauseResume,
                         enabled = !isBuffering,
-                        modifier = Modifier.testTag("room_dj_play_pause_button")
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("room_dj_play_pause_button")
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(32.dp)
                                 .clip(CircleShape)
                                 .background(palette.accent),
                             contentAlignment = Alignment.Center
                         ) {
                             if (isBuffering) {
                                 NothingMatrixLoader(
-                                    sizeDp = 18.dp,
+                                    sizeDp = 16.dp,
                                     tokens = invertedTokens
                                 )
                             } else {
@@ -1561,36 +1607,88 @@ private fun DjDeckBar(
                                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (isPlaying) "Pause music" else "Resume music",
                                     tint = palette.onAccent,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                     }
 
-                    // Stop button (48.dp touch target with 36.dp circle visual)
-                    IconButton(
-                        onClick = onStop,
-                        modifier = Modifier.testTag("room_dj_stop_button")
-                    ) {
-                        Box(
+                    // Next / Skip (solo mode) or compact Stop (live voice mode)
+                    if (showSoloDeck) {
+                        IconButton(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                SoloMusicPlayer.playNext()
+                            },
                             modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(dangerColor.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
+                                .size(38.dp)
+                                .testTag("room_dj_next_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = "Stop music",
-                                tint = dangerColor,
-                                modifier = Modifier.size(17.dp)
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "Next track",
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
+                    } else {
+                        IconButton(
+                            onClick = onStop,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("room_dj_stop_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(dangerColor.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = "Stop music",
+                                    tint = dangerColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Explicit Expand (^) / Collapse (v) button
+                    IconButton(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            isDeckExpanded = !isDeckExpanded
+                        },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("room_dj_expand_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (isDeckExpanded) {
+                                Icons.Rounded.KeyboardArrowDown
+                            } else {
+                                Icons.Rounded.KeyboardArrowUp
+                            },
+                            contentDescription = if (isDeckExpanded) "Collapse DJ controls" else "Expand DJ controls",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
 
-                val isFailed = (showLocalVoiceDeck && localDj.status == DjPlaybackStatus.FAILED) ||
-                    (showSoloDeck && soloState.isFailed)
+                // Thin interactive shared timeline slider kept visible in compact bar
+                if (isFiniteTrack && (fallbackDurMs > 0L || isBuffering)) {
+                    IsolatedSoloSeekRow(
+                        fallbackDurationMs = fallbackDurMs,
+                        isBufferingIndeterminate = isBuffering && fallbackDurMs <= 0L,
+                        palette = palette,
+                        onSeekCommit = if (isVoiceDeck) onSeekRoom else onSeekSolo
+                    )
+                }
+
+                // Retry chip stays visible if stream failed
                 if (isFailed) {
                     val failText = (if (isVoiceDeck) localDj.errorMessage else soloState.errorMessage)
                         ?.takeIf { it.isNotBlank() } ?: "Couldn't load track • Tap to retry"
@@ -1601,12 +1699,13 @@ private fun DjDeckBar(
                         border = BorderStroke(1.dp, dangerColor.copy(alpha = 0.42f)),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(top = 2.dp)
                             .testTag("room_dj_error_retry_chip")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -1633,191 +1732,205 @@ private fun DjDeckBar(
                     }
                 }
 
-                // Isolated Interactive Seek Bar for BOTH Room DJ & Solo modes (finite tracks)
-                val isFiniteTrack = sourceType != DjSourceType.RADIO
-                val fallbackDurMs = when {
-                    soloState.durationMs > 0L -> soloState.durationMs
-                    (roomDjState?.durationMs ?: 0L) > 0L -> roomDjState?.durationMs ?: 0L
-                    else -> 0L
-                }
-                if (isFiniteTrack && (fallbackDurMs > 0L || isBuffering)) {
-                    IsolatedSoloSeekRow(
-                        fallbackDurationMs = fallbackDurMs,
-                        isBufferingIndeterminate = isBuffering && fallbackDurMs <= 0L,
-                        palette = palette,
-                        onSeekCommit = if (isVoiceDeck) onSeekRoom else onSeekSolo
-                    )
-                }
-
-                // Shared Room Volume Slider (0% - 100%) + Personal Local Mute Toggle
-                val isLocalMuted = if (isVoiceDeck) localDj.localMuted else soloState.localMuted
-                var isVolDragging by remember { mutableStateOf(false) }
-                var dragVol by remember { mutableIntStateOf(volumePercent) }
-                val shownVol = if (isVolDragging) dragVol else volumePercent
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                // Extended controls inside explicitly expandable/collapsible drawer
+                AnimatedVisibility(
+                    visible = isDeckExpanded,
+                    enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                    exit = shrinkVertically(tween(170)) + fadeOut(tween(130))
                 ) {
-                    IconButton(
-                        onClick = onToggleLocalMute,
-                        modifier = Modifier.testTag("room_dj_local_mute_button")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isLocalMuted || shownVol == 0) {
-                                Icons.AutoMirrored.Rounded.VolumeOff
-                            } else {
-                                Icons.AutoMirrored.Rounded.VolumeUp
-                            },
-                            contentDescription = if (isLocalMuted) "Unmute music for me" else "Mute music for me",
-                            tint = if (isLocalMuted) dangerColor else palette.textSecondary,
-                            modifier = Modifier.size(18.dp)
+                        HorizontalDivider(
+                            thickness = 0.75.dp,
+                            color = palette.borderSubtle.copy(alpha = 0.65f)
                         )
-                    }
-                    SlimDjSlider(
-                        value = shownVol.toFloat(),
-                        valueRange = 0f..100f,
-                        onValueChange = {
-                            isVolDragging = true
-                            val next = it.roundToInt().coerceIn(0, 100)
-                            dragVol = next
-                            onVolumeChange(next)
-                        },
-                        onValueChangeFinished = {
-                            val committed = dragVol
-                            isVolDragging = false
-                            onVolumeChangeFinished(committed)
-                        },
-                        activeColor = if (isLocalMuted) palette.textSecondary.copy(alpha = 0.45f) else palette.accent,
-                        inactiveColor = palette.surfaceInput,
-                        thumbColor = if (isLocalMuted) palette.textSecondary else palette.accent,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("room_dj_volume_slider")
-                    )
-                    Text(
-                        text = if (isLocalMuted) "MUTE" else "${shownVol}%",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = GeistMonoFontFamily,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 10.sp,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = if (isLocalMuted) dangerColor else palette.accent,
-                        modifier = Modifier
-                            .padding(start = 4.dp)
-                            .width(36.dp)
-                    )
-                }
 
-                // Solo Mode transport controls: Shuffle, Prev, Next, Repeat, Speed (1x-2x), Queue
-                if (showSoloDeck) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        IconButton(onClick = { SoloMusicPlayer.toggleShuffle() }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = "Toggle shuffle",
-                                tint = if (soloState.shuffleEnabled) palette.accent else palette.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        IconButton(onClick = { SoloMusicPlayer.playPrevious() }) {
-                            Icon(
-                                imageVector = Icons.Rounded.SkipPrevious,
-                                contentDescription = "Previous track",
-                                tint = palette.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(onClick = { SoloMusicPlayer.playNext() }) {
-                            Icon(
-                                imageVector = Icons.Rounded.SkipNext,
-                                contentDescription = "Next track",
-                                tint = palette.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(onClick = { SoloMusicPlayer.cycleRepeatMode() }) {
-                            Icon(
-                                imageVector = if (soloState.repeatMode == RepeatMode.ONE) {
-                                    Icons.Rounded.RepeatOne
-                                } else {
-                                    Icons.Rounded.Repeat
-                                },
-                                contentDescription = "Repeat ${soloState.repeatMode.label}",
-                                tint = if (soloState.repeatMode != RepeatMode.OFF) palette.accent else palette.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Surface(
-                            onClick = { SoloMusicPlayer.cyclePlaybackSpeed() },
-                            shape = RoundedCornerShape(8.dp),
-                            color = palette.surfaceInput
+                        // Shared Room Volume Slider (0% - 100%) + Personal Local Mute Toggle
+                        val isLocalMuted = if (isVoiceDeck) localDj.localMuted else soloState.localMuted
+                        var isVolDragging by remember { mutableStateOf(false) }
+                        var dragVol by remember { mutableIntStateOf(volumePercent) }
+                        val shownVol = if (isVolDragging) dragVol else volumePercent
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            IconButton(
+                                onClick = onToggleLocalMute,
+                                modifier = Modifier.testTag("room_dj_local_mute_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isLocalMuted || shownVol == 0) {
+                                        Icons.AutoMirrored.Rounded.VolumeOff
+                                    } else {
+                                        Icons.AutoMirrored.Rounded.VolumeUp
+                                    },
+                                    contentDescription = if (isLocalMuted) "Unmute music for me" else "Mute music for me",
+                                    tint = if (isLocalMuted) dangerColor else palette.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            SlimDjSlider(
+                                value = shownVol.toFloat(),
+                                valueRange = 0f..100f,
+                                onValueChange = {
+                                    isVolDragging = true
+                                    val next = it.roundToInt().coerceIn(0, 100)
+                                    dragVol = next
+                                    onVolumeChange(next)
+                                },
+                                onValueChangeFinished = {
+                                    val committed = dragVol
+                                    isVolDragging = false
+                                    onVolumeChangeFinished(committed)
+                                },
+                                activeColor = if (isLocalMuted) palette.textSecondary.copy(alpha = 0.45f) else palette.accent,
+                                inactiveColor = palette.surfaceInput,
+                                thumbColor = if (isLocalMuted) palette.textSecondary else palette.accent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("room_dj_volume_slider")
+                            )
                             Text(
-                                text = formatPlaybackSpeed(soloState.playbackSpeed),
+                                text = if (isLocalMuted) "MUTE" else "${shownVol}%",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = GeistMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.ExtraBold,
                                     fontSize = 10.sp,
                                     fontFeatureSettings = "tnum"
                                 ),
-                                color = palette.textPrimary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                color = if (isLocalMuted) dangerColor else palette.accent,
+                                modifier = Modifier
+                                    .padding(start = 4.dp)
+                                    .width(36.dp)
                             )
                         }
-                        IconButton(onClick = onOpenQueue) {
-                            Icon(
-                                imageVector = Icons.Rounded.QueueMusic,
-                                contentDescription = "Open Up Next queue",
-                                tint = if (soloState.queue.isNotEmpty()) palette.accent else palette.textSecondary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                }
 
-                // Optional 1-tap GC Voice Broadcast handoff chip when playing solo inside a Group Chat
-                if (showSoloDeck && onJoinGroupVoice != null) {
-                    Surface(
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            onJoinGroupVoice()
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = palette.accentSoft,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("room_dj_join_gc_voice_chip")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Headphones,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = joinVoiceLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.5.sp
-                                ),
-                                color = palette.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        // Solo Mode transport controls: Shuffle, Prev, Repeat, Speed, Queue, Stop
+                        if (showSoloDeck) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                IconButton(onClick = { SoloMusicPlayer.toggleShuffle() }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shuffle,
+                                        contentDescription = "Toggle shuffle",
+                                        tint = if (soloState.shuffleEnabled) palette.accent else palette.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(onClick = { SoloMusicPlayer.playPrevious() }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SkipPrevious,
+                                        contentDescription = "Previous track",
+                                        tint = palette.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(onClick = { SoloMusicPlayer.cycleRepeatMode() }) {
+                                    Icon(
+                                        imageVector = if (soloState.repeatMode == RepeatMode.ONE) {
+                                            Icons.Rounded.RepeatOne
+                                        } else {
+                                            Icons.Rounded.Repeat
+                                        },
+                                        contentDescription = "Repeat ${soloState.repeatMode.label}",
+                                        tint = if (soloState.repeatMode != RepeatMode.OFF) palette.accent else palette.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Surface(
+                                    onClick = { SoloMusicPlayer.cyclePlaybackSpeed() },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = palette.surfaceInput
+                                ) {
+                                    Text(
+                                        text = formatPlaybackSpeed(soloState.playbackSpeed),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = GeistMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.sp,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = palette.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                IconButton(onClick = onOpenQueue) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.QueueMusic,
+                                        contentDescription = "Open Up Next queue",
+                                        tint = if (soloState.queue.isNotEmpty()) palette.accent else palette.textSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onStop,
+                                    modifier = Modifier.testTag("room_dj_stop_button")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(dangerColor.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Stop,
+                                            contentDescription = "Stop music",
+                                            tint = dangerColor,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Optional 1-tap GC Voice Broadcast handoff chip when playing solo inside a Group Chat
+                        if (showSoloDeck && onJoinGroupVoice != null) {
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onJoinGroupVoice()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = palette.accentSoft,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("room_dj_join_gc_voice_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Headphones,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = joinVoiceLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp
+                                        ),
+                                        color = palette.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }

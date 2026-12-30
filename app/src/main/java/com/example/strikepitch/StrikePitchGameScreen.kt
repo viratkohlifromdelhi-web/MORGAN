@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -86,6 +87,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.FeedbackManager
@@ -335,6 +339,23 @@ fun StrikePitchGameScreen(
         else -> opponentPlayer?.bestName ?: topKit.tag
     }
 
+    // Lifecycle awareness: pause/cancel simulation loop cleanly when backgrounded or navigated away
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isLifecycleResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     // Native Physics Engine (runs on 1P Solo and 2P Host; Guest interpolates Host state)
     val engine = remember(launchConfig, localStadium, matchSeq, soloRoundNonce) {
         StrikePitchEngine(
@@ -346,13 +367,27 @@ fun StrikePitchGameScreen(
         ).apply { resetMatch() }
     }
 
-    var snapshot by remember(engine) { mutableStateOf(engine.snapshot()) }
-    var targetGuestSnapshot by remember(roomCode, matchSeq) { mutableStateOf<StrikePitchSnapshot?>(null) }
+    // Draw-phase-only mutable render state + invalidation tick (ZERO full-screen recomposition at 60fps)
+    val renderState = remember(engine) {
+        StrikePitchRenderState().also { engine.writeTo(it) }
+    }
+    val frameVersion = remember(engine) { mutableIntStateOf(0) }
+
+    // Discrete HUD state — updated only when score, whole second, dash step, or match phase changes
+    var hudState by remember(engine, isGuest) {
+        mutableStateOf(StrikePitchHudState.fromRenderState(renderState, isGuest))
+    }
+    val targetGuestRef = remember(roomCode, matchSeq) { arrayOfNulls<StrikePitchSnapshot>(1) }
     var guestInputSeq by remember(roomCode, matchSeq) { mutableIntStateOf(0) }
     var guestDashNonce by remember(roomCode, matchSeq) { mutableIntStateOf(0) }
     var lastGuestInputSentAt by remember { mutableStateOf(0L) }
 
-    fun handleSoundEvent(ev: StrikePitchSoundEvent, state: StrikePitchSnapshot) {
+    fun syncHudFromRenderState() {
+        val next = StrikePitchHudState.fromRenderState(renderState, isGuest)
+        if (next != hudState) hudState = next
+    }
+
+    fun handleSoundEvent(ev: StrikePitchSoundEvent, state: StrikePitchRenderState) {
         when (ev) {
             StrikePitchSoundEvent.HIT -> FeedbackManager.playStrikeKick(isPower = false)
             StrikePitchSoundEvent.POWER_HIT -> FeedbackManager.playStrikeKick(isPower = true)
@@ -371,19 +406,23 @@ fun StrikePitchGameScreen(
         }
     }
 
-    // 1P & Host 60Hz Fixed Simulation Loop (+ throttled ~28Hz RTDB state push for Host)
-    LaunchedEffect(engine, isGuest, isPaused) {
+    // 1P & Host 60Hz Fixed Simulation Loop (+ throttled ~25Hz RTDB state push for Host)
+    LaunchedEffect(engine, isGuest, isPaused, isLifecycleResumed) {
+        if (!isLifecycleResumed) return@LaunchedEffect
         if (isGuest) {
             var lastTime = 0L
             while (true) {
                 withFrameNanos { now ->
                     if (lastTime == 0L) lastTime = now
-                    val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                    val dt = StrikePitchPhysicsConstants.clampDeltaTime((now - lastTime) / 1_000_000_000f)
                     lastTime = now
-                    val target = targetGuestSnapshot
+                    val target = targetGuestRef[0]
                     if (target != null) {
-                        val alpha = (dt * 26f).coerceIn(0.22f, 0.92f)
-                        snapshot = StrikePitchEngine.blendSnapshots(snapshot, target, alpha)
+                        val alpha = (dt * 24f).coerceIn(0.20f, 0.90f)
+                        renderState.interpolateFrom(target, alpha)
+                        renderState.stepSparks()
+                        frameVersion.intValue++
+                        syncHudFromRenderState()
                     }
                 }
             }
@@ -395,19 +434,23 @@ fun StrikePitchGameScreen(
             while (true) {
                 withFrameNanos { now ->
                     if (lastFrameNs == 0L) lastFrameNs = now
-                    val dt = (now - lastFrameNs) / 1_000_000_000f
+                    val dt = StrikePitchPhysicsConstants.clampDeltaTime((now - lastFrameNs) / 1_000_000_000f)
                     lastFrameNs = now
                     if (!isPaused) {
                         stepEvents.clear()
-                        val next = engine.step(dt) { ev -> stepEvents.add(ev) }
-                        snapshot = next
-                        stepEvents.forEach { ev -> handleSoundEvent(ev, next) }
+                        engine.stepInto(dt, renderState) { ev -> stepEvents.add(ev) }
+                        renderState.stepSparks()
+                        frameVersion.intValue++
+                        syncHudFromRenderState()
+                        for (i in 0 until stepEvents.size) {
+                            handleSoundEvent(stepEvents[i], renderState)
+                        }
                         if (isHost && repository != null && roomCode.isNotBlank()) {
                             val nowMs = System.currentTimeMillis()
-                            if (nowMs - lastPushMs >= 34L || next.finished || next.goalCelebrationTimer > 0f) {
+                            if (nowMs - lastPushMs >= 40L || renderState.finished || renderState.goalCelebrationTimer > 0f) {
                                 lastPushMs = nowMs
                                 wireSeq++
-                                repository.pushHostState(roomCode, next.encodeWire(wireSeq, nowMs))
+                                repository.pushHostState(roomCode, engine.snapshot().encodeWire(wireSeq, nowMs))
                             }
                         }
                     }
@@ -440,7 +483,7 @@ fun StrikePitchGameScreen(
         var wasFinished = false
         repository.observeHostState(roomCode).collect { raw ->
             val decoded = StrikePitchSnapshot.decodeWire(raw) ?: return@collect
-            targetGuestSnapshot = decoded
+            targetGuestRef[0] = decoded
             if (decoded.hostTimestampMs > 0L) {
                 val rtt = abs(System.currentTimeMillis() - decoded.hostTimestampMs).toInt().coerceIn(8, 999)
                 onPingMeasured(rtt)
@@ -458,23 +501,23 @@ fun StrikePitchGameScreen(
 
     // Publish online FINISHED status & persist Career Stats once per match
     var recordedMatchId by remember { mutableStateOf("") }
-    LaunchedEffect(snapshot.finished, room?.meta?.statusEnum, matchSeq, soloRoundNonce) {
+    LaunchedEffect(hudState.finished, room?.meta?.statusEnum, matchSeq, soloRoundNonce) {
         val isOnlineFinished = !isSoloMode && room?.meta?.statusEnum == StrikePitchRoomStatus.FINISHED
-        if (!snapshot.finished && !isOnlineFinished) return@LaunchedEffect
+        if (!hudState.finished && !isOnlineFinished) return@LaunchedEffect
 
-        val p1Score = if (isOnlineFinished && room != null) room.result.p1Score else snapshot.p1Score
-        val p2Score = if (isOnlineFinished && room != null) room.result.p2Score else snapshot.p2Score
-        val p1Shots = if (isOnlineFinished && room != null) room.result.p1Shots else snapshot.p1Shots
-        val p2Shots = if (isOnlineFinished && room != null) room.result.p2Shots else snapshot.p2Shots
-        val p1Saves = if (isOnlineFinished && room != null) room.result.p1Saves else snapshot.p1Saves
-        val p2Saves = if (isOnlineFinished && room != null) room.result.p2Saves else snapshot.p2Saves
+        val p1Score = if (isOnlineFinished && room != null) room.result.p1Score else renderState.p1Score
+        val p2Score = if (isOnlineFinished && room != null) room.result.p2Score else renderState.p2Score
+        val p1Shots = if (isOnlineFinished && room != null) room.result.p1Shots else renderState.p1Shots
+        val p2Shots = if (isOnlineFinished && room != null) room.result.p2Shots else renderState.p2Shots
+        val p1Saves = if (isOnlineFinished && room != null) room.result.p1Saves else renderState.p1Saves
+        val p2Saves = if (isOnlineFinished && room != null) room.result.p2Saves else renderState.p2Saves
         val reason = if (isOnlineFinished && room != null && room.result.finishReason.isNotBlank()) {
             room.result.finishReason
         } else {
-            snapshot.finishReason.ifBlank { launchConfig.matchFormat.label }
+            renderState.finishReason.ifBlank { launchConfig.matchFormat.label }
         }
 
-        if (isHost && snapshot.finished && room?.meta?.statusEnum != StrikePitchRoomStatus.FINISHED) {
+        if (isHost && hudState.finished && room?.meta?.statusEnum != StrikePitchRoomStatus.FINISHED) {
             val winnerUid = if (p1Score >= p2Score) hostPlayer?.uid.orEmpty() else guestPlayer?.uid.orEmpty()
             onFinishOnlineMatch(winnerUid, p1Score, p2Score, p1Shots, p2Shots, p1Saves, p2Saves, reason)
         }
@@ -525,7 +568,7 @@ fun StrikePitchGameScreen(
             showVoiceControlSheet -> showVoiceControlSheet = false
             showRoomDjSheet -> showRoomDjSheet = false
             showChatDrawer -> showChatDrawer = false
-            isSoloMode && !snapshot.finished -> isPaused = !isPaused
+            isSoloMode && !hudState.finished -> isPaused = !isPaused
             else -> latestOnExit()
         }
     }
@@ -549,22 +592,21 @@ fun StrikePitchGameScreen(
         }
     }
 
-    val myScore = if (isGuest) snapshot.p2Score else snapshot.p1Score
-    val oppScore = if (isGuest) snapshot.p1Score else snapshot.p2Score
-    val myDashCharge = if (isGuest) snapshot.p2DashCharge else snapshot.p1DashCharge
-    val isMatchFinished = snapshot.finished || (!isSoloMode && room?.meta?.statusEnum == StrikePitchRoomStatus.FINISHED)
+    val myScore = hudState.myScore
+    val oppScore = hudState.oppScore
+    val isMatchFinished = hudState.finished || (!isSoloMode && room?.meta?.statusEnum == StrikePitchRoomStatus.FINISHED)
 
     fun triggerLocalDash() {
         if (isMatchFinished || isPaused) return
         if (isGuest) {
-            if (myDashCharge >= 1f && repository != null && roomCode.isNotBlank()) {
+            if (renderState.p2DashCharge >= 1f && repository != null && roomCode.isNotBlank()) {
                 guestDashNonce++
                 guestInputSeq++
                 FeedbackManager.playStrikeKick(isPower = true)
                 repository.pushGuestInput(
                     roomCode = roomCode,
-                    x = snapshot.p2X,
-                    y = snapshot.p2Y,
+                    x = renderState.p2X,
+                    y = renderState.p2Y,
                     active = true,
                     dashNonce = guestDashNonce,
                     seq = guestInputSeq
@@ -712,19 +754,19 @@ fun StrikePitchGameScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             val clockLabel = when {
-                                snapshot.isGoldenGoal -> "OT • GOLDEN"
+                                hudState.isGoldenGoal -> "OT • GOLDEN"
                                 launchConfig.matchFormat.durationSec > 0 -> {
-                                    val totalSec = snapshot.timeRemainingSec.toInt().coerceAtLeast(0)
+                                    val totalSec = hudState.timerSec
                                     "%d:%02d".format(totalSec / 60, totalSec % 60)
                                 }
                                 else -> "FT${launchConfig.matchFormat.targetGoals}"
                             }
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (snapshot.isGoldenGoal) colors.accentGold.copy(alpha = 0.16f) else colors.surface,
+                                color = if (hudState.isGoldenGoal) colors.accentGold.copy(alpha = 0.16f) else colors.surface,
                                 border = BorderStroke(
                                     0.8.dp,
-                                    if (snapshot.isGoldenGoal) colors.accentGold.copy(alpha = 0.55f) else colors.hairline.copy(alpha = 0.65f)
+                                    if (hudState.isGoldenGoal) colors.accentGold.copy(alpha = 0.55f) else colors.hairline.copy(alpha = 0.65f)
                                 )
                             ) {
                                 Row(
@@ -736,7 +778,7 @@ fun StrikePitchGameScreen(
                                         modifier = Modifier
                                             .size(5.dp)
                                             .clip(CircleShape)
-                                            .background(if (snapshot.isGoldenGoal) colors.accentGold else colors.primary)
+                                            .background(if (hudState.isGoldenGoal) colors.accentGold else colors.primary)
                                     )
                                     Text(
                                         text = clockLabel,
@@ -746,7 +788,7 @@ fun StrikePitchGameScreen(
                                             fontSize = 9.5.sp,
                                             letterSpacing = 0.4.sp
                                         ).withTabularDigits(),
-                                        color = if (snapshot.isGoldenGoal) colors.accentGold else colors.textSecondary,
+                                        color = if (hudState.isGoldenGoal) colors.accentGold else colors.textSecondary,
                                         maxLines = 1
                                     )
                                 }
@@ -788,29 +830,13 @@ fun StrikePitchGameScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.End)
                     ) {
-                        val oppUid = opponentPlayer?.uid.orEmpty()
-                        val oppTyping = chatPresence.isMemberTyping(oppUid)
-                        val oppInChat = chatPresence.isMemberInChat(oppUid)
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = topName,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (!isSoloMode && (oppTyping || oppInChat)) {
-                                Text(
-                                    text = if (oppTyping) "Typing..." else "In chat",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 9.5.sp,
-                                        fontWeight = if (oppTyping) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    color = if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857),
-                                    maxLines = 1
-                                )
-                            }
-                        }
+                        Text(
+                            text = topName,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Box(
                             modifier = Modifier
                                 .size(12.dp)
@@ -859,45 +885,7 @@ fun StrikePitchGameScreen(
                 }
             }
 
-            // 3b. Active Power-Up Countdown Badges (shows remaining seconds cleanly)
-            val myBig = if (isGuest) snapshot.p2BigTimer else snapshot.p1BigTimer
-            val myBarrier = if (isGuest) snapshot.p2BarrierTimer else snapshot.p1BarrierTimer
-            val myTurbo = if (isGuest) snapshot.p2TurboTimer else snapshot.p1TurboTimer
-            val myFreezeOnOpp = if (isGuest) snapshot.p1FreezeTimer else snapshot.p2FreezeTimer
-            val activeBuffs = buildList {
-                if (myBig > 0f) add(Triple("BIG", "%.1fs".format(myBig), Color(StrikePitchPowerUpType.GIANT_STRIKER.accentHex)))
-                if (myFreezeOnOpp > 0f) add(Triple("ICE", "%.1fs".format(myFreezeOnOpp), Color(StrikePitchPowerUpType.ICE_FREEZE.accentHex)))
-                if (myBarrier > 0f) add(Triple("WALL", "%.1fs".format(myBarrier), Color(StrikePitchPowerUpType.GOAL_BARRIER.accentHex)))
-                if (myTurbo > 0f) add(Triple("2X", "%.1fs".format(myTurbo), Color(StrikePitchPowerUpType.POWER_SHOT.accentHex)))
-            }
-            if (activeBuffs.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    activeBuffs.forEach { (code, remaining, accentColor) ->
-                        Surface(
-                            shape = CircleShape,
-                            color = accentColor.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.6f))
-                        ) {
-                            Text(
-                                text = "$code $remaining",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = GeistMonoFontFamily,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 10.sp
-                                ).withTabularDigits(),
-                                color = accentColor,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4. Native 60fps Football Pitch Canvas
+            // 4. Native 60fps Football Pitch Canvas (draw-phase-only invalidation)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -905,12 +893,16 @@ fun StrikePitchGameScreen(
                 contentAlignment = Alignment.Center
             ) {
                 StrikePitchBoardCanvas(
-                    snapshot = snapshot,
+                    renderState = renderState,
+                    frameVersion = frameVersion,
                     stadium = localStadium,
                     bottomKit = bottomKit,
                     topKit = topKit,
                     isGuestPerspective = isGuest,
                     isPaused = isPaused || isMatchFinished,
+                    isCelebrating = hudState.celebrating,
+                    scoredByBottom = hudState.scoredByBottom,
+                    isGoldenGoalOvertime = hudState.isGoldenGoal && !hudState.finished,
                     onPointerUpdate = { cx, cy, active ->
                         if (isGuest) {
                             val nowMs = System.currentTimeMillis()
@@ -940,13 +932,13 @@ fun StrikePitchGameScreen(
                 )
             }
 
-            // 5. Bottom Control Bar: Dash Power-Shot Button + Pause (1P) or Quick Banter Emojis (2P)
+            // 5. Simplified Bottom Control Dock: Generous Kick/Dash Button + Pause (1P) or Quick Emojis (2P)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val dashReady = myDashCharge >= 1f
+                val dashReady = hudState.dashReady
                 val stadiumAccent = Color(localStadium.accentHex)
                 val stadiumLuma = 0.299f * stadiumAccent.red + 0.587f * stadiumAccent.green + 0.114f * stadiumAccent.blue
                 val onDashReady = if (stadiumLuma > 0.48f) Color(0xFF04130C) else Color.White
@@ -957,48 +949,47 @@ fun StrikePitchGameScreen(
                 }
                 Surface(
                     onClick = { triggerLocalDash() },
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(26.dp),
                     color = if (dashReady) stadiumAccent else colors.surface,
                     border = BorderStroke(
                         1.2.dp,
-                        if (dashReady) Color.White.copy(alpha = 0.6f) else colors.hairline.copy(alpha = 0.6f)
+                        if (dashReady) Color.White.copy(alpha = 0.6f) else colors.hairline.copy(alpha = 0.65f)
                     ),
                     modifier = Modifier
-                        .height(48.dp)
+                        .height(52.dp)
                         .testTag("strike_pitch_dash_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Bolt,
-                            contentDescription = "Power Dash",
+                            contentDescription = "Kick Boost",
                             tint = if (dashReady) onDashReady else chargingAccent,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(19.dp)
                         )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            val pct = (myDashCharge.coerceIn(0f, 1f) * 100f).toInt()
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                text = if (dashReady) "DASH READY" else "CHARGE $pct%",
+                                text = if (dashReady) "KICK READY" else "BOOST ${hudState.dashPctStep}%",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 10.sp
+                                    fontSize = 10.5.sp
                                 ).withTabularDigits(),
                                 color = if (dashReady) onDashReady else colors.textPrimary
                             )
                             Box(
                                 modifier = Modifier
-                                    .width(68.dp)
+                                    .width(72.dp)
                                     .height(3.dp)
                                     .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.24f))
+                                    .background(Color.Black.copy(alpha = 0.22f))
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxHeight()
-                                        .fillMaxWidth(myDashCharge.coerceIn(0f, 1f))
+                                        .fillMaxWidth((hudState.dashPctStep / 100f).coerceIn(0f, 1f))
                                         .clip(CircleShape)
                                         .background(if (dashReady) onDashReady else chargingAccent)
                                 )
@@ -1008,7 +999,7 @@ fun StrikePitchGameScreen(
                 }
 
                 if (isLocal2P) {
-                    val p2DashReady = snapshot.p2DashCharge >= 1f
+                    val p2DashReady = hudState.p2DashReady
                     val p2KitColor = Color(topKit.primaryHex)
                     val p2KitLuma = 0.299f * p2KitColor.red + 0.587f * p2KitColor.green + 0.114f * p2KitColor.blue
                     val onP2DashReady = if (p2KitLuma > 0.48f) Color(0xFF04130C) else Color.White
@@ -1019,14 +1010,14 @@ fun StrikePitchGameScreen(
                     }
                     Surface(
                         onClick = { engine.triggerDash(isP1 = false) },
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(26.dp),
                         color = if (p2DashReady) p2KitColor else colors.surface,
                         border = BorderStroke(
                             1.2.dp,
                             if (p2DashReady) Color.White.copy(alpha = 0.6f) else colors.hairline.copy(alpha = 0.6f)
                         ),
                         modifier = Modifier
-                            .height(48.dp)
+                            .height(52.dp)
                             .testTag("strike_pitch_p2_dash_button")
                     ) {
                         Row(
@@ -1274,10 +1265,10 @@ fun StrikePitchGameScreen(
                 if (!colors.isDark && luma > 0.52f) Color(raw.red * 0.58f, raw.green * 0.58f, raw.blue * 0.58f, 1f) else raw
             }
             val didWin = myScore > oppScore
-            val myShots = if (isGuest) (room?.result?.p2Shots?.takeIf { it > 0 } ?: snapshot.p2Shots) else snapshot.p1Shots
-            val oppShots = if (isGuest) snapshot.p1Shots else (room?.result?.p2Shots?.takeIf { it > 0 } ?: snapshot.p2Shots)
-            val mySaves = if (isGuest) (room?.result?.p2Saves?.takeIf { it > 0 } ?: snapshot.p2Saves) else snapshot.p1Saves
-            val oppSaves = if (isGuest) snapshot.p1Saves else (room?.result?.p2Saves?.takeIf { it > 0 } ?: snapshot.p2Saves)
+            val myShots = if (isGuest) (room?.result?.p2Shots?.takeIf { it > 0 } ?: renderState.p2Shots) else renderState.p1Shots
+            val oppShots = if (isGuest) renderState.p1Shots else (room?.result?.p2Shots?.takeIf { it > 0 } ?: renderState.p2Shots)
+            val mySaves = if (isGuest) (room?.result?.p2Saves?.takeIf { it > 0 } ?: renderState.p2Saves) else renderState.p1Saves
+            val oppSaves = if (isGuest) renderState.p1Saves else (room?.result?.p2Saves?.takeIf { it > 0 } ?: renderState.p2Saves)
 
             Box(
                 modifier = Modifier
@@ -1448,6 +1439,41 @@ fun StrikePitchGameScreen(
                 gifUploadChatId = "strike_pitch_chat",
                 onDismiss = { showChatDrawer = false },
                 sheetTestTag = "strike_pitch_chat_sheet"
+            )
+        }
+    }
+}
+
+@Immutable
+private data class StrikePitchHudState(
+    val myScore: Int = 0,
+    val oppScore: Int = 0,
+    val timerSec: Int = 0,
+    val isGoldenGoal: Boolean = false,
+    val celebrating: Boolean = false,
+    val scoredByBottom: Boolean = false,
+    val finished: Boolean = false,
+    val dashReady: Boolean = true,
+    val dashPctStep: Int = 100,
+    val p2DashReady: Boolean = true
+) {
+    companion object {
+        fun fromRenderState(s: StrikePitchRenderState, isGuest: Boolean): StrikePitchHudState {
+            val myDash = if (isGuest) s.p2DashCharge else s.p1DashCharge
+            val rawPct = (myDash.coerceIn(0f, 1f) * 100f).toInt()
+            // Quantize dash charge to 10% steps so the control bar never recomposes at 60Hz
+            val pctStep = if (myDash >= 1f) 100 else (rawPct / 10) * 10
+            return StrikePitchHudState(
+                myScore = if (isGuest) s.p2Score else s.p1Score,
+                oppScore = if (isGuest) s.p1Score else s.p2Score,
+                timerSec = s.timeRemainingSec.toInt().coerceAtLeast(0),
+                isGoldenGoal = s.isGoldenGoal,
+                celebrating = s.goalCelebrationTimer > 0f && s.lastGoalByP1 != null,
+                scoredByBottom = if (isGuest) s.lastGoalByP1 == false else s.lastGoalByP1 == true,
+                finished = s.finished,
+                dashReady = myDash >= 1f,
+                dashPctStep = pctStep,
+                p2DashReady = s.p2DashCharge >= 1f
             )
         }
     }

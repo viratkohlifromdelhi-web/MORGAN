@@ -1085,6 +1085,64 @@ object GameInviteCodec {
     }
 }
 
+/**
+ * Pure validation helpers for message editing (#1).
+ */
+object MessageEditValidator {
+    fun isValidEdit(originalText: String, candidateText: String): Boolean {
+        val trimmed = candidateText.trim()
+        if (trimmed.isEmpty() || trimmed.length > ChatSchemaConstants.MAX_MESSAGE_LENGTH) return false
+        return trimmed != originalText.trim()
+    }
+}
+
+/**
+ * Pure state and eligibility helpers for multi-select message mode (#2).
+ */
+object MessageMultiSelectHelper {
+    fun toggleId(current: Set<String>, messageId: String): Set<String> {
+        if (messageId.isBlank()) return current
+        return if (messageId in current) current - messageId else current + messageId
+    }
+
+    fun canDeleteAllForEveryone(
+        selectedMessages: List<ChatMessage>,
+        currentUserId: String,
+        allowAdminOverride: Boolean = false
+    ): Boolean {
+        if (selectedMessages.isEmpty() || currentUserId.isBlank()) return false
+        return selectedMessages.all { msg ->
+            !msg.isDeletedEffective &&
+                !msg.isSystemMessage &&
+                (msg.senderId == currentUserId || allowAdminOverride)
+        }
+    }
+
+    fun formatCopyText(messages: List<ChatMessage>): String {
+        if (messages.isEmpty()) return ""
+        return messages
+            .filter { !it.isDeletedEffective && !it.isSystemMessage }
+            .sortedBy { it.serverTimestampMs }
+            .mapNotNull { msg ->
+                val cleanText = msg.text.trim()
+                if (cleanText.isNotEmpty()) {
+                    cleanText
+                } else {
+                    when (msg.messageType) {
+                        MessageType.IMAGE -> "[Photo]"
+                        MessageType.VIDEO -> "[Video]"
+                        MessageType.AUDIO -> "[Voice note]"
+                        MessageType.VIDEO_NOTE -> "[Video note]"
+                        MessageType.GIF -> "[GIF]"
+                        MessageType.FILE -> msg.fileName?.trim()?.takeIf { it.isNotEmpty() }?.let { "[File: $it]" } ?: "[File]"
+                        else -> null
+                    }
+                }
+            }
+            .joinToString("\n")
+    }
+}
+
 object ChatSchemaConstants {
     const val DELETED_MESSAGE_TEXT = "This message was deleted"
     const val SYSTEM_SENDER_ID = "system"

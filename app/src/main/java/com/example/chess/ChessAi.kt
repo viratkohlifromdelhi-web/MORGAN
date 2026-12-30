@@ -35,7 +35,7 @@ enum class ChessAiDifficulty(
         label = "Casual",
         subtitle = "Relaxed · d2",
         maxDepth = 2,
-        timeBudgetMs = 260L,
+        timeBudgetMs = 200L,
         useOpeningBook = true,
         topKSoftmax = 3,
         softmaxTemperatureCp = 85.0
@@ -44,7 +44,7 @@ enum class ChessAiDifficulty(
         label = "Club",
         subtitle = "Solid · d4",
         maxDepth = 4,
-        timeBudgetMs = 400L,
+        timeBudgetMs = 280L,
         useOpeningBook = true,
         topKSoftmax = 1,
         softmaxTemperatureCp = 0.0
@@ -53,7 +53,7 @@ enum class ChessAiDifficulty(
         label = "Tactical",
         subtitle = "Sharp · d6",
         maxDepth = 6,
-        timeBudgetMs = 900L,
+        timeBudgetMs = 600L,
         useOpeningBook = true,
         topKSoftmax = 1,
         softmaxTemperatureCp = 0.0
@@ -62,7 +62,7 @@ enum class ChessAiDifficulty(
         label = "Master",
         subtitle = "Deep · d8+",
         maxDepth = 10,
-        timeBudgetMs = 1_800L,
+        timeBudgetMs = 1_200L,
         useOpeningBook = true,
         topKSoftmax = 1,
         softmaxTemperatureCp = 0.0

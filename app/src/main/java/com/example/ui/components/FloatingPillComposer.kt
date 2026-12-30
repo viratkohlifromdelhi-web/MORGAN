@@ -189,11 +189,7 @@ fun FloatingPillComposer(
         mutableStateOf(TextFieldValue(text = composerText, selection = TextRange(composerText.length)))
     }
     if (textFieldValue.text != composerText) {
-        val clampedCursor = if (editingTarget != null) {
-            composerText.length
-        } else {
-            textFieldValue.selection.end.coerceIn(0, composerText.length)
-        }
+        val clampedCursor = textFieldValue.selection.end.coerceIn(0, composerText.length)
         textFieldValue = TextFieldValue(text = composerText, selection = TextRange(clampedCursor))
     }
     LaunchedEffect(editingTarget?.id) {
@@ -205,10 +201,8 @@ fun FloatingPillComposer(
             runCatching { inputFocusRequester.requestFocus() }
         }
     }
-    val canConfirmEdit = editingTarget == null || (
-        composerText.trim().isNotEmpty() &&
-            composerText.trim() != editingTarget.text.trim()
-        )
+    val canConfirmEdit = editingTarget == null ||
+        com.example.data.MessageEditValidator.isValidEdit(editingTarget.text, composerText)
     val dispatchSend = {
         if (editingTarget != null) {
             if (canConfirmEdit) {

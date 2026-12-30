@@ -35,6 +35,7 @@ import com.example.data.UserIdAuthService
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import com.example.data.MessageDeliveryStatus
+import com.example.data.MessageEditValidator
 import com.example.data.MessageType
 import com.example.data.OptimisticMessageMerger
 import com.example.data.ParticipantSummary
@@ -2586,7 +2587,7 @@ class ChatWorkspaceViewModel(
 
         val editing = _editingTarget.value
         if (editing != null) {
-            if (text == editing.text.trim()) {
+            if (!MessageEditValidator.isValidEdit(editing.text, text)) {
                 cancelEditing()
                 return
             }

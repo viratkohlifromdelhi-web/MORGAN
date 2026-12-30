@@ -36,6 +36,12 @@ object StrikePitchPhysicsConstants {
     const val DASH_ACTIVE_SEC = 0.24f
     const val GOAL_CELEBRATION_SEC = 1.65f
     const val POWERUP_SPAWN_INTERVAL_SEC = 9.5f
+    const val MIN_DT = 0.001f
+    const val MAX_DT = 0.05f
+
+    /** Clamps raw frame delta time to [MIN_DT, MAX_DT] to prevent physics tunneling/spikes. */
+    fun clampDeltaTime(dtRaw: Float): Float =
+        if (dtRaw.isNaN() || dtRaw.isInfinite()) MIN_DT else dtRaw.coerceIn(MIN_DT, MAX_DT)
 }
 
 enum class StrikePitchSoundEvent {
@@ -279,6 +285,7 @@ class StrikePitchEngine(
     private var p2TurboTimer = 0f
 
     private var orb: StrikePitchOrbState? = null
+    private var orbPulsePhase = 0f
     private var powerUpCooldown = 5.5f
     private var lastTouchIsP1: Boolean? = null
     private var lastTouchShotCooldown = 0f
@@ -294,7 +301,11 @@ class StrikePitchEngine(
     private var aiDashCooldown = 2.0f
     private var aiSkirtSide = 1f
 
-    private val recentTrail = ArrayDeque<StrikePitchTrailPoint>(36)
+    private val trailCap = 24
+    private val trailX = FloatArray(trailCap)
+    private val trailY = FloatArray(trailCap)
+    private var trailHead = 0
+    private var trailCount = 0
     private var frozenGoalTrail: List<StrikePitchTrailPoint> = emptyList()
 
     fun resetMatch() {
@@ -316,6 +327,7 @@ class StrikePitchEngine(
         p1Won = null
         finishReason = ""
         orb = null
+        orbPulsePhase = 0f
         powerUpCooldown = 5.5f
         aiSkirtSide = 1f
         aiDashCooldown = 1.6f
@@ -359,7 +371,8 @@ class StrikePitchEngine(
         p2TargetX = p2X
         p2TargetY = p2Y
 
-        recentTrail.clear()
+        trailHead = 0
+        trailCount = 0
         frozenGoalTrail = emptyList()
         lastTouchIsP1 = null
     }
@@ -409,10 +422,25 @@ class StrikePitchEngine(
     }
 
     fun step(dtRaw: Float, emitEvent: (StrikePitchSoundEvent) -> Unit = {}): StrikePitchSnapshot {
-        val dt = dtRaw.coerceIn(0.001f, 0.035f)
+        advancePhysics(dtRaw, emitEvent)
+        return snapshot()
+    }
+
+    /** Advances simulation with clamped dt and writes directly into [out] with zero heap allocations. */
+    fun stepInto(
+        dtRaw: Float,
+        out: StrikePitchRenderState,
+        emitEvent: (StrikePitchSoundEvent) -> Unit = {}
+    ) {
+        advancePhysics(dtRaw, emitEvent)
+        writeTo(out)
+    }
+
+    private fun advancePhysics(dtRaw: Float, emitEvent: (StrikePitchSoundEvent) -> Unit) {
+        val dt = StrikePitchPhysicsConstants.clampDeltaTime(dtRaw)
         seq++
 
-        if (finished) return snapshot()
+        if (finished) return
 
         val rechargeStep = dt / StrikePitchPhysicsConstants.DASH_RECHARGE_SEC
         p1DashCharge = (p1DashCharge + rechargeStep).coerceAtMost(1f)
@@ -428,12 +456,12 @@ class StrikePitchEngine(
             ballVy *= 0.90f
             if (goalCelebrationTimer <= 0f) {
                 if (checkMatchCompletion(emitEvent)) {
-                    return snapshot()
+                    return
                 }
                 resetKickoff(kickTowardP1 = lastGoalByP1 == false)
                 emitEvent(StrikePitchSoundEvent.WHISTLE)
             }
-            return snapshot()
+            return
         }
 
         // Countdown timer for 90s + Golden Goal
@@ -445,7 +473,7 @@ class StrikePitchEngine(
                     p1Won = p1Score > p2Score
                     finishReason = "Full Time"
                     emitEvent(StrikePitchSoundEvent.FULLTIME)
-                    return snapshot()
+                    return
                 } else {
                     isGoldenGoal = true
                     emitEvent(StrikePitchSoundEvent.WHISTLE)
@@ -484,18 +512,16 @@ class StrikePitchEngine(
             }
         }
 
-        // Record ball trail for visual ribbon & goal replay
-        recentTrail.addLast(StrikePitchTrailPoint(ballX, ballY))
-        while (recentTrail.size > 34) {
-            recentTrail.removeFirst()
-        }
+        // Record ball trail into fixed ring buffer (zero heap allocation)
+        trailX[trailHead] = ballX
+        trailY[trailHead] = ballY
+        trailHead = (trailHead + 1) % trailCap
+        if (trailCount < trailCap) trailCount++
 
         // Spawn & collect Arcade Power-Ups
         if (powerUpsEnabled) {
             stepPowerUps(dt, emitEvent)
         }
-
-        return snapshot()
     }
 
     private fun integrateStriker(isP1: Boolean, dt: Float, speedScale: Float) {
@@ -938,13 +964,24 @@ class StrikePitchEngine(
         }
     }
 
+    private fun buildTrailList(): List<StrikePitchTrailPoint> {
+        if (trailCount == 0) return emptyList()
+        val list = ArrayList<StrikePitchTrailPoint>(trailCount)
+        val start = if (trailCount < trailCap) 0 else trailHead
+        for (i in 0 until trailCount) {
+            val idx = (start + i) % trailCap
+            list.add(StrikePitchTrailPoint(trailX[idx], trailY[idx]))
+        }
+        return list
+    }
+
     private fun scoreGoal(byP1: Boolean, emitEvent: (StrikePitchSoundEvent) -> Unit) {
         if (goalCelebrationTimer > 0f) return
         if (byP1) p1Score++ else p2Score++
         lastGoalByP1 = byP1
         goalSeq++
         goalCelebrationTimer = StrikePitchPhysicsConstants.GOAL_CELEBRATION_SEC
-        frozenGoalTrail = recentTrail.toList()
+        frozenGoalTrail = buildTrailList()
         emitEvent(StrikePitchSoundEvent.GOAL)
     }
 
@@ -977,14 +1014,14 @@ class StrikePitchEngine(
                 val ox = 72f + random.nextFloat() * (W - 144f)
                 val oy = halfH + (random.nextFloat() - 0.5f) * 90f
                 orb = StrikePitchOrbState(type = picked, x = ox, y = oy)
+                orbPulsePhase = 0f
                 powerUpCooldown = StrikePitchPhysicsConstants.POWERUP_SPAWN_INTERVAL_SEC
             }
         } else {
-            val nextOrb = current.copy(pulsePhase = (current.pulsePhase + dt * 4.5f) % (2f * PI.toFloat()))
-            orb = nextOrb
-            val dP1 = hypot(p1X - nextOrb.x, p1Y - nextOrb.y)
-            val dP2 = hypot(p2X - nextOrb.x, p2Y - nextOrb.y)
-            val dBall = hypot(ballX - nextOrb.x, ballY - nextOrb.y)
+            orbPulsePhase = (orbPulsePhase + dt * 4.5f) % (2f * PI.toFloat())
+            val dP1 = hypot(p1X - current.x, p1Y - current.y)
+            val dP2 = hypot(p2X - current.x, p2Y - current.y)
+            val dBall = hypot(ballX - current.x, ballY - current.y)
             val collectorIsP1: Boolean? = when {
                 dP1 <= strikerRadius(true) + 18f -> true
                 dP2 <= strikerRadius(false) + 18f -> false
@@ -992,8 +1029,9 @@ class StrikePitchEngine(
                 else -> null
             }
             if (collectorIsP1 != null) {
-                applyPowerUp(nextOrb.type, collectorIsP1)
+                applyPowerUp(current.type, collectorIsP1)
                 orb = null
+                orbPulsePhase = 0f
                 powerUpCooldown = StrikePitchPhysicsConstants.POWERUP_SPAWN_INTERVAL_SEC
                 emitEvent(StrikePitchSoundEvent.POWERUP)
             }
@@ -1015,6 +1053,56 @@ class StrikePitchEngine(
                 if (toP1) p1TurboTimer = 8.0f else p2TurboTimer = 8.0f
             }
         }
+    }
+
+    /** Copies live engine state into [out] without allocating any objects. */
+    fun writeTo(out: StrikePitchRenderState) {
+        out.seq = seq
+        out.ballX = ballX
+        out.ballY = ballY
+        out.ballVx = ballVx
+        out.ballVy = ballVy
+        out.ballSpin = ballSpin
+        out.p1X = p1X
+        out.p1Y = p1Y
+        out.p2X = p2X
+        out.p2Y = p2Y
+        out.p1Score = p1Score
+        out.p2Score = p2Score
+        out.p1Shots = p1Shots
+        out.p2Shots = p2Shots
+        out.p1Saves = p1Saves
+        out.p2Saves = p2Saves
+        out.p1DashCharge = p1DashCharge
+        out.p2DashCharge = p2DashCharge
+        out.p1DashTimer = p1DashTimer
+        out.p2DashTimer = p2DashTimer
+        out.p1BigTimer = p1BigTimer
+        out.p2BigTimer = p2BigTimer
+        out.p1FreezeTimer = p1FreezeTimer
+        out.p2FreezeTimer = p2FreezeTimer
+        out.p1BarrierTimer = p1BarrierTimer
+        out.p2BarrierTimer = p2BarrierTimer
+        out.p1TurboTimer = p1TurboTimer
+        out.p2TurboTimer = p2TurboTimer
+        val currentOrb = orb
+        if (currentOrb != null) {
+            out.orbTypeOrdinal = currentOrb.type.ordinal
+            out.orbX = currentOrb.x
+            out.orbY = currentOrb.y
+            out.orbPulsePhase = orbPulsePhase
+        } else {
+            out.orbTypeOrdinal = -1
+        }
+        out.timeRemainingSec = timeRemainingSec
+        out.isGoldenGoal = isGoldenGoal
+        out.goalCelebrationTimer = goalCelebrationTimer
+        out.lastGoalByP1 = lastGoalByP1
+        out.goalSeq = goalSeq
+        out.finished = finished
+        out.p1Won = p1Won
+        out.finishReason = finishReason
+        out.copyTrailFrom(trailX, trailY, trailHead, trailCount, trailCap)
     }
 
     fun snapshot(): StrikePitchSnapshot = StrikePitchSnapshot(
@@ -1051,7 +1139,7 @@ class StrikePitchEngine(
         p2BarrierTimer = p2BarrierTimer,
         p1TurboTimer = p1TurboTimer,
         p2TurboTimer = p2TurboTimer,
-        orb = orb,
+        orb = orb?.copy(pulsePhase = orbPulsePhase),
         timeRemainingSec = timeRemainingSec,
         isGoldenGoal = isGoldenGoal,
         goalCelebrationTimer = goalCelebrationTimer,
@@ -1060,7 +1148,7 @@ class StrikePitchEngine(
         finished = finished,
         p1Won = p1Won,
         finishReason = finishReason,
-        replayTrail = if (goalCelebrationTimer > 0f) frozenGoalTrail else recentTrail.toList()
+        replayTrail = if (goalCelebrationTimer > 0f) frozenGoalTrail else buildTrailList()
     )
 
     companion object {
@@ -1094,3 +1182,210 @@ class StrikePitchEngine(
         }
     }
 }
+
+/**
+ * Pure Kotlin mutable state holder updated every physics frame with zero heap allocations.
+ * Read inside the Compose Canvas draw phase (invalidated via a separate draw-only frame tick)
+ * so 60fps movement never triggers full-screen recomposition.
+ */
+class StrikePitchRenderState {
+    var seq: Int = 0
+    var ballX: Float = StrikePitchPhysicsConstants.PITCH_W / 2f
+    var ballY: Float = StrikePitchPhysicsConstants.HALF_H
+    var ballVx: Float = 0f
+    var ballVy: Float = 0f
+    var ballSpin: Float = 0f
+    var p1X: Float = StrikePitchPhysicsConstants.PITCH_W / 2f
+    var p1Y: Float = StrikePitchPhysicsConstants.PITCH_H - 86f
+    var p2X: Float = StrikePitchPhysicsConstants.PITCH_W / 2f
+    var p2Y: Float = 86f
+    var p1Score: Int = 0
+    var p2Score: Int = 0
+    var p1Shots: Int = 0
+    var p2Shots: Int = 0
+    var p1Saves: Int = 0
+    var p2Saves: Int = 0
+    var p1DashCharge: Float = 1f
+    var p2DashCharge: Float = 1f
+    var p1DashTimer: Float = 0f
+    var p2DashTimer: Float = 0f
+    var p1BigTimer: Float = 0f
+    var p2BigTimer: Float = 0f
+    var p1FreezeTimer: Float = 0f
+    var p2FreezeTimer: Float = 0f
+    var p1BarrierTimer: Float = 0f
+    var p2BarrierTimer: Float = 0f
+    var p1TurboTimer: Float = 0f
+    var p2TurboTimer: Float = 0f
+    var orbTypeOrdinal: Int = -1
+    var orbX: Float = -1f
+    var orbY: Float = -1f
+    var orbPulsePhase: Float = 0f
+    var timeRemainingSec: Float = 0f
+    var isGoldenGoal: Boolean = false
+    var goalCelebrationTimer: Float = 0f
+    var lastGoalByP1: Boolean? = null
+    var goalSeq: Int = 0
+    var finished: Boolean = false
+    var p1Won: Boolean? = null
+    var finishReason: String = ""
+
+    // Pre-allocated ball trail ring buffer (oldest -> newest order copied directly from engine).
+    val trailCap: Int = 24
+    val trailX: FloatArray = FloatArray(trailCap)
+    val trailY: FloatArray = FloatArray(trailCap)
+    var trailCount: Int = 0
+
+    // Pre-allocated impact spark ring buffer (zero GC allocations during play).
+    val sparkCap: Int = 14
+    val sparkX: FloatArray = FloatArray(sparkCap)
+    val sparkY: FloatArray = FloatArray(sparkCap)
+    val sparkVx: FloatArray = FloatArray(sparkCap)
+    val sparkVy: FloatArray = FloatArray(sparkCap)
+    val sparkLife: FloatArray = FloatArray(sparkCap)
+    val sparkKind: IntArray = IntArray(sparkCap)
+    private var sparkCursor: Int = 0
+    private var prevVx: Float = 0f
+    private var prevVy: Float = 0f
+    private var prevVelInitialized: Boolean = false
+
+    fun copyTrailFrom(srcX: FloatArray, srcY: FloatArray, head: Int, count: Int, cap: Int) {
+        val n = count.coerceAtMost(trailCap)
+        val start = if (count < cap) 0 else head
+        val offset = (count - n).coerceAtLeast(0)
+        for (i in 0 until n) {
+            val idx = (start + offset + i) % cap
+            trailX[i] = srcX[idx]
+            trailY[i] = srcY[idx]
+        }
+        trailCount = n
+    }
+
+    /** Smoothly interpolates toward a remote Host snapshot with zero heap allocations. */
+    fun interpolateFrom(target: StrikePitchSnapshot, alpha: Float) {
+        val t = alpha.coerceIn(0.15f, 1f)
+        val isFirst = seq == 0
+        val jumpDist = hypot(target.ballX - ballX, target.ballY - ballY)
+        val snapBall = isFirst || jumpDist > 110f || target.goalSeq != goalSeq
+
+        seq = target.seq
+        ballX = if (snapBall) target.ballX else ballX + (target.ballX - ballX) * t
+        ballY = if (snapBall) target.ballY else ballY + (target.ballY - ballY) * t
+        ballVx = target.ballVx
+        ballVy = target.ballVy
+        ballSpin = target.ballSpin
+        p1X = if (isFirst) target.p1X else p1X + (target.p1X - p1X) * t
+        p1Y = if (isFirst) target.p1Y else p1Y + (target.p1Y - p1Y) * t
+        p2X = if (isFirst) target.p2X else p2X + (target.p2X - p2X) * t
+        p2Y = if (isFirst) target.p2Y else p2Y + (target.p2Y - p2Y) * t
+        p1Score = target.p1Score
+        p2Score = target.p2Score
+        p1Shots = target.p1Shots
+        p2Shots = target.p2Shots
+        p1Saves = target.p1Saves
+        p2Saves = target.p2Saves
+        p1DashCharge = target.p1DashCharge
+        p2DashCharge = target.p2DashCharge
+        p1DashTimer = target.p1DashTimer
+        p2DashTimer = target.p2DashTimer
+        p1BigTimer = target.p1BigTimer
+        p2BigTimer = target.p2BigTimer
+        p1FreezeTimer = target.p1FreezeTimer
+        p2FreezeTimer = target.p2FreezeTimer
+        p1BarrierTimer = target.p1BarrierTimer
+        p2BarrierTimer = target.p2BarrierTimer
+        p1TurboTimer = target.p1TurboTimer
+        p2TurboTimer = target.p2TurboTimer
+        val orb = target.orb
+        if (orb != null) {
+            orbTypeOrdinal = orb.type.ordinal
+            orbX = orb.x
+            orbY = orb.y
+            orbPulsePhase = orb.pulsePhase
+        } else {
+            orbTypeOrdinal = -1
+        }
+        timeRemainingSec = target.timeRemainingSec
+        isGoldenGoal = target.isGoldenGoal
+        goalCelebrationTimer = target.goalCelebrationTimer
+        lastGoalByP1 = target.lastGoalByP1
+        goalSeq = target.goalSeq
+        finished = target.finished
+        p1Won = target.p1Won
+        finishReason = target.finishReason
+
+        val srcTrail = target.replayTrail
+        if (srcTrail.isNotEmpty()) {
+            val n = srcTrail.size.coerceAtMost(trailCap)
+            val start = srcTrail.size - n
+            for (i in 0 until n) {
+                trailX[i] = srcTrail[start + i].x
+                trailY[i] = srcTrail[start + i].y
+            }
+            trailCount = n
+        } else if (snapBall) {
+            trailCount = 0
+        } else {
+            // Shift trail buffer for smooth local guest ribbon
+            if (trailCount < trailCap) {
+                trailX[trailCount] = ballX
+                trailY[trailCount] = ballY
+                trailCount++
+            } else {
+                System.arraycopy(trailX, 1, trailX, 0, trailCap - 1)
+                System.arraycopy(trailY, 1, trailY, 0, trailCap - 1)
+                trailX[trailCap - 1] = ballX
+                trailY[trailCap - 1] = ballY
+            }
+        }
+    }
+
+    /** Updates impact sparks directly from the frame loop (no coroutine launch per frame). */
+    fun stepSparks() {
+        val vx = ballVx
+        val vy = ballVy
+        if (!prevVelInitialized) {
+            prevVx = vx
+            prevVy = vy
+            prevVelInitialized = true
+            return
+        }
+        val dvx = vx - prevVx
+        val dvy = vy - prevVy
+        val deltaSq = dvx * dvx + dvy * dvy
+        prevVx = vx
+        prevVy = vy
+
+        for (i in 0 until sparkCap) {
+            if (sparkLife[i] > 0f) {
+                sparkX[i] += sparkVx[i]
+                sparkY[i] += sparkVy[i]
+                sparkVx[i] *= 0.86f
+                sparkVy[i] *= 0.86f
+                sparkLife[i] = (sparkLife[i] - 0.14f).coerceAtLeast(0f)
+            }
+        }
+
+        if (deltaSq > 160_000f && goalCelebrationTimer <= 0f) {
+            val nearGoalLine = ballY <= 48f || ballY >= StrikePitchPhysicsConstants.PITCH_H - 48f
+            val outsideMouth = ballX < StrikePitchPhysicsConstants.GOAL_LEFT || ballX > StrikePitchPhysicsConstants.GOAL_RIGHT
+            val isMiss = nearGoalLine && outsideMouth
+            val burstCount = if (isMiss) 6 else 5
+            val baseAngle = atan2(dvy, dvx)
+            for (k in 0 until burstCount) {
+                val idx = sparkCursor % sparkCap
+                sparkCursor++
+                val spread = (k - burstCount / 2f) * 0.52f + ((seq + k) % 3) * 0.11f
+                val angle = baseAngle + spread
+                val spd = if (isMiss) (4.2f + (k % 3) * 1.5f) else (3.4f + (k % 3) * 1.3f)
+                sparkX[idx] = ballX
+                sparkY[idx] = ballY
+                sparkVx[idx] = cos(angle) * spd
+                sparkVy[idx] = sin(angle) * spd
+                sparkLife[idx] = 1f
+                sparkKind[idx] = if (isMiss) 1 else 0
+            }
+        }
+    }
+}
+

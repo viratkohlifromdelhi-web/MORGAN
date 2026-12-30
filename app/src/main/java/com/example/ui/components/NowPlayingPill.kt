@@ -748,7 +748,7 @@ fun NowPlayingPill(
                     palette.borderSubtle
                 }
             ),
-            shadowElevation = 6.dp,
+            shadowElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("room_dj_now_playing_pill")
@@ -934,7 +934,7 @@ fun SoloMiniPlayerBar(
                     palette.borderSubtle
                 }
             ),
-            shadowElevation = 8.dp,
+            shadowElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("solo_mini_player_bar")

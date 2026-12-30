@@ -43,6 +43,50 @@ object ChessBoardGeometry {
         val rankIdx = if (!isFlipped) (7 - row) else row
         return "${'a' + fileIdx}${'1' + rankIdx}"
     }
+
+    /**
+     * Normalizes an arbitrary board rotation angle to either `0` or `180` degrees.
+     */
+    fun normalizeBoardRotation(rotationDegrees: Int): Int {
+        val mod = ((rotationDegrees % 360) + 360) % 360
+        return if (mod in 90..269) 180 else 0
+    }
+
+    /**
+     * Maps a raw tap coordinate `(tapX, tapY)` on the square board canvas into the underlying
+     * board cell `(row, col)` in `0..7`, accounting for GPU `graphicsLayer` rotation (`0°`/`180°`).
+     */
+    fun mapTapToBoardCell(
+        tapX: Float,
+        tapY: Float,
+        boardSizePx: Float,
+        rotationDegrees: Int = 0
+    ): Pair<Int, Int>? {
+        if (boardSizePx <= 0f) return null
+        val cellPx = boardSizePx / 8f
+        val visualCol = (tapX / cellPx).toInt().coerceIn(0, 7)
+        val visualRow = (tapY / cellPx).toInt().coerceIn(0, 7)
+        return if (normalizeBoardRotation(rotationDegrees) == 180) {
+            (7 - visualRow) to (7 - visualCol)
+        } else {
+            visualRow to visualCol
+        }
+    }
+
+    /**
+     * Maps a raw tap coordinate `(tapX, tapY)` directly to an algebraic square (`"e4"`),
+     * combining both base board flip state and live `graphicsLayer` rotation (`0°`/`180°`).
+     */
+    fun mapTapToSquare(
+        tapX: Float,
+        tapY: Float,
+        boardSizePx: Float,
+        isFlipped: Boolean,
+        rotationDegrees: Int = 0
+    ): String? {
+        val (row, col) = mapTapToBoardCell(tapX, tapY, boardSizePx, rotationDegrees) ?: return null
+        return visualCellToSquare(row, col, isFlipped)
+    }
 }
 
 object ChessBoardCache {

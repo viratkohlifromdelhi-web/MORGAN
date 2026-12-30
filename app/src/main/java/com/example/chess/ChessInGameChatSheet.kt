@@ -39,7 +39,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -149,6 +153,7 @@ fun ChessInGameChatSheet(
 
     var draft by remember { mutableStateOf("") }
     var showStickers by remember { mutableStateOf(false) }
+    var selectedEmojiCategory by remember { mutableIntStateOf(0) }
     var isInputFocused by remember { mutableStateOf(false) }
     var replyingTo by remember(initialReplyTarget?.id) { mutableStateOf(initialReplyTarget) }
     val isImeVisible = WindowInsets.isImeVisible
@@ -341,7 +346,13 @@ fun ChessInGameChatSheet(
         onDismiss()
     }
 
-    BackHandler(enabled = true) { dismissClean() }
+    BackHandler(enabled = true) {
+        if (showStickers) {
+            showStickers = false
+        } else {
+            dismissClean()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -642,27 +653,147 @@ fun ChessInGameChatSheet(
                 }
 
                 AnimatedVisibility(visible = showStickers) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    val categories = remember { CHESS_EMOJI_CATEGORIES }
+                    val stickersTabIndex = categories.size
+                    val safeIdx = selectedEmojiCategory.coerceIn(0, stickersTabIndex)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .background(colors.surfaceElevated)
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("chess_chat_emoji_drawer"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(KineticStickerPack.all.take(10), key = { it.id }, contentType = { "chess_sticker" }) { st ->
-                            Box(
-                                modifier = Modifier
-                                    .size(62.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        FeedbackManager.playEmojiPop()
-                                        onSendMessage("", st.id, replyingTo)
-                                        replyingTo = null
-                                        showStickers = false
-                                    }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                KineticStickerCard(
-                                    sticker = st,
-                                    compact = true,
-                                    modifier = Modifier.fillMaxSize()
+                                itemsIndexed(categories) { idx, cat ->
+                                    val selected = safeIdx == idx
+                                    Surface(
+                                        onClick = {
+                                            FeedbackManager.playUiTap()
+                                            selectedEmojiCategory = idx
+                                        },
+                                        shape = CircleShape,
+                                        color = if (selected) colors.primary.copy(alpha = 0.18f) else colors.surface,
+                                        border = BorderStroke(
+                                            width = if (selected) 1.dp else 0.7.dp,
+                                            color = if (selected) colors.primary else hairlineColor
+                                        )
+                                    ) {
+                                        Text(
+                                            text = "${cat.icon} ${cat.label}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                fontSize = 11.sp
+                                            ),
+                                            color = if (selected) colors.primary else colors.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                                item {
+                                    val selected = safeIdx == stickersTabIndex
+                                    Surface(
+                                        onClick = {
+                                            FeedbackManager.playUiTap()
+                                            selectedEmojiCategory = stickersTabIndex
+                                        },
+                                        shape = CircleShape,
+                                        color = if (selected) colors.primary.copy(alpha = 0.18f) else colors.surface,
+                                        border = BorderStroke(
+                                            width = if (selected) 1.dp else 0.7.dp,
+                                            color = if (selected) colors.primary else hairlineColor
+                                        )
+                                    ) {
+                                        Text(
+                                            text = "✨ Stickers",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                fontSize = 11.sp
+                                            ),
+                                            color = if (selected) colors.primary else colors.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(
+                                onClick = { showStickers = false },
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .testTag("chess_chat_emoji_close_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close emoji panel",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(16.dp)
                                 )
+                            }
+                        }
+
+                        if (safeIdx == stickersTabIndex) {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(4),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            ) {
+                                gridItems(KineticStickerPack.all, key = { it.id }) { st ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                FeedbackManager.playEmojiPop()
+                                                onSendMessage("", st.id, replyingTo)
+                                                replyingTo = null
+                                            }
+                                    ) {
+                                        KineticStickerCard(
+                                            sticker = st,
+                                            compact = true,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val activeCategory = categories[safeIdx]
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(7),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            ) {
+                                gridItems(activeCategory.emojis) { emoji ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                FeedbackManager.playEmojiPop()
+                                                if (draft.length + emoji.length <= 240) {
+                                                    draft += emoji
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(text = emoji, fontSize = 22.sp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -737,10 +868,16 @@ fun ChessInGameChatSheet(
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Surface(
-                        onClick = { showStickers = !showStickers },
+                        onClick = {
+                            val opening = !showStickers
+                            if (opening) dismissKeyboardNow()
+                            showStickers = opening
+                        },
                         shape = CircleShape,
                         color = if (showStickers) colors.primary.copy(alpha = 0.2f) else pillSurfaceColor,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("chess_chat_emoji_toggle_btn")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
