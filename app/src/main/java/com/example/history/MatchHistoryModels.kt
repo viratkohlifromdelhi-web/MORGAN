@@ -46,7 +46,13 @@ data class MatchPlayerEntry(
     val score: Int = 0,
     val isBot: Boolean = false,
     val isWinner: Boolean = false,
-    val stats: Map<String, Long> = emptyMap()
+    val stats: Map<String, Long> = emptyMap(),
+    val cutsMade: Int = 0,
+    val bountyCuts: Int = 0,
+    val powersUsed: Int = 0,
+    val snakesBlocked: Int = 0,
+    val biggestComebackTiles: Int = 0,
+    val diceHistogram: DiceHistogramStats = DiceHistogramStats()
 ) {
     @get:Exclude
     val labelName: String
@@ -137,7 +143,14 @@ data class MatchHistoryRecord(
     val openingName: String = "",
     val movesSan: List<String> = emptyList(),
     val configLabel: String = "",
-    val savedByUid: String = ""
+    val savedByUid: String = "",
+    val ruleset: String = "",
+    val cutsMade: Map<String, Int> = emptyMap(),
+    val bountyCuts: Map<String, Int> = emptyMap(),
+    val powersUsed: Map<String, Int> = emptyMap(),
+    val snakesBlocked: Map<String, Int> = emptyMap(),
+    val biggestComebackTiles: Map<String, Int> = emptyMap(),
+    val playerDiceHistograms: Map<String, DiceHistogramStats> = emptyMap()
 ) {
     @get:Exclude
     val gameEnum: MatchGameType

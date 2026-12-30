@@ -201,10 +201,16 @@ internal fun LudoClassicArenaPanel(
     adminOverlayContent: @Composable () -> Unit,
     instantTapMove: Boolean = false,
     showColorblindShapes: Boolean = boardState.meta?.effectiveRules?.colorblindShapes ?: false,
+    onActivateReadyCard: () -> Unit = {},
+    onChooseTwinDie: (Int) -> Unit = {},
+    onApplyNudge: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = LudoBoardTheme.CLASSIC_ARENA
-    val tokensToWin = boardState.meta?.effectiveRules?.tokensPerPlayer ?: LudoEngine.TOKENS_PER_SEAT
+    val activeRules = boardState.meta?.effectiveRules ?: LudoRulesConfig.DYNAMIC_ARENA
+    val tokensToWin = activeRules.tokensPerPlayer
+    val colors = MorganTheme.colors
+    val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
 
     val localSeatIdx = LudoEngine.visualCornerToCanonicalSeat(0, mySeatCorner)
     val topLeftSeatIdx = LudoEngine.visualCornerToCanonicalSeat(1, mySeatCorner)
@@ -222,6 +228,40 @@ internal fun LudoClassicArenaPanel(
     }
     val primaryOpponent = boardState.playerBySeat(primaryOpponentSeatIdx)
     val topExtraOpponents = otherSeatedPlayers.filter { it.seat != primaryOpponentSeatIdx }
+
+    val localUid = localPlayer?.uid.orEmpty()
+    val localCardWire = game.readyCard[localUid].orEmpty()
+    val localCard = LudoTacticalCard.fromWire(localCardWire)
+    val isLocalTurn = mySeat != null && game.turnSeat == mySeat && !isMatchFinished
+    val localInEndgame = mySeat != null && LudoEngine.isInEndgame(game.tokens, mySeat, isSixPlayer = false)
+    val localHasYardToken = mySeat != null && game.tokensForSeat(mySeat).any { it == LudoEngine.BASE_STEP }
+    val localNudgeArmed = isLocalTurn &&
+        game.phase == LudoGamePhase.MOVE &&
+        localCard == LudoTacticalCard.TACTICAL_NUDGE &&
+        !game.nudgeAppliedThisTurn &&
+        !localInEndgame &&
+        game.diceValue in 1..6
+    val canLocalNudgeMinus = remember(localNudgeArmed, game.diceValue, game.tokens, mySeat) {
+        if (!localNudgeArmed || mySeat == null) false
+        else game.tokensForSeat(mySeat).any { step ->
+            step >= LudoEngine.START_STEP &&
+                LudoDiceRng.validateTacticalNudgeTarget(step, game.diceValue, -1, LudoEngine.HOME_STEP) != null
+        }
+    }
+    val canLocalNudgePlus = remember(localNudgeArmed, game.diceValue, game.tokens, mySeat) {
+        if (!localNudgeArmed || mySeat == null) false
+        else game.tokensForSeat(mySeat).any { step ->
+            step >= LudoEngine.START_STEP &&
+                LudoDiceRng.validateTacticalNudgeTarget(step, game.diceValue, 1, LudoEngine.HOME_STEP) != null
+        }
+    }
+    val canActivateLocalCard = when (localCard) {
+        LudoTacticalCard.TWIN_DICE -> isLocalTurn && game.phase == LudoGamePhase.ROLL && game.pendingTwinDice.isEmpty() && !game.usedCardThisTurn && !localInEndgame
+        LudoTacticalCard.REVENGE_DEPLOY -> isLocalTurn && game.phase == LudoGamePhase.ROLL && localHasYardToken && !game.usedCardThisTurn && !localInEndgame
+        LudoTacticalCard.TACTICAL_NUDGE -> localNudgeArmed
+        null -> false
+    }
+    var selectedTwinIdx by remember(game.pendingTwinDice, game.seq) { mutableStateOf<Int?>(null) }
 
     var showEmojiPopover by remember { mutableStateOf(false) }
     var lastEmojiSentMs by remember { mutableLongStateOf(0L) }
@@ -266,6 +306,8 @@ internal fun LudoClassicArenaPanel(
                         tokensToWin = tokensToWin,
                         isActiveTurn = game.turnSeat == opp.seat && !isMatchFinished,
                         isInVoice = isInVoice,
+                        momentumPercent = game.momentum[opp.uid] ?: 0,
+                        hasReadyCard = !game.readyCard[opp.uid].isNullOrBlank(),
                         reactionBubble = reactionBubbles[opp.seat],
                         onBubbleTapped = onBubbleTapped,
                         canTapPlayer = !opp.isLeft && opp.uid != localPlayer?.uid,
@@ -456,6 +498,8 @@ internal fun LudoClassicArenaPanel(
                     isActiveTurn = game.turnSeat == localSeatIdx && !isMatchFinished,
                     isInVoice = isInVoice,
                     isVoiceMuted = isLocalVoiceMuted,
+                    momentumPercent = game.momentum[localUid] ?: 0,
+                    hasReadyCard = localCard != null,
                     reactionBubble = reactionBubbles[localSeatIdx],
                     showSpeechPill = true,
                     unreadChatCount = unreadChatCount,
@@ -471,12 +515,35 @@ internal fun LudoClassicArenaPanel(
                     alignEnd = false
                 )
 
-                // Center: Reserved spacer between local and primary opponent avatars
-                Spacer(
-                    modifier = Modifier
-                        .width(76.dp)
-                        .height(54.dp)
-                )
+                // Center: Tactical Card Action Pill when local player holds a ready card (else clean spacer)
+                if (localCard != null && !localInEndgame) {
+                    val pillText = when (localCard) {
+                        LudoTacticalCard.TWIN_DICE -> "🎲 ${localCard.shortPill}"
+                        LudoTacticalCard.TACTICAL_NUDGE -> localCard.shortPill
+                        LudoTacticalCard.REVENGE_DEPLOY -> "🚀 ${localCard.shortPill}"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        TacticalCardActionPill(
+                            cardPillLabel = pillText,
+                            isEnabled = canActivateLocalCard,
+                            isNudgeArmed = localNudgeArmed,
+                            canNudgeMinus = canLocalNudgeMinus,
+                            canNudgePlus = canLocalNudgePlus,
+                            onActivateCard = onActivateReadyCard,
+                            onNudgeDelta = onApplyNudge
+                        )
+                    }
+                } else {
+                    Spacer(
+                        modifier = Modifier
+                            .width(76.dp)
+                            .height(54.dp)
+                    )
+                }
 
                 // Right: Primary Opponent Square Framed Avatar + reaction bubble + tap to open Voice/Player Sheet
                 ClassicArenaAvatarSlot(
@@ -485,6 +552,8 @@ internal fun LudoClassicArenaPanel(
                     isActiveTurn = game.turnSeat == primaryOpponentSeatIdx && !isMatchFinished,
                     isInVoice = isInVoice,
                     isVoiceMuted = false,
+                    momentumPercent = primaryOpponent?.let { game.momentum[it.uid] } ?: 0,
+                    hasReadyCard = primaryOpponent != null && !game.readyCard[primaryOpponent.uid].isNullOrBlank(),
                     reactionBubble = reactionBubbles[primaryOpponentSeatIdx],
                     showSpeechPill = false,
                     unreadChatCount = 0,
@@ -552,7 +621,7 @@ internal fun LudoClassicArenaPanel(
                     )
 
                     // Center Spacer reserving width under the elevated Shared Dice Box
-                    Spacer(modifier = Modifier.width(82.dp))
+                    Spacer(modifier = Modifier.width(if (isLocalTurn && game.pendingTwinDice.size == 2) 136.dp else 82.dp))
 
                     // Right Wing: Opponent Name + Trophy/Home Count + Pawn Badge + 5 Dots
                     ClassicArenaDockWing(
@@ -568,22 +637,45 @@ internal fun LudoClassicArenaPanel(
                 }
             }
 
-            // Elevated Center Shared Dice Box (74.dp x 74.dp) protruding cleanly above dock rim
-            ClassicArenaCenterDiceTray(
-                diceValue = displayedDiceFace,
-                activeSeatPalette = activeDicePalette,
-                canRoll = isMyRollPhase && !isMatchFinished && !boardState.isSubmitting,
-                isRolling = isDiceTumbling,
-                hasRolled = hasRolled,
-                rollId = game.lastRoll.rollId,
-                isLocalRollPending = isLocalRollPending,
-                tumbleDurationMs = diceTumbleDurationMs,
-                pauseIdleAnimations = isChatExpanded,
-                onRollDice = onRollDice,
-                modifier = Modifier
-                    .offset(y = (-6).dp)
-                    .size(76.dp)
-            )
+            // Elevated Center Shared Dice Box (or TwinDiceWell when pendingTwinDice.size == 2)
+            if (isLocalTurn && game.pendingTwinDice.size == 2 && mySeat != null) {
+                val disabled = game.pendingTwinDice.indices.filter { idx ->
+                    val dieVal = game.pendingTwinDice[idx]
+                    game.tokensForSeat(mySeat).none { st ->
+                        st >= LudoEngine.START_STEP &&
+                            LudoDiceRng.canUseTwinDiceForFinish(st, dieVal, LudoEngine.HOME_STEP)
+                    } && game.tokensForSeat(mySeat).none { st -> st == LudoEngine.BASE_STEP && dieVal == 6 }
+                }.toSet()
+                TwinDiceWell(
+                    pendingTwinDice = game.pendingTwinDice,
+                    accentColor = activeDicePalette.primary,
+                    accentHighlight = activeDicePalette.highlight,
+                    accentDark = activeDicePalette.dark,
+                    selectedIndex = selectedTwinIdx,
+                    disabledIndices = disabled,
+                    onDieTapped = { idx, die ->
+                        selectedTwinIdx = idx
+                        onChooseTwinDie(die)
+                    },
+                    modifier = Modifier.offset(y = (-8).dp)
+                )
+            } else {
+                ClassicArenaCenterDiceTray(
+                    diceValue = displayedDiceFace,
+                    activeSeatPalette = activeDicePalette,
+                    canRoll = isMyRollPhase && !isMatchFinished && !boardState.isSubmitting,
+                    isRolling = isDiceTumbling,
+                    hasRolled = hasRolled,
+                    rollId = game.lastRoll.rollId,
+                    isLocalRollPending = isLocalRollPending,
+                    tumbleDurationMs = diceTumbleDurationMs,
+                    pauseIdleAnimations = isChatExpanded,
+                    onRollDice = onRollDice,
+                    modifier = Modifier
+                        .offset(y = (-6).dp)
+                        .size(76.dp)
+                )
+            }
         }
     }
 }
@@ -616,6 +708,8 @@ private fun ClassicArenaTopMiniCard(
     tokensToWin: Int,
     isActiveTurn: Boolean,
     isInVoice: Boolean,
+    momentumPercent: Int = 0,
+    hasReadyCard: Boolean = false,
     reactionBubble: LudoReactionBubble?,
     onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     canTapPlayer: Boolean = false,
@@ -652,7 +746,19 @@ private fun ClassicArenaTopMiniCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(modifier = Modifier.size(30.dp)) {
+                Box(modifier = Modifier.size(34.dp)) {
+                    if (!player.isLeft && (momentumPercent > 0 || hasReadyCard)) {
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            drawMomentumGaugeArc(
+                                momentumPercent = momentumPercent,
+                                hasReadyCard = hasReadyCard,
+                                accentColor = CHAMPAGNE_GOLD_ACTIVE,
+                                trackColor = Color.White.copy(alpha = 0.16f),
+                                readyGlowColor = Color(0xFFD71921),
+                                strokeWidthPx = 2.dp.toPx()
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(28.dp)
@@ -681,6 +787,16 @@ private fun ClassicArenaTopMiniCard(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
+                    }
+                    if (hasReadyCard && !player.isLeft) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFD71921))
+                                .border(1.dp, Color.White, CircleShape)
+                        )
                     }
                     if (!player.isLeft) {
                         VoiceAvatarMuteBadge(
@@ -921,6 +1037,8 @@ private fun ClassicArenaAvatarSlot(
     isActiveTurn: Boolean,
     isInVoice: Boolean,
     isVoiceMuted: Boolean,
+    momentumPercent: Int = 0,
+    hasReadyCard: Boolean = false,
     reactionBubble: LudoReactionBubble?,
     showSpeechPill: Boolean,
     unreadChatCount: Int,
@@ -975,85 +1093,112 @@ private fun ClassicArenaAvatarSlot(
                     )
                 }
 
-                // 56.dp Square Framed Avatar with warm tonal gradient placeholder & crisp active turn border
+                // 64.dp outer gauge wrapper hosting 56.dp Square Framed Avatar + circular Momentum arc
                 Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF0E2957))
-                        .border(
-                            width = if (isActiveTurn || isSpeaking) 2.8.dp else 1.8.dp,
-                            color = borderColor,
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                        .then(
-                            if (onAvatarClick != null) {
-                                Modifier
-                                    .clickable(onClick = onAvatarClick)
-                                    .testTag("ludo_classic_avatar_remove_$seat")
-                            } else Modifier
-                        ),
+                    modifier = Modifier.size(64.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (!player?.photoUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = player?.photoUrl,
-                            contentDescription = player?.displayName ?: "Player avatar",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            pal.highlight.copy(alpha = 0.85f),
-                                            pal.primary.copy(alpha = 0.90f),
-                                            pal.dark
+                    if (player != null && !player.isLeft && (momentumPercent > 0 || hasReadyCard)) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawMomentumGaugeArc(
+                                momentumPercent = momentumPercent,
+                                hasReadyCard = hasReadyCard,
+                                accentColor = CHAMPAGNE_GOLD_ACTIVE,
+                                trackColor = Color.White.copy(alpha = 0.16f),
+                                readyGlowColor = Color(0xFFD71921),
+                                strokeWidthPx = 2.6.dp.toPx()
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF0E2957))
+                            .border(
+                                width = if (isActiveTurn || isSpeaking) 2.8.dp else 1.8.dp,
+                                color = borderColor,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .then(
+                                if (onAvatarClick != null) {
+                                    Modifier
+                                        .clickable(onClick = onAvatarClick)
+                                        .testTag("ludo_classic_avatar_remove_$seat")
+                                } else Modifier
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!player?.photoUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = player?.photoUrl,
+                                contentDescription = player?.displayName ?: "Player avatar",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                pal.highlight.copy(alpha = 0.85f),
+                                                pal.primary.copy(alpha = 0.90f),
+                                                pal.dark
+                                            )
                                         )
-                                    )
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = (player?.displayName?.ifBlank { player.username } ?: "P")
-                                    .take(1)
-                                    .uppercase(),
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
-                                color = Color(0xFFFFFDF7)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = (player?.displayName?.ifBlank { player.username } ?: "P")
+                                        .take(1)
+                                        .uppercase(),
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
+                                    color = Color(0xFFFFFDF7)
+                                )
+                            }
+                        }
+                        if (player != null && !player.isLeft) {
+                            VoiceAvatarMuteBadge(
+                                uid = player.uid,
+                                isInVoice = isInVoice,
+                                badgeSize = 16.dp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(2.dp)
                             )
                         }
-                    }
-                    if (player != null && !player.isLeft) {
-                        VoiceAvatarMuteBadge(
-                            uid = player.uid,
-                            isInVoice = isInVoice,
-                            badgeSize = 16.dp,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(2.dp)
-                        )
-                    }
 
-                    if (isVoiceMuted) {
+                        if (isVoiceMuted) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(2.dp)
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xCCDC2626)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MicOff,
+                                    contentDescription = "Voice muted",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (hasReadyCard && player != null && !player.isLeft) {
                         Box(
                             modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(2.dp)
-                                .size(18.dp)
+                                .align(Alignment.TopEnd)
+                                .size(11.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xCCDC2626)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MicOff,
-                                contentDescription = "Voice muted",
-                                tint = Color.White,
-                                modifier = Modifier.size(11.dp)
-                            )
-                        }
+                                .background(Color(0xFFD71921))
+                                .border(1.2.dp, Color.White, CircleShape)
+                        )
                     }
                 }
 

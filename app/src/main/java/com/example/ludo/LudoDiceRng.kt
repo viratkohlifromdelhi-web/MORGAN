@@ -31,6 +31,24 @@ object LudoDiceRng {
     const val SHARED_POOL_SIZE = 6 * SHARED_POOL_COPIES_PER_FACE // 36 dice: {1..6} x 6
     const val SHARED_POOL_REFILL_THRESHOLD = 8                   // Refill when shared pool <= 8
 
+    /** Opening 12-die warmup shoe (25% sixes identically for every seat 1..6). */
+    val OPENING_WARMUP_SHOE: List<Int> = listOf(6, 6, 6, 5, 5, 4, 4, 3, 3, 2, 1, 1)
+    const val WARMUP_ACTIVE_PIECE_THRESHOLD = 3
+    const val WARMUP_MAX_PLAYER_ROLLS = 10
+    const val YARD_DROUGHT_TRIGGER = 3
+
+    /** Creates a fresh 12-die opening warmup shoe, Fisher-Yates shuffled with [random]. */
+    fun createShuffledWarmupShoe(random: SecureRandom = SecureRandom()): MutableList<Int> {
+        val pool = ArrayList<Int>(OPENING_WARMUP_SHOE)
+        for (i in pool.size - 1 downTo 1) {
+            val j = random.nextInt(i + 1)
+            val tmp = pool[i]
+            pool[i] = pool[j]
+            pool[j] = tmp
+        }
+        return pool
+    }
+
     /** Creates a fresh 18-die shoe ({1..6} x 3), Fisher-Yates shuffled with [random]. */
     fun createShuffledShoe(random: SecureRandom = SecureRandom()): MutableList<Int> {
         val pool = ArrayList<Int>(SHOE_SIZE)
@@ -406,6 +424,195 @@ object LudoDiceRng {
             playerRollCount = rngState.playerRollCount + (key to nextPlayerCount),
             sixCount = nextSixCount
         )
+    }
+
+    /**
+     * Draws a roll for either `DYNAMIC_ARENA` or `PURE_CLASSIC`.
+     *
+     * Strictly symmetric & board-blind to seat index, host status, bot status, leader status,
+     * and opponent state:
+     * - When [inEndgame] is `true` OR [ruleset] == [ArenaRuleset.PURE_CLASSIC]: draws strictly
+     *   from the unmodified balanced 18-die shoe ([drawNextRoll]), ZERO warmup shoe, ZERO guard.
+     * - When [ruleset] == [ArenaRuleset.DYNAMIC_ARENA] && ![inEndgame]:
+     *   - Warmup window (`activeOrFinishedCount < 3 && playerRollsSoFar < 10`): uses the 12-die
+     *     [OPENING_WARMUP_SHOE] (`25%` sixes identically for every seat), refilling from it if
+     *     empty while still inside the window. Once `>= 3` active/finished OR `>= 10` rolls,
+     *     seamlessly switches to the balanced 18-die shoe (refilling when `remaining.size <= 4`).
+     *   - Yard-Drought Guard: if `unlockedNotFinishedCount < 2 && consecutiveNonSixTurns >= 3 &&
+     *     blockedFace != 6`, swaps the next `6` in `pool` to index `0` (refilling if needed,
+     *     strictly honoring the `6 -> 6 -> 6` ban!).
+     * - Strictly enforces symmetric anti-triple blocking (`6 -> 6 -> 6` banned; `6 -> 6 -> 1..5` playable).
+     */
+    fun drawDynamicArenaRoll(
+        bag: PlayerDiceBag,
+        activeOrFinishedCount: Int,
+        unlockedNotFinishedCount: Int,
+        playerRollsSoFar: Int,
+        consecutiveNonSixTurns: Int,
+        inEndgame: Boolean,
+        ruleset: ArenaRuleset,
+        forcedBlockedFace: Int? = null,
+        random: SecureRandom = SecureRandom()
+    ): Triple<Int, PlayerDiceBag, Boolean> {
+        if (inEndgame || ruleset == ArenaRuleset.PURE_CLASSIC) {
+            val (rolled, nextBag) = drawNextRoll(
+                bag = bag,
+                forcedBlockedFace = forcedBlockedFace,
+                random = random
+            )
+            return Triple(rolled, nextBag, false)
+        }
+
+        val cleanRemaining = bag.remaining.filter { it in 1..6 }
+        val cleanRecent = bag.recentRolls.filter { it in 1..6 }.takeLast(RECENT_HISTORY_LIMIT)
+
+        val inWarmupWindow = activeOrFinishedCount < WARMUP_ACTIVE_PIECE_THRESHOLD &&
+            playerRollsSoFar < WARMUP_MAX_PLAYER_ROLLS
+
+        var pool: MutableList<Int> = if (inWarmupWindow) {
+            if (cleanRemaining.isEmpty()) {
+                createShuffledWarmupShoe(random)
+            } else {
+                cleanRemaining.toMutableList()
+            }
+        } else {
+            if (cleanRemaining.size <= REFILL_THRESHOLD) {
+                createShuffledShoe(random)
+            } else {
+                cleanRemaining.toMutableList()
+            }
+        }
+
+        val blockedFace: Int? = resolveBlockedFace(cleanRecent, forcedBlockedFace)
+        var usedDroughtGuard = false
+
+        val droughtEligible = unlockedNotFinishedCount < 2 &&
+            consecutiveNonSixTurns >= YARD_DROUGHT_TRIGGER &&
+            blockedFace != 6
+
+        if (droughtEligible) {
+            var sixIdx = pool.indexOf(6)
+            if (sixIdx < 0) {
+                pool = if (inWarmupWindow) {
+                    createShuffledWarmupShoe(random)
+                } else {
+                    createShuffledShoe(random)
+                }
+                sixIdx = pool.indexOf(6)
+            }
+            if (sixIdx > 0) {
+                val tmp = pool[0]
+                pool[0] = pool[sixIdx]
+                pool[sixIdx] = tmp
+            }
+            usedDroughtGuard = true
+        }
+
+        // Guarantee symmetric anti-triple even if drought guard did not run
+        if (blockedFace != null && pool[0] == blockedFace) {
+            val swapCandidates = (1 until pool.size).filter { pool[it] != blockedFace }
+            if (swapCandidates.isNotEmpty()) {
+                val swapIdx = swapCandidates[random.nextInt(swapCandidates.size)]
+                val tmp = pool[0]
+                pool[0] = pool[swapIdx]
+                pool[swapIdx] = tmp
+            }
+        }
+
+        val rolled = pool.removeAt(0)
+        val nextRecent = (cleanRecent + rolled).takeLast(RECENT_HISTORY_LIMIT)
+        return Triple(
+            rolled,
+            PlayerDiceBag(remaining = pool, recentRolls = nextRecent),
+            inWarmupWindow || usedDroughtGuard
+        )
+    }
+
+    /**
+     * Draws 2 fair dice sequentially from the balanced 18-die shoe, honoring symmetric anti-triple
+     * blocking on BOTH offered dice so neither can offer a banned triple-6 (or any triple).
+     * Finish-line legality is guarded via [canUseTwinDiceForFinish].
+     */
+    fun drawTwinDicePair(
+        bag: PlayerDiceBag,
+        inEndgame: Boolean,
+        forcedBlockedFace: Int? = null,
+        random: SecureRandom = SecureRandom()
+    ): Pair<Pair<Int, Int>, PlayerDiceBag> {
+        val cleanRecent = bag.recentRolls.filter { it in 1..6 }.takeLast(RECENT_HISTORY_LIMIT)
+        val initialBlocked = resolveBlockedFace(cleanRecent, forcedBlockedFace)
+
+        val (die1, bagAfter1) = drawNextRoll(
+            bag = bag,
+            forcedBlockedFace = initialBlocked,
+            random = random
+        )
+        // Neither offered die may be a banned triple face for the current roll (e.g., 6 after 6->6).
+        val secondBlocked = initialBlocked ?: resolveBlockedFace(bagAfter1.recentRolls, null)
+        val (die2, bagAfter2) = drawNextRoll(
+            bag = bagAfter1,
+            forcedBlockedFace = secondBlocked,
+            random = random
+        )
+        return (die1 to die2) to bagAfter2
+    }
+
+    /**
+     * Validates a `TACTICAL_NUDGE` delta (`-1` or `+1`) applied to [baseDice] from [fromStep].
+     * Returns adjusted die in `1..6` ONLY if `nudgeDelta in listOf(-1, 1)`, result is in `1..6`,
+     * AND `fromStep + adjusted < homeStep` (strictly forbids nudging onto `HOME_STEP` / `SIX_HOME_STEP`).
+     */
+    fun validateTacticalNudgeTarget(
+        fromStep: Int,
+        baseDice: Int,
+        nudgeDelta: Int,
+        homeStep: Int
+    ): Int? {
+        if (baseDice !in 1..6) return null
+        if (nudgeDelta != -1 && nudgeDelta != 1) return null
+        val adjusted = baseDice + nudgeDelta
+        if (adjusted !in 1..6) return null
+        if (fromStep < -1 || fromStep >= homeStep) return null
+        if (fromStep + adjusted >= homeStep) return null
+        return adjusted
+    }
+
+    /**
+     * Returns `false` if a `TWIN_DICE` choice would be used inside the final 5-tile home lane
+     * (`fromStep >= homeStep - 5`) OR to land directly on (or overshoot) [homeStep].
+     */
+    fun canUseTwinDiceForFinish(
+        fromStep: Int,
+        chosenDie: Int,
+        homeStep: Int
+    ): Boolean {
+        if (chosenDie !in 1..6) return false
+        if (fromStep >= homeStep - 5) return false
+        if (fromStep + chosenDie >= homeStep) return false
+        return true
+    }
+
+    /**
+     * Deterministic Sudden Heat Hot Tile selector shared identically across all clients from
+     * `(roomSeed, roundNumber)`. Never selects a safe star/start index in [safeGlobalIndices].
+     * Callers rotating every 6 full rounds should pass the activation round (e.g., `6, 12, 18...`).
+     */
+    fun pickHotTileGlobalIdx(
+        roomSeed: Long,
+        roundNumber: Int,
+        isSixPlayer: Boolean,
+        safeGlobalIndices: Set<Int>
+    ): Int {
+        val loopSize = if (isSixPlayer) 78 else 52
+        val candidates = (0 until loopSize).filter { it !in safeGlobalIndices }
+        if (candidates.isEmpty()) return -1
+        var z = roomSeed xor
+            (roundNumber.toLong() * -0x61c8864680b583ebL) xor
+            (if (isSixPlayer) 0x517cc1b727220a95L else -0x389c9e7e46a3e131L)
+        z = (z xor (z ushr 30)) * -0x40a7b892e31b1a47L
+        z = (z xor (z ushr 27)) * -0x6b2fb644ecceee15L
+        z = z xor (z ushr 31)
+        return candidates[Math.floorMod(z, candidates.size.toLong()).toInt()]
     }
 
     /**

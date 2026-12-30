@@ -135,6 +135,7 @@ fun LudoLobbyScreen(
     onSnakesSelectMaxPlayers: (Int) -> Unit = {},
     onSnakesSelectMode: (com.example.snakes.SnakesMode) -> Unit = {},
     onSnakesSelectGameMode: (SnakesGameMode) -> Unit = {},
+    onSnakesSelectRuleset: (com.example.ludo.ArenaRuleset) -> Unit = {},
     onSnakesSelectTheme: (com.example.snakes.SnakesBoardTheme) -> Unit = {},
     onSnakesJoinCodeChanged: (String) -> Unit = {},
     onSnakesCreateRoom: () -> Unit = {},
@@ -372,7 +373,7 @@ fun LudoLobbyScreen(
         }
         com.example.games.GameWaitingRoomView(
             gameTitle = "🐍 Snakes & Ladders",
-            configPill = "${meta.mode.label} • ${meta.boardTheme.label}",
+            configPill = "${meta.ruleset.shortLabel} • ${meta.mode.label} • ${meta.boardTheme.label}",
             houseRuleBadges = meta.gameMode.summaryBadges(),
             roomCode = meta.roomCode,
             voiceChannelId = com.example.data.VoiceCallManager.sanitizeChannelId("snakes_${meta.roomCode}"),
@@ -621,6 +622,7 @@ fun LudoLobbyScreen(
                         onSelectMaxPlayers = onSnakesSelectMaxPlayers,
                         onSelectMode = onSnakesSelectMode,
                         onSelectGameMode = onSnakesSelectGameMode,
+                        onSelectRuleset = onSnakesSelectRuleset,
                         onSelectTheme = onSnakesSelectTheme,
                         onJoinCodeChanged = onSnakesJoinCodeChanged,
                         onCreateRoom = onSnakesCreateRoom,

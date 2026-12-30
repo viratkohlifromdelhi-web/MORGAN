@@ -10,12 +10,19 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -36,12 +44,16 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint as AndroidPaint
@@ -55,9 +67,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import com.example.data.SurfaceStyle
 import com.example.games.GameHaptics
 import com.example.games.GameSoundEngine
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.LocalAppearanceStudioPrefs
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
+import com.example.ui.theme.withTabularDigits
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -564,6 +579,7 @@ fun Ludo3DTumbleDice(
 ) {
     val reducedMotion = LocalReducedMotion.current
     val view = LocalView.current
+    val haptic = LocalHapticFeedback.current
     val isDarkTheme = MorganTheme.colors.isDark
     val surfaceStyle = LocalAppearanceStudioPrefs.current.surfaceStyle
     val useOledCubeFinish = !tintBody && isDarkTheme &&
@@ -621,10 +637,13 @@ fun Ludo3DTumbleDice(
             specialGlowAlpha.snapTo(0f)
             dustRingProgress.snapTo(0f)
             if (!reducedMotion) {
-                val spinSpeedMult = lastChargeBoost.coerceIn(1f, 1.85f)
+                val spinSpeedMult = lastChargeBoost.coerceIn(1f, 2.20f)
                 coroutineScope {
                     launch {
-                        hopScale.animateTo(1.04f, tween(durationMillis = 90, easing = FastOutSlowInEasing))
+                        hopScale.animateTo(
+                            if (spinSpeedMult > 1.25f) 1.048f else 1.04f,
+                            tween(durationMillis = 85, easing = FastOutSlowInEasing)
+                        )
                     }
                     // Continuous true 3D tumble with zero spoilers & smooth hop bounce.
                     launch {
@@ -644,7 +663,7 @@ fun Ludo3DTumbleDice(
                             rotX.snapTo(curX)
                             rotY.snapTo(curY)
                             rotZ.snapTo(curZ)
-                            bouncePhase.floatValue = abs(sin(elapsedSec * 8.0f))
+                            bouncePhase.floatValue = abs(sin(elapsedSec * (8.0f + (spinSpeedMult - 1f) * 3.0f)))
                         }
                     }
                 }
@@ -652,6 +671,7 @@ fun Ludo3DTumbleDice(
         } else {
             val landedFromSpin = wasSpinning
             wasSpinning = false
+            val releaseBoost = lastChargeBoost
             lastChargeBoost = 1f
 
             if (hasRolled && diceValue in 1..6) {
@@ -680,12 +700,12 @@ fun Ludo3DTumbleDice(
                         }
                         launch {
                             bouncePhase.floatValue = 0f
-                            hopScale.snapTo(1.045f)
+                            hopScale.snapTo(if (releaseBoost > 1.25f) 1.05f else 1.045f)
                             hopScale.animateTo(
                                 targetValue = 1f,
                                 animationSpec = spring(
-                                    dampingRatio = 0.62f,
-                                    stiffness = 680f
+                                    dampingRatio = if (releaseBoost > 1.25f) 0.50f else 0.58f,
+                                    stiffness = if (releaseBoost > 1.25f) 620f else 680f
                                 )
                             )
                         }
@@ -760,21 +780,39 @@ fun Ludo3DTumbleDice(
                 detectTapGestures(
                     onPress = {
                         coroutineScope {
+                            val preChargeX = rotX.value
+                            val preChargeY = rotY.value
+                            val preChargeZ = rotZ.value
                             val chargeJob = launch {
                                 if (reducedMotion) return@launch
-                                val startNanos = System.nanoTime()
-                                var nextTickMs = 140L
-                                var tickIntervalMs = 160L
+                                val startNanos = withFrameNanos { it }
+                                var prevNanos = startNanos
+                                var nextTickMs = 110L
+                                var tickIntervalMs = 155L
+                                var curX = preChargeX
+                                var curY = preChargeY
+                                var curZ = preChargeZ
                                 while (isActive) {
-                                    val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
-                                    val pct = (elapsedMs / 850f).coerceIn(0f, 1f)
+                                    val nowNanos = withFrameNanos { it }
+                                    val dtSec = ((nowNanos - prevNanos) / 1_000_000_000f).coerceIn(0f, 0.034f)
+                                    prevNanos = nowNanos
+                                    val elapsedMs = (nowNanos - startNanos) / 1_000_000L
+                                    val pct = (elapsedMs / 820f).coerceIn(0f, 1f)
                                     chargeLevel.snapTo(pct)
-                                    if (elapsedMs >= nextTickMs && pct > 0.1f) {
+                                    // Progressive accelerating 3D charge spin while held
+                                    val rateMult = 0.25f + pct * pct * 1.45f
+                                    curX += dtSec * CUBE_ROT_SPEED_X_DEG_PER_SEC * rateMult
+                                    curY += dtSec * CUBE_ROT_SPEED_Y_DEG_PER_SEC * rateMult
+                                    curZ += dtSec * CUBE_ROT_SPEED_Z_DEG_PER_SEC * rateMult * 0.65f
+                                    rotX.snapTo(curX)
+                                    rotY.snapTo(curY)
+                                    rotZ.snapTo(curZ)
+                                    if (elapsedMs >= nextTickMs && pct > 0.08f) {
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        tickIntervalMs = (tickIntervalMs * 0.78f).toLong().coerceAtLeast(55L)
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        tickIntervalMs = (tickIntervalMs * 0.76f).toLong().coerceAtLeast(52L)
                                         nextTickMs = elapsedMs + tickIntervalMs
                                     }
-                                    delay(16L)
                                 }
                             }
                             val released = tryAwaitRelease()
@@ -782,10 +820,14 @@ fun Ludo3DTumbleDice(
                             val finalCharge = chargeLevel.value
                             chargeLevel.snapTo(0f)
                             if (released) {
-                                lastChargeBoost = 1f + finalCharge * 0.80f
+                                lastChargeBoost = 1f + finalCharge * 1.15f
                                 GameHaptics.onDiceTap(view)
                                 GameSoundEngine.play(GameSoundEngine.GameSfxCue.DICE_SHAKE)
                                 onRoll()
+                            } else {
+                                rotX.snapTo(preChargeX)
+                                rotY.snapTo(preChargeY)
+                                rotZ.snapTo(preChargeZ)
                             }
                         }
                     }
@@ -812,19 +854,19 @@ fun Ludo3DTumbleDice(
             val shakeP = settleShake.value
             val shakeOffsetX = when {
                 shakeP > 0.01f -> sin((1f - shakeP) * 20f) * shakeP * 1.15.dp.toPx()
-                charge > 0.05f -> sin(charge * 48f) * charge * 0.9.dp.toPx()
+                charge > 0.08f -> sin(charge * 56f) * charge * 0.85.dp.toPx()
                 else -> 0f
             }
             val cx = size.width * 0.5f + shakeOffsetX
             val cyBase = size.height * 0.5f
-            val liftFactor = if (spinning) bouncePhase.floatValue else (charge * 0.35f)
-            val liftPx = liftFactor * 2.2.dp.toPx()
+            val liftFactor = if (spinning) bouncePhase.floatValue else (charge * 0.92f)
+            val liftPx = liftFactor * 2.5.dp.toPx()
             val cy = cyBase - liftPx
 
             // Single unified 3D cube size across spin, landing, AND resting — ZERO size jump!
             val baseHalf = canvasMin * CUBE_HALF_SIZE_RATIO
-            val chargeCompression = 1f - charge * 0.055f
-            val effectiveScale = (readyScale * hopScale.value * chargeCompression).coerceIn(0.92f, 1.05f)
+            val chargeLevitationScale = 1f + charge * 0.042f
+            val effectiveScale = (readyScale * hopScale.value * chargeLevitationScale).coerceIn(0.92f, 1.05f)
             val cubeHalf = baseHalf * effectiveScale
             val frontFaceHalf = cubeHalf * (CUBE_CAMERA_DIST / (CUBE_CAMERA_DIST - 1f))
 
@@ -1109,7 +1151,7 @@ private fun DrawScope.drawProjected3DCube(
         // Specular bevel rim highlight / accent outline.
         val rimColor = when {
             isFrontMost && highlightSpecialFace && !highlightOneAsSpecial ->
-                lerp(GOLD_SIX_BORDER, NOTHING_RED_SIX_PIP, 0.35f)
+                NOTHING_RED_SIX_PIP
             isFrontMost && highlightSpecialFace && highlightOneAsSpecial ->
                 CRIMSON_ONE_PIP
             isFrontMost && highlightCanRoll ->
@@ -1286,3 +1328,292 @@ private fun DrawScope.drawProjectedCircle(
         drawPath(path = pipPath, color = color)
     }
 }
+
+/**
+ * Twin-Dice Picker Well rendered inside the HUD when `pendingTwinDice.size == 2`.
+ * Displays two crisp side-by-side 3D cubes inside a White Nothing OS ceramic (or Dark OLED) tray.
+ * Tapping either cube triggers haptic tick + preview highlight / commit cleanly.
+ */
+@Composable
+fun TwinDiceWell(
+    pendingTwinDice: List<Int>,
+    accentColor: Color,
+    accentHighlight: Color = accentColor,
+    accentDark: Color = accentColor,
+    selectedIndex: Int? = null,
+    disabledIndices: Set<Int> = emptySet(),
+    highlightOneAsSpecial: Boolean = false,
+    onDieTapped: (index: Int, value: Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (pendingTwinDice.size != 2) return
+    val colors = MorganTheme.colors
+    val tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
+    val view = LocalView.current
+    val haptic = LocalHapticFeedback.current
+    val wellShape = RoundedCornerShape(18.dp)
+
+    Row(
+        modifier = modifier
+            .background(tokens.surfaceCard, wellShape)
+            .border(1.2.dp, tokens.hairlineStrong.copy(alpha = if (colors.isDark) 0.55f else 0.25f), wellShape)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .graphicsLayer { clip = false }
+            .testTag("twin_dice_well"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        pendingTwinDice.forEachIndexed { idx, value ->
+            val isSelected = selectedIndex == idx
+            val isDisabled = idx in disabledIndices
+            val cellShape = RoundedCornerShape(14.dp)
+            val borderCol = when {
+                isSelected -> tokens.nothingRed
+                isDisabled -> tokens.hairline.copy(alpha = 0.45f)
+                else -> tokens.hairline
+            }
+            val cellBg = when {
+                isSelected -> tokens.nothingRedDim
+                isDisabled -> tokens.surfaceLow.copy(alpha = 0.6f)
+                else -> tokens.surfaceElevated.copy(alpha = 0.55f)
+            }
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(cellShape)
+                    .background(cellBg)
+                    .border(if (isSelected) 1.6.dp else 1.dp, borderCol, cellShape)
+                    .graphicsLayer {
+                        alpha = if (isDisabled) 0.42f else 1f
+                        clip = false
+                    }
+                    .clickable(enabled = !isDisabled) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        GameHaptics.onDiceTap(view)
+                        onDieTapped(idx, value)
+                    }
+                    .semantics {
+                        contentDescription = when {
+                            isDisabled -> "Twin die ${idx + 1} showing $value, unavailable"
+                            isSelected -> "Twin die ${idx + 1} showing $value, selected — tap again to commit"
+                            else -> "Choose twin die ${idx + 1} showing $value"
+                        }
+                    }
+                    .testTag("twin_dice_option_$idx"),
+                contentAlignment = Alignment.Center
+            ) {
+                Ludo3DTumbleDice(
+                    diceValue = value.coerceIn(1, 6),
+                    isRolling = false,
+                    canRoll = false,
+                    accentColor = accentColor,
+                    accentHighlight = accentHighlight,
+                    accentDark = accentDark,
+                    dieSize = 30.dp,
+                    touchTargetSize = 48.dp,
+                    isProminent = !isDisabled,
+                    tintBody = false,
+                    pauseIdleAnimations = true,
+                    hasRolled = value in 1..6,
+                    highlightOneAsSpecial = highlightOneAsSpecial,
+                    onRoll = {
+                        if (!isDisabled) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            GameHaptics.onDiceTap(view)
+                            onDieTapped(idx, value)
+                        }
+                    }
+                )
+            }
+            if (idx == 0) {
+                Text(
+                    text = "OR",
+                    fontFamily = GeistMonoFontFamily,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
+                    color = tokens.inkTertiary,
+                    modifier = Modifier.padding(horizontal = 1.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Draw-phase circular Momentum Gauge arc (`0..100`) drawn around player avatars with
+ * subtle dot-glow when a tactical card is ready at `100%`. Zero allocations per frame.
+ */
+fun DrawScope.drawMomentumGaugeArc(
+    momentumPercent: Int,
+    hasReadyCard: Boolean,
+    accentColor: Color,
+    trackColor: Color,
+    readyGlowColor: Color = NOTHING_RED_SIX_PIP,
+    strokeWidthPx: Float = 2.2.dp.toPx(),
+    insetPx: Float = 0f
+) {
+    val clamped = momentumPercent.coerceIn(0, 100)
+    if (clamped <= 0 && !hasReadyCard) return
+    val d = (size.minDimension - insetPx * 2f).coerceAtLeast(1f)
+    val tl = Offset((size.width - d) * 0.5f, (size.height - d) * 0.5f)
+    val arcSize = Size(d, d)
+    drawArc(
+        color = trackColor,
+        startAngle = 135f,
+        sweepAngle = 270f,
+        useCenter = false,
+        topLeft = tl,
+        size = arcSize,
+        style = Stroke(width = strokeWidthPx * 0.72f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+    )
+    val sweep = (clamped / 100f) * 270f
+    if (sweep > 0.5f) {
+        drawArc(
+            color = if (hasReadyCard) readyGlowColor else accentColor,
+            startAngle = 135f,
+            sweepAngle = sweep,
+            useCenter = false,
+            topLeft = tl,
+            size = arcSize,
+            style = Stroke(width = strokeWidthPx, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        )
+    }
+}
+
+/**
+ * Compact Nothing OS hardware pill beside the dice well for activating a player's ready tactical card.
+ * When [isNudgeArmed] is true, switches cleanly into `[-1]` / `[+1]` buttons (disabling invalid directions).
+ */
+@Composable
+fun TacticalCardActionPill(
+    cardPillLabel: String,
+    isEnabled: Boolean,
+    isNudgeArmed: Boolean = false,
+    canNudgeMinus: Boolean = false,
+    canNudgePlus: Boolean = false,
+    onActivateCard: () -> Unit,
+    onNudgeDelta: (Int) -> Unit = {},
+    testTag: String = "tactical_card_action_pill",
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    val tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
+    val view = LocalView.current
+    val shape = RoundedCornerShape(999.dp)
+
+    if (isNudgeArmed) {
+        Row(
+            modifier = modifier
+                .background(tokens.surfaceCard, shape)
+                .border(1.2.dp, tokens.nothingRed, shape)
+                .padding(horizontal = 3.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            listOf(-1 to canNudgeMinus, 1 to canNudgePlus).forEach { (delta, allowed) ->
+                val label = if (delta < 0) "-1" else "+1"
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 38.dp, minHeight = 36.dp)
+                        .clip(shape)
+                        .background(if (allowed) tokens.nothingRed else tokens.surfaceElevated)
+                        .clickable(enabled = allowed) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onNudgeDelta(delta)
+                        }
+                        .testTag("tactical_nudge_${if (delta < 0) "minus" else "plus"}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = androidx.compose.ui.text.TextStyle(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (allowed) Color.White else tokens.inkTertiary,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    )
+                }
+            }
+        }
+    } else {
+        Box(
+            modifier = modifier
+                .sizeIn(minHeight = 36.dp)
+                .clip(shape)
+                .background(if (isEnabled) tokens.nothingRed else tokens.surfaceCard)
+                .border(
+                    width = 1.dp,
+                    color = if (isEnabled) tokens.nothingRed else tokens.hairlineStrong.copy(alpha = 0.5f),
+                    shape = shape
+                )
+                .clickable(enabled = isEnabled) {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    GameHaptics.onDiceTap(view)
+                    onActivateCard()
+                }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .graphicsLayer { alpha = if (isEnabled) 1f else 0.55f }
+                .testTag(testTag),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = cardPillLabel,
+                style = androidx.compose.ui.text.TextStyle(
+                    fontFamily = GeistMonoFontFamily,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.4.sp,
+                    color = if (isEnabled) Color.White else tokens.inkSecondary,
+                    fontFeatureSettings = "tnum"
+                ),
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/**
+ * Brief non-blocking 1.3s drama pill rendered in White Nothing OS ceramic / Dark OLED style.
+ */
+@Composable
+fun ArenaDramaPill(
+    text: String,
+    isAccentRed: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    val tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
+    val bg = if (isAccentRed) tokens.nothingRed else tokens.surfaceCard
+    val borderCol = if (isAccentRed) Color.White.copy(alpha = 0.38f) else tokens.hairlineStrong
+    val fg = if (isAccentRed) Color.White else tokens.inkPrimary
+    val shape = RoundedCornerShape(999.dp)
+
+    Box(
+        modifier = modifier
+            .background(bg, shape)
+            .border(1.2.dp, borderCol, shape)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .testTag("arena_drama_pill"),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = androidx.compose.ui.text.TextStyle(
+                fontFamily = GeistMonoFontFamily,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.7.sp,
+                color = fg,
+                fontFeatureSettings = "tnum"
+            ),
+            maxLines = 1
+        )
+    }
+}
+

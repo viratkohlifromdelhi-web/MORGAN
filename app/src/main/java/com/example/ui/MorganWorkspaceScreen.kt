@@ -1896,6 +1896,8 @@ fun MorganWorkspaceScreen(
                 snakesUiState = snakesUiState,
                 onSnakesSelectMaxPlayers = snakesViewModel::selectMaxPlayers,
                 onSnakesSelectMode = snakesViewModel::selectMode,
+                onSnakesSelectGameMode = snakesViewModel::selectGameMode,
+                onSnakesSelectRuleset = snakesViewModel::selectRuleset,
                 onSnakesSelectTheme = snakesViewModel::selectTheme,
                 onSnakesJoinCodeChanged = snakesViewModel::updateJoinCode,
                 onSnakesCreateRoom = {
@@ -2002,6 +2004,9 @@ fun MorganWorkspaceScreen(
                 onBack = { isLudoOverlayOpen = false },
                 onSelectMaxPlayers = ludoViewModel::selectMaxPlayers,
                 onSelectGameMode = ludoViewModel::selectGameMode,
+                onSelectRules = ludoViewModel::selectRules,
+                onApplyRulesPreset = ludoViewModel::applyRulesPreset,
+                onUpdateWaitingRoomRules = ludoViewModel::updateWaitingRoomRules,
                 onToggleCustomDiceForAll = ludoViewModel::setAllowCustomDiceForAll,
                 onJoinCodeChanged = ludoViewModel::updateJoinCode,
                 onCreateRoom = {
@@ -2287,6 +2292,9 @@ fun MorganWorkspaceScreen(
                         onToggleMute = ludoViewModel::toggleMute,
                         onRollDice = ludoViewModel::onRollDiceTapped,
                         onTokenTapped = ludoViewModel::onTokenTapped,
+                        onActivateReadyCard = ludoViewModel::activateReadyCard,
+                        onChooseTwinDie = ludoViewModel::chooseTwinDie,
+                        onApplyNudge = ludoViewModel::applyNudge,
                         onToggleChatExpanded = ludoViewModel::toggleChatExpanded,
                         onSendQuickReaction = { reaction ->
                             ludoViewModel.sendInGameChat(reaction, isQuickEmoji = true)
@@ -2359,6 +2367,11 @@ fun MorganWorkspaceScreen(
                         onRollDice = {
                             snakesViewModel.rollDice(currentUser?.username.orEmpty())
                         },
+                        onActivateReadyCard = snakesViewModel::activateReadyCard,
+                        onChooseTwinDie = { die ->
+                            snakesViewModel.chooseTwinDie(die, currentUser?.username.orEmpty())
+                        },
+                        onApplyStepNudge = snakesViewModel::applyStepNudge,
                         onSelectTheme = snakesViewModel::selectTheme,
                         onSendReaction = snakesViewModel::sendReaction,
                         onSendChatMessage = snakesViewModel::sendChatMessage,
@@ -2424,6 +2437,9 @@ fun MorganWorkspaceScreen(
                     onToggleMute = localLudoController::toggleMute,
                     onRollDice = localLudoController::onRollDiceTapped,
                     onTokenTapped = localLudoController::onTokenTapped,
+                    onActivateReadyCard = localLudoController::activateReadyCard,
+                    onChooseTwinDie = localLudoController::chooseTwinDie,
+                    onApplyNudge = localLudoController::applyNudge,
                     onToggleChatExpanded = localLudoController::toggleChatExpanded,
                     onSendQuickReaction = { reaction ->
                         localLudoController.sendInGameChat(reaction, isQuickEmoji = true)

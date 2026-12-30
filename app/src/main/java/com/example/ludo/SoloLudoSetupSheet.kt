@@ -2,6 +2,7 @@ package com.example.ludo
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.FeedbackManager
 import com.example.ui.components.GradientActionButton
 import com.example.ui.theme.DisplayFontFamily
@@ -319,8 +322,11 @@ fun LudoHouseRulesPanel(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
+    val normRules = remember(rules, maxPlayers) { rules.normalized(maxPlayers) }
     var expanded by remember { mutableStateOf(false) }
-    val activePreset = remember(rules, maxPlayers) { rules.normalized(maxPlayers).matchingPreset() }
+    val activePreset = remember(normRules) { normRules.matchingPreset() }
+    val isDynamic = normRules.ruleset == ArenaRuleset.DYNAMIC_ARENA
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -331,14 +337,41 @@ fun LudoHouseRulesPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "HOUSE RULES",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
-                    fontWeight = FontWeight.Bold
-                ),
-                color = colors.textSecondary
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "RULESET & HOUSE RULES",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textSecondary
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isDynamic) tokens.nothingRed else tokens.surfaceElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isDynamic) tokens.nothingRed else tokens.hairlineStrong.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier.testTag("ludo_active_ruleset_badge")
+                ) {
+                    Text(
+                        text = normRules.ruleset.shortLabel.uppercase(),
+                        style = androidx.compose.ui.text.TextStyle(
+                            fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.5.sp,
+                            color = if (isDynamic) androidx.compose.ui.graphics.Color.White else tokens.inkPrimary,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
             Surface(
                 onClick = {
                     FeedbackManager.playUiTap()
@@ -347,7 +380,7 @@ fun LudoHouseRulesPanel(
                 shape = RoundedCornerShape(50),
                 color = colors.surfaceElevated,
                 modifier = Modifier
-                    .height(34.dp)
+                    .height(32.dp)
                     .testTag("ludo_house_rules_expand")
             ) {
                 Text(
@@ -357,14 +390,119 @@ fun LudoHouseRulesPanel(
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.primary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                 )
             }
         }
 
-        // 1-Tap Presets: Classic | Fast Blitz | Chaos Party | Team 2v2
+        // Primary Ruleset Pills: DYNAMIC ARENA (default) | PURE CLASSIC
         Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ArenaRuleset.entries.forEach { mode ->
+                val selected = normRules.ruleset == mode
+                val isModeDynamic = mode == ArenaRuleset.DYNAMIC_ARENA
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        val updated = if (isModeDynamic) {
+                            normRules.dynamicArenaDefault()
+                        } else {
+                            normRules.pureClassic()
+                        }
+                        onRulesChanged(updated.normalized(maxPlayers))
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = when {
+                        selected && isModeDynamic -> tokens.nothingRed
+                        selected -> tokens.inkPrimary
+                        else -> tokens.surfaceCard
+                    },
+                    border = BorderStroke(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = when {
+                            selected && isModeDynamic -> tokens.nothingRed
+                            selected -> tokens.inkPrimary
+                            else -> tokens.hairline
+                        }
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("ludo_ruleset_${mode.wire.lowercase()}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = mode.label.uppercase(),
+                            style = androidx.compose.ui.text.TextStyle(
+                                fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.5.sp,
+                                color = if (selected) {
+                                    if (isModeDynamic) androidx.compose.ui.graphics.Color.White else tokens.surfaceCard
+                                } else tokens.inkPrimary,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            maxLines = 1
+                        )
+                        Text(
+                            text = if (isModeDynamic) "Fast start • Cards • Hot" else "Classic 18-die shoe",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) {
+                                (if (isModeDynamic) androidx.compose.ui.graphics.Color.White else tokens.surfaceCard).copy(alpha = 0.85f)
+                            } else tokens.inkSecondary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // Compact Toggle Chips: Starter Piece | Hot Tiles | Auto-Move 1 Legal
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            RuleCompactChip(
+                label = "Starter Piece",
+                selected = normRules.instantStarterPiece,
+                enabled = isDynamic,
+                onClick = { onRulesChanged(normRules.copy(instantStarterPiece = !normRules.instantStarterPiece)) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("ludo_toggle_starter_piece")
+            )
+            RuleCompactChip(
+                label = "Hot Tiles",
+                selected = normRules.hotTilesEnabled,
+                enabled = isDynamic,
+                onClick = { onRulesChanged(normRules.copy(hotTilesEnabled = !normRules.hotTilesEnabled)) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("ludo_toggle_hot_tiles")
+            )
+            RuleCompactChip(
+                label = "Auto-Move 1",
+                selected = normRules.autoMoveSingleLegal,
+                enabled = true,
+                onClick = { onRulesChanged(normRules.copy(autoMoveSingleLegal = !normRules.autoMoveSingleLegal)) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("ludo_toggle_auto_move")
+            )
+        }
+
+        // 1-Tap Presets (horizontally scrollable so 5 presets stay crisp on 360dp phones)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             LudoRulesPreset.entries.forEach { preset ->
@@ -376,13 +514,13 @@ fun LudoHouseRulesPanel(
                     },
                     shape = RoundedCornerShape(12.dp),
                     color = if (isSelected) colors.primaryContainer else colors.surfaceElevated,
-                    border = if (isSelected) BorderStroke(1.5.dp, colors.primary) else null,
+                    border = if (isSelected) BorderStroke(1.5.dp, colors.primary) else BorderStroke(1.dp, tokens.hairline),
                     modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
+                        .widthIn(min = 82.dp)
+                        .height(44.dp)
                         .testTag("ludo_preset_${preset.wire}")
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
                         Text(
                             text = preset.label,
                             style = MaterialTheme.typography.labelSmall.copy(
@@ -391,7 +529,7 @@ fun LudoHouseRulesPanel(
                             ),
                             color = if (isSelected) colors.primary else colors.textPrimary,
                             textAlign = TextAlign.Center,
-                            maxLines = 2
+                            maxLines = 1
                         )
                     }
                 }
@@ -399,10 +537,12 @@ fun LudoHouseRulesPanel(
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            rules.normalized(maxPlayers).summaryBadges().take(4).forEach { badge ->
+            normRules.summaryBadges().forEach { badge ->
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = colors.surfaceElevated,
@@ -439,8 +579,27 @@ fun LudoHouseRulesPanel(
                     DiceMode.entries.forEach { dMode ->
                         RuleTogglePill(
                             label = dMode.shortLabel,
-                            selected = rules.diceMode == dMode,
-                            onClick = { onRulesChanged(rules.copy(diceMode = dMode)) },
+                            selected = normRules.diceMode == dMode,
+                            onClick = { onRulesChanged(normRules.copy(diceMode = dMode)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                if (isDynamic) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RuleTogglePill(
+                            label = if (normRules.bountyCutEnabled) "Bounty Cuts ON" else "Bounty Cuts OFF",
+                            selected = normRules.bountyCutEnabled,
+                            onClick = { onRulesChanged(normRules.copy(bountyCutEnabled = !normRules.bountyCutEnabled)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        RuleTogglePill(
+                            label = if (normRules.momentumCardsEnabled) "Momentum Cards ON" else "Cards OFF",
+                            selected = normRules.momentumCardsEnabled,
+                            onClick = { onRulesChanged(normRules.copy(momentumCardsEnabled = !normRules.momentumCardsEnabled)) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -450,17 +609,17 @@ fun LudoHouseRulesPanel(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     RuleTogglePill(
-                        label = if (rules.tokensPerPlayer <= 2) "2 Tokens" else "4 Tokens",
-                        selected = rules.tokensPerPlayer <= 2,
+                        label = if (normRules.tokensPerPlayer <= 2) "2 Tokens" else "4 Tokens",
+                        selected = normRules.tokensPerPlayer <= 2,
                         onClick = {
-                            onRulesChanged(rules.copy(tokensPerPlayer = if (rules.tokensPerPlayer <= 2) 4 else 2))
+                            onRulesChanged(normRules.copy(tokensPerPlayer = if (normRules.tokensPerPlayer <= 2) 4 else 2))
                         },
                         modifier = Modifier.weight(1f)
                     )
                     RuleTogglePill(
-                        label = if (rules.exitOnOneOrSix) "1 or 6 Exit" else "6 Only Exit",
-                        selected = rules.exitOnOneOrSix,
-                        onClick = { onRulesChanged(rules.copy(exitOnOneOrSix = !rules.exitOnOneOrSix)) },
+                        label = if (normRules.exitOnOneOrSix) "1 or 6 Exit" else "6 Only Exit",
+                        selected = normRules.exitOnOneOrSix,
+                        onClick = { onRulesChanged(normRules.copy(exitOnOneOrSix = !normRules.exitOnOneOrSix)) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -469,20 +628,20 @@ fun LudoHouseRulesPanel(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     RuleTogglePill(
-                        label = if (rules.safeBlocks == SafeBlockMode.BLOCKADE) "Blockades ON" else "Passable Stack",
-                        selected = rules.safeBlocks == SafeBlockMode.BLOCKADE,
+                        label = if (normRules.safeBlocks == SafeBlockMode.BLOCKADE) "Blockades ON" else "Passable Stack",
+                        selected = normRules.safeBlocks == SafeBlockMode.BLOCKADE,
                         onClick = {
-                            val next = if (rules.safeBlocks == SafeBlockMode.BLOCKADE) SafeBlockMode.PASSABLE else SafeBlockMode.BLOCKADE
-                            onRulesChanged(rules.copy(safeBlocks = next))
+                            val next = if (normRules.safeBlocks == SafeBlockMode.BLOCKADE) SafeBlockMode.PASSABLE else SafeBlockMode.BLOCKADE
+                            onRulesChanged(normRules.copy(safeBlocks = next))
                         },
                         modifier = Modifier.weight(1f)
                     )
                     RuleTogglePill(
-                        label = if (rules.tripleSixRule == TripleSixRule.FORFEIT_TURN) "3×6 Skip" else "6→6→1–5",
-                        selected = rules.tripleSixRule == TripleSixRule.FORFEIT_TURN,
+                        label = if (normRules.tripleSixRule == TripleSixRule.FORFEIT_TURN) "3×6 Skip" else "6→6→1–5",
+                        selected = normRules.tripleSixRule == TripleSixRule.FORFEIT_TURN,
                         onClick = {
-                            val next = if (rules.tripleSixRule == TripleSixRule.FORFEIT_TURN) TripleSixRule.BANNED else TripleSixRule.FORFEIT_TURN
-                            onRulesChanged(rules.copy(tripleSixRule = next))
+                            val next = if (normRules.tripleSixRule == TripleSixRule.FORFEIT_TURN) TripleSixRule.BANNED else TripleSixRule.FORFEIT_TURN
+                            onRulesChanged(normRules.copy(tripleSixRule = next))
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -492,15 +651,15 @@ fun LudoHouseRulesPanel(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     RuleTogglePill(
-                        label = if (rules.bonusOnCapture) "Cut Bonus ON" else "No Cut Bonus",
-                        selected = rules.bonusOnCapture,
-                        onClick = { onRulesChanged(rules.copy(bonusOnCapture = !rules.bonusOnCapture)) },
+                        label = if (normRules.bonusOnCapture) "Cut Bonus ON" else "No Cut Bonus",
+                        selected = normRules.bonusOnCapture,
+                        onClick = { onRulesChanged(normRules.copy(bonusOnCapture = !normRules.bonusOnCapture)) },
                         modifier = Modifier.weight(1f)
                     )
                     RuleTogglePill(
-                        label = if (rules.bonusOnHome) "Home Bonus ON" else "No Home Bonus",
-                        selected = rules.bonusOnHome,
-                        onClick = { onRulesChanged(rules.copy(bonusOnHome = !rules.bonusOnHome)) },
+                        label = if (normRules.bonusOnHome) "Home Bonus ON" else "No Home Bonus",
+                        selected = normRules.bonusOnHome,
+                        onClick = { onRulesChanged(normRules.copy(bonusOnHome = !normRules.bonusOnHome)) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -509,30 +668,77 @@ fun LudoHouseRulesPanel(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     RuleTogglePill(
-                        label = if (rules.finishMode == FinishMode.FIRST_ONLY) "1st Wins" else "All Ranks",
-                        selected = rules.finishMode == FinishMode.FIRST_ONLY,
+                        label = if (normRules.finishMode == FinishMode.FIRST_ONLY) "1st Wins" else "All Ranks",
+                        selected = normRules.finishMode == FinishMode.FIRST_ONLY,
                         onClick = {
-                            val next = if (rules.finishMode == FinishMode.FIRST_ONLY) FinishMode.ALL_RANKS else FinishMode.FIRST_ONLY
-                            onRulesChanged(rules.copy(finishMode = next))
+                            val next = if (normRules.finishMode == FinishMode.FIRST_ONLY) FinishMode.ALL_RANKS else FinishMode.FIRST_ONLY
+                            onRulesChanged(normRules.copy(finishMode = next))
                         },
                         modifier = Modifier.weight(1f)
                     )
                     RuleTogglePill(
                         label = "Shapes (CB)",
-                        selected = rules.colorblindShapes,
-                        onClick = { onRulesChanged(rules.copy(colorblindShapes = !rules.colorblindShapes)) },
+                        selected = normRules.colorblindShapes,
+                        onClick = { onRulesChanged(normRules.copy(colorblindShapes = !normRules.colorblindShapes)) },
                         modifier = Modifier.weight(1f)
                     )
                 }
                 if (maxPlayers == 4) {
                     RuleTogglePill(
-                        label = if (rules.teamMode2v2) "Team 2v2 ON (Opposite Seats)" else "Enable Team 2v2",
-                        selected = rules.teamMode2v2,
-                        onClick = { onRulesChanged(rules.copy(teamMode2v2 = !rules.teamMode2v2)) },
+                        label = if (normRules.teamMode2v2) "Team 2v2 ON (Opposite Seats)" else "Enable Team 2v2",
+                        selected = normRules.teamMode2v2,
+                        onClick = { onRulesChanged(normRules.copy(teamMode2v2 = !normRules.teamMode2v2)) },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RuleCompactChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
+    val active = selected && enabled
+    Surface(
+        onClick = {
+            if (enabled) {
+                FeedbackManager.playUiTap()
+                onClick()
+            }
+        },
+        enabled = enabled,
+        shape = RoundedCornerShape(999.dp),
+        color = if (active) tokens.nothingRedDim else tokens.surfaceElevated.copy(alpha = if (enabled) 0.72f else 0.35f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (active) tokens.nothingRed else tokens.hairline.copy(alpha = if (enabled) 0.85f else 0.45f)
+        ),
+        modifier = modifier.height(36.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+            Text(
+                text = label,
+                style = androidx.compose.ui.text.TextStyle(
+                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = when {
+                        active -> tokens.nothingRedText
+                        enabled -> tokens.inkSecondary
+                        else -> tokens.inkTertiary
+                    },
+                    fontFeatureSettings = "tnum"
+                ),
+                maxLines = 1
+            )
         }
     }
 }

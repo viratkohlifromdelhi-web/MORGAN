@@ -81,6 +81,19 @@ class SnakesViewModel(
         _lobbyState.update { it.copy(selectedGameMode = gameMode, errorMessage = null) }
     }
 
+    fun selectRuleset(ruleset: com.example.ludo.ArenaRuleset) {
+        _lobbyState.update { it.copy(ruleset = ruleset, errorMessage = null) }
+        val activeRoom = _uiState.value.room
+        if (activeRoom != null && !_uiState.value.isSoloMode &&
+            activeRoom.meta.hostUid == currentUserId &&
+            activeRoom.meta.status == SnakesRoomStatus.WAITING
+        ) {
+            viewModelScope.launch {
+                repository.updateRoomRuleset(activeRoom.meta.roomCode, ruleset)
+            }
+        }
+    }
+
     fun selectTheme(theme: SnakesBoardTheme) {
         _lobbyState.update { it.copy(selectedTheme = theme, errorMessage = null) }
         val activeRoom = _uiState.value.room
@@ -131,7 +144,8 @@ class SnakesViewModel(
                 maxPlayers = snap.selectedMaxPlayers,
                 mode = snap.selectedMode,
                 theme = snap.selectedTheme,
-                gameMode = snap.selectedGameMode
+                gameMode = snap.selectedGameMode,
+                ruleset = snap.ruleset
             ).onSuccess { code ->
                 _lobbyState.update { it.copy(isBusy = false) }
                 attachOnlineRoom(code)
@@ -189,7 +203,7 @@ class SnakesViewModel(
 
     /**
      * Instant 1-tap Solo vs Bot (`@bot_viper`, 1,200ms auto-rolls) so a single user can
-     * play and test every Classic / Rival Chaos mechanic, ladder climb, and snake slide immediately.
+     * play and test every Dynamic Arena / Pure Classic mechanic, ladder climb, and snake slide immediately.
      */
     fun startSoloVsBot(
         username: String,
@@ -202,6 +216,16 @@ class SnakesViewModel(
         val nowMs = System.currentTimeMillis()
         val roomCode = "BOT${(100..999).random()}"
         val safeName = displayName.trim().ifBlank { username.trim().removePrefix("@").ifBlank { "You" } }
+        val roomSeed = java.security.SecureRandom().nextLong().let { if (it == 0L) 1L else it }
+        val preset = SnakesBoardPresets.forGameMode(snap.selectedTheme, snap.selectedGameMode)
+        val isDynamic = snap.ruleset == com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
+        val specialTilesWire: Map<Int, String> = if (isDynamic) {
+            SnakesDiceRng.generateSpecialTiles(roomSeed, preset.targetSquare, preset.ladders, preset.snakes)
+                .entries.associate { (sq, type) -> sq to type.wire }
+        } else {
+            emptyMap()
+        }
+        val dynamicTurnMs = SnakesLaddersDiceEngine.computeDynamicTurnMs(2)
 
         val human = SnakesPlayer(
             uid = currentUserId,
@@ -221,6 +245,7 @@ class SnakesViewModel(
             isBot = true,
             joinedAt = nowMs + 1
         )
+        val opener = SnakesDiceRng.pickRandomStartingUid(listOf(human.uid, bot.uid)).ifBlank { human.uid }
         val soloRoom = SnakesRoom(
             meta = SnakesRoomMeta(
                 roomCode = roomCode,
@@ -232,20 +257,26 @@ class SnakesViewModel(
                 status = SnakesRoomStatus.PLAYING,
                 createdAt = nowMs,
                 lastActivityAt = nowMs,
-                isSoloBot = true
+                isSoloBot = true,
+                ruleset = snap.ruleset,
+                roomSeed = roomSeed,
+                specialTiles = specialTilesWire
             ),
             players = linkedMapOf(human.uid to human, bot.uid to bot),
             positions = linkedMapOf(human.uid to 0, bot.uid to 0),
             connectedUids = setOf(human.uid, bot.uid),
             game = SnakesGameState(
-                turnUid = human.uid,
+                turnUid = opener,
                 phase = SnakesGamePhase.ROLLING,
                 diceValue = 0,
                 consecutiveSixes = 0,
                 turnStartPos = 0,
-                statusText = "Your turn vs Viper Bot — roll 1 to unlock!",
+                statusText = if (isDynamic) "Roll to race!" else "Roll 1 to unlock!",
                 turnStartedAt = nowMs,
-                turnNumber = 0
+                turnNumber = 0,
+                roomSeed = roomSeed,
+                specialTiles = specialTilesWire,
+                turnDurationMs = dynamicTurnMs
             )
         )
         SnakesLaddersDiceEngine.clearRoomState(roomCode)
@@ -256,8 +287,13 @@ class SnakesViewModel(
             room = soloRoom,
             isLoadingRoom = false,
             isSoloMode = true,
-            localThemeOverride = snap.selectedTheme
+            localThemeOverride = snap.selectedTheme,
+            turnRemainingSeconds = (dynamicTurnMs / 1000L).toInt(),
+            turnRemainingFraction = 1f
         )
+        if (opener == BOT_VIPER_UID) {
+            scheduleBotTurnAfterBreathingGap(expectedTurnNumber = 0)
+        }
     }
 
     /**
@@ -300,6 +336,18 @@ class SnakesViewModel(
             connected += uid
         }
 
+        val roomSeed = java.security.SecureRandom().nextLong().let { if (it == 0L) 1L else it }
+        val preset = SnakesBoardPresets.forGameMode(snap.selectedTheme, snap.selectedGameMode)
+        val isDynamic = snap.ruleset == com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
+        val specialTilesWire: Map<Int, String> = if (isDynamic) {
+            SnakesDiceRng.generateSpecialTiles(roomSeed, preset.targetSquare, preset.ladders, preset.snakes)
+                .entries.associate { (sq, type) -> sq to type.wire }
+        } else {
+            emptyMap()
+        }
+        val dynamicTurnMs = SnakesLaddersDiceEngine.computeDynamicTurnMs(count)
+        val opener = SnakesDiceRng.pickRandomStartingUid(players.keys.toList()).ifBlank { hostUid }
+        val openerName = players[opener]?.bestName ?: p1Name
         val localRoom = SnakesRoom(
             meta = SnakesRoomMeta(
                 roomCode = roomCode,
@@ -312,20 +360,26 @@ class SnakesViewModel(
                 createdAt = nowMs,
                 lastActivityAt = nowMs,
                 isSoloBot = false,
-                isLocalPassAndPlay = true
+                isLocalPassAndPlay = true,
+                ruleset = snap.ruleset,
+                roomSeed = roomSeed,
+                specialTiles = specialTilesWire
             ),
             players = players,
             positions = positions,
             connectedUids = connected,
             game = SnakesGameState(
-                turnUid = hostUid,
+                turnUid = opener,
                 phase = SnakesGamePhase.ROLLING,
                 diceValue = 0,
                 consecutiveSixes = 0,
                 turnStartPos = 0,
-                statusText = "$p1Name's turn — roll 1 to unlock!",
+                statusText = if (isDynamic) "$openerName opens!" else "$openerName's turn — roll 1 to unlock!",
                 turnStartedAt = nowMs,
-                turnNumber = 0
+                turnNumber = 0,
+                roomSeed = roomSeed,
+                specialTiles = specialTilesWire,
+                turnDurationMs = dynamicTurnMs
             )
         )
         SnakesLaddersDiceEngine.clearRoomState(roomCode)
@@ -336,7 +390,9 @@ class SnakesViewModel(
             room = localRoom,
             isLoadingRoom = false,
             isSoloMode = true,
-            localThemeOverride = snap.selectedTheme
+            localThemeOverride = snap.selectedTheme,
+            turnRemainingSeconds = (dynamicTurnMs / 1000L).toInt(),
+            turnRemainingFraction = 1f
         )
     }
 
@@ -432,11 +488,123 @@ class SnakesViewModel(
         }
     }
 
+    fun activateReadyCard() {
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (room.meta.ruleset != com.example.ludo.ArenaRuleset.DYNAMIC_ARENA) return
+        if (room.meta.status != SnakesRoomStatus.PLAYING) return
+        val actorUid = if (room.meta.isLocalPassAndPlay) room.game.turnUid else currentUserId
+        if (room.game.turnUid != actorUid) return
+        val card = com.example.ludo.SnakesTacticalCard.fromWire(room.game.readyCard[actorUid]) ?: return
+        val targetSq = room.meta.gameMode.targetSquare
+        if (!SnakesDiceRng.canApplyCardAt(room.positionOf(actorUid), targetSq)) {
+            _uiState.update { it.copy(toastMessage = "Cards locked inside endgame zone") }
+            return
+        }
+        when (card) {
+            com.example.ludo.SnakesTacticalCard.TWIN_DICE -> {
+                if (room.game.pendingTwinDice.isNotEmpty()) return
+                if (state.isSoloMode) {
+                    val bag = room.game.diceBags[actorUid] ?: SnakesDiceBag()
+                    val forcedSix = if (room.game.consecutiveSixes >= 2) 6 else null
+                    val (pair, nextBag) = SnakesDiceRng.drawTwinDicePair(bag, forcedBlockedFace = forcedSix)
+                    val pairList = listOf(pair.first, pair.second)
+                    val nextPowers = (room.game.powersUsed[actorUid] ?: 0) + 1
+                    _uiState.update { cur ->
+                        val r = cur.room ?: return@update cur
+                        cur.copy(
+                            room = r.copy(
+                                game = r.game.copy(
+                                    pendingTwinDice = pairList,
+                                    readyCard = r.game.readyCard - actorUid,
+                                    powersUsed = r.game.powersUsed + (actorUid to nextPowers),
+                                    diceBags = r.game.diceBags + (actorUid to nextBag.copy(recentRolls = bag.recentRolls)),
+                                    dramaBanner = "TWIN DICE! 🎲",
+                                    dramaBannerSeq = r.game.dramaBannerSeq + 1L
+                                )
+                            )
+                        )
+                    }
+                } else {
+                    viewModelScope.launch {
+                        repository.activateTwinDice(room.meta.roomCode, actorUid)
+                            .onFailure { err -> _uiState.update { it.copy(toastMessage = err.localizedMessage ?: "Twin Dice unavailable") } }
+                    }
+                }
+            }
+            com.example.ludo.SnakesTacticalCard.SNAKE_SHIELD -> {
+                _uiState.update { it.copy(toastMessage = "Snake Shield auto-blocks your next bite 🛡️") }
+            }
+            com.example.ludo.SnakesTacticalCard.STEP_NUDGE -> {
+                _uiState.update { it.copy(toastMessage = "Tap -1 or +1 after rolling") }
+            }
+        }
+    }
+
+    fun chooseTwinDie(die: Int, actorUsername: String = "") {
+        val state = _uiState.value
+        val room = state.room ?: return
+        val actorUid = if (room.meta.isLocalPassAndPlay) room.game.turnUid else currentUserId
+        if (room.game.turnUid != actorUid || die !in room.game.pendingTwinDice) return
+        val preset = SnakesBoardPresets.forGameMode(room.meta.boardTheme, room.meta.gameMode)
+        if (state.isSoloMode) {
+            val curBag = room.game.diceBags[actorUid] ?: SnakesDiceBag()
+            val updatedBag = curBag.copy(recentRolls = (curBag.recentRolls + die).takeLast(SnakesDiceRng.RECENT_HISTORY_LIMIT))
+            applySoloRoll(room, actorUid, die, preset, updatedBag = updatedBag)
+        } else {
+            viewModelScope.launch {
+                repository.chooseTwinDie(room, actorUid, actorUsername, die)
+                    .onFailure { err -> _uiState.update { it.copy(toastMessage = err.localizedMessage ?: "Twin Dice failed") } }
+            }
+        }
+    }
+
+    fun applyStepNudge(delta: Int) {
+        val state = _uiState.value
+        val room = state.room ?: return
+        val actorUid = if (room.meta.isLocalPassAndPlay) room.game.turnUid else currentUserId
+        if (room.meta.ruleset != com.example.ludo.ArenaRuleset.DYNAMIC_ARENA) return
+        if (room.game.readyCard[actorUid] != com.example.ludo.SnakesTacticalCard.STEP_NUDGE.wire) return
+        val last = room.game.lastRoll ?: return
+        if (last.rollerUid != actorUid || room.game.nudgeAppliedThisTurn) return
+        if (state.isSoloMode) {
+            val targetSq = room.meta.gameMode.targetSquare
+            val adjustedDie = SnakesDiceRng.validateStepNudge(last.fromPos, last.value, delta, targetSq) ?: return
+            val preset = SnakesBoardPresets.forGameMode(room.meta.boardTheme, room.meta.gameMode)
+            val rawPos = (last.fromPos + adjustedDie).coerceIn(1, targetSq - 1)
+            val finalPos = preset.ladders[rawPos] ?: preset.snakes[rawPos] ?: rawPos
+            val nextPowers = (room.game.powersUsed[actorUid] ?: 0) + 1
+            _uiState.update { cur ->
+                val r = cur.room ?: return@update cur
+                cur.copy(
+                    room = r.copy(
+                        positions = r.positions + (actorUid to finalPos),
+                        game = r.game.copy(
+                            diceValue = adjustedDie,
+                            lastRoll = last.copy(value = adjustedDie, walkEndPos = rawPos, finalPos = finalPos),
+                            nudgeAppliedThisTurn = true,
+                            readyCard = r.game.readyCard - actorUid,
+                            powersUsed = r.game.powersUsed + (actorUid to nextPowers),
+                            dramaBanner = if (delta > 0) "NUDGE +1! ⚡" else "NUDGE -1! ⚡",
+                            dramaBannerSeq = r.game.dramaBannerSeq + 1L
+                        )
+                    )
+                )
+            }
+        } else {
+            viewModelScope.launch {
+                repository.applyStepNudge(room.meta.roomCode, actorUid, delta)
+                    .onFailure { err -> _uiState.update { it.copy(toastMessage = err.localizedMessage ?: "Step Nudge blocked") } }
+            }
+        }
+    }
+
     fun rollDice(actorUsername: String) {
         val state = _uiState.value
         val room = state.room ?: return
         if (state.isSubmittingRoll || state.isLocalRollPending) return
         if (room.meta.status != SnakesRoomStatus.PLAYING || room.game.phase != SnakesGamePhase.ROLLING) return
+        if (room.game.pendingTwinDice.isNotEmpty()) return
         val isLocalPass = room.meta.isLocalPassAndPlay
         if (!isLocalPass && room.game.turnUid != currentUserId) return
         val rollerUid = if (isLocalPass) room.game.turnUid else currentUserId
@@ -444,7 +612,15 @@ class SnakesViewModel(
         if (!state.isSoloMode && lastRollLockTurnNumber == lockTurn) return
 
         val preset = SnakesBoardPresets.forGameMode(room.meta.boardTheme, room.meta.gameMode)
-        val rolledValue = SnakesLaddersDiceEngine.roll(
+        val useDynamicShoe = room.meta.ruleset == com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
+        val bagResult = if (useDynamicShoe) {
+            val currentBag = room.game.diceBags[rollerUid] ?: SnakesDiceBag()
+            val forcedSix = if (room.game.consecutiveSixes >= 2) 6 else null
+            SnakesDiceRng.drawNextRoll(currentBag, forcedBlockedFace = forcedSix)
+        } else {
+            null
+        }
+        val rolledValue = bagResult?.first ?: SnakesLaddersDiceEngine.roll(
             roomKey = room.meta.roomCode,
             rollerUid = rollerUid,
             room = room,
@@ -452,7 +628,7 @@ class SnakesViewModel(
         )
 
         if (state.isSoloMode) {
-            applySoloRoll(room, rollerUid, rolledValue, preset)
+            applySoloRoll(room, rollerUid, rolledValue, preset, updatedBag = bagResult?.second)
         } else {
             lastRollLockTurnNumber = lockTurn
             _uiState.update { it.copy(isSubmittingRoll = true, isLocalRollPending = true, roomError = null) }
@@ -463,15 +639,24 @@ class SnakesViewModel(
                         rollerUid = currentUserId,
                         rollerUsername = actorUsername,
                         diceValue = rolledValue,
-                        preset = preset
+                        preset = preset,
+                        updatedBag = bagResult?.second
                     ).onSuccess { res ->
                         // Apply committed roll directly on transaction onComplete — zero post-write echo wait!
                         val nextTurnNum = room.game.turnNumber + 1
+                        val rollerSeat = room.players[currentUserId]?.seat ?: 0
+                        val nextHistory = (room.game.rollHistory + com.example.ludo.LudoRollLogEntry(
+                            rollId = nextTurnNum.toLong(),
+                            seat = rollerSeat,
+                            uid = currentUserId,
+                            value = rolledValue,
+                            ts = res.lastRoll.timestamp
+                        )).takeLast(com.example.ludo.LudoRollLogEntry.MAX_HISTORY_SIZE)
                         val immediateRoom = room.copy(
                             meta = room.meta.copy(status = res.nextStatus, lastActivityAt = res.lastRoll.timestamp),
                             positions = res.updatedPositions,
-            shields = res.updatedShields,
-                            game = SnakesGameState(
+                            shields = res.updatedShields,
+                            game = room.game.copy(
                                 turnUid = res.nextTurnUid,
                                 phase = res.nextPhase,
                                 diceValue = rolledValue,
@@ -482,7 +667,23 @@ class SnakesViewModel(
                                 statusText = res.statusText,
                                 turnStartedAt = res.lastRoll.timestamp,
                                 turnNumber = nextTurnNum,
-                                lastRoll = res.lastRoll
+                                lastRoll = res.lastRoll,
+                                momentum = res.updatedMomentum,
+                                readyCard = res.updatedReadyCard,
+                                pendingTwinDice = emptyList(),
+                                pendingWildcard = res.triggeredWildcard,
+                                ladderBonusUsedThisTurn = res.nextLadderBonusUsedThisTurn,
+                                diceBags = if (bagResult != null) room.game.diceBags + (currentUserId to bagResult.second) else room.game.diceBags,
+                                recentRollsByUid = if (bagResult != null) room.game.recentRollsByUid + (currentUserId to bagResult.second.recentRolls) else room.game.recentRollsByUid,
+                                rollHistory = nextHistory,
+                                snakesBlocked = res.updatedSnakesBlocked,
+                                bumpsMade = res.updatedBumpsMade,
+                                biggestComebackTiles = res.updatedBiggestComeback,
+                                dramaBanner = res.dramaBanner.ifBlank { room.game.dramaBanner },
+                                dramaBannerSeq = if (res.dramaBanner.isNotBlank()) room.game.dramaBannerSeq + 1L else room.game.dramaBannerSeq,
+                                turnDurationMs = res.turnDurationMs,
+                                nudgeAppliedThisTurn = false,
+                                nudgeBaseDice = rolledValue
                             )
                         )
                         _uiState.update { cur ->
@@ -514,7 +715,8 @@ class SnakesViewModel(
         room: SnakesRoom,
         rollerUid: String,
         diceValue: Int,
-        preset: SnakesBoardPreset
+        preset: SnakesBoardPreset,
+        updatedBag: SnakesDiceBag? = null
     ) {
         val nowMs = System.currentTimeMillis()
         val res = SnakesRulesEngine.resolveRoll(
@@ -526,6 +728,14 @@ class SnakesViewModel(
         )
         val nextTurnNum = room.game.turnNumber + 1
         SnakesLaddersDiceEngine.recordOutcome(room.meta.roomCode, rollerUid, nextTurnNum, res.lastRoll)
+        val rollerSeat = room.players[rollerUid]?.seat ?: 0
+        val nextHistory = (room.game.rollHistory + com.example.ludo.LudoRollLogEntry(
+            rollId = nextTurnNum.toLong(),
+            seat = rollerSeat,
+            uid = rollerUid,
+            value = diceValue,
+            ts = nowMs
+        )).takeLast(com.example.ludo.LudoRollLogEntry.MAX_HISTORY_SIZE)
 
         val updatedRoom = room.copy(
             meta = room.meta.copy(
@@ -534,7 +744,7 @@ class SnakesViewModel(
             ),
             positions = res.updatedPositions,
             shields = res.updatedShields,
-            game = SnakesGameState(
+            game = room.game.copy(
                 turnUid = res.nextTurnUid,
                 phase = res.nextPhase,
                 diceValue = diceValue,
@@ -545,10 +755,39 @@ class SnakesViewModel(
                 statusText = res.statusText,
                 turnStartedAt = nowMs,
                 turnNumber = nextTurnNum,
-                lastRoll = res.lastRoll
+                lastRoll = res.lastRoll,
+                momentum = res.updatedMomentum,
+                readyCard = res.updatedReadyCard,
+                pendingTwinDice = emptyList(),
+                pendingWildcard = res.triggeredWildcard,
+                ladderBonusUsedThisTurn = res.nextLadderBonusUsedThisTurn,
+                diceBags = if (updatedBag != null) room.game.diceBags + (rollerUid to updatedBag) else room.game.diceBags,
+                recentRollsByUid = if (updatedBag != null) room.game.recentRollsByUid + (rollerUid to updatedBag.recentRolls) else room.game.recentRollsByUid,
+                rollHistory = nextHistory,
+                snakesBlocked = res.updatedSnakesBlocked,
+                bumpsMade = res.updatedBumpsMade,
+                biggestComebackTiles = res.updatedBiggestComeback,
+                dramaBanner = res.dramaBanner.ifBlank { room.game.dramaBanner },
+                dramaBannerSeq = if (res.dramaBanner.isNotBlank()) room.game.dramaBannerSeq + 1L else room.game.dramaBannerSeq,
+                turnDurationMs = res.turnDurationMs,
+                nudgeAppliedThisTurn = false,
+                nudgeBaseDice = diceValue
             )
         )
-        _uiState.update { it.copy(room = updatedRoom) }
+        val wildcardEnum = com.example.ludo.SnakesWildcardOutcome.fromWire(res.triggeredWildcard)
+        _uiState.update {
+            it.copy(
+                room = updatedRoom,
+                isWildcardSpinning = wildcardEnum != null,
+                activeWildcardOutcome = wildcardEnum
+            )
+        }
+        if (wildcardEnum != null) {
+            viewModelScope.launch {
+                delay(1_100L)
+                _uiState.update { it.copy(isWildcardSpinning = false) }
+            }
+        }
 
         // Do NOT roll for Viper Bot yet — wait for UI's 4-stage turn animation to finish
         // and call `onTurnAnimationFinished(rollId)`. Keep a gentle safety watchdog so the
@@ -717,7 +956,15 @@ class SnakesViewModel(
         if (pickCoordinatorUid(latest) != currentUserId) return
 
         val preset = SnakesBoardPresets.forGameMode(latest.meta.boardTheme, latest.meta.gameMode)
-        val diceValue = SnakesLaddersDiceEngine.roll(
+        val useDynamicShoe = latest.meta.ruleset == com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
+        val bagResult = if (useDynamicShoe) {
+            val currentBag = latest.game.diceBags[targetUid] ?: SnakesDiceBag()
+            val forcedSix = if (latest.game.consecutiveSixes >= 2) 6 else null
+            SnakesDiceRng.drawNextRoll(currentBag, forcedBlockedFace = forcedSix)
+        } else {
+            null
+        }
+        val diceValue = bagResult?.first ?: SnakesLaddersDiceEngine.roll(
             roomKey = latest.meta.roomCode,
             rollerUid = targetUid,
             room = latest,
@@ -728,7 +975,8 @@ class SnakesViewModel(
             rollerUid = targetUid,
             rollerUsername = latestTarget.username.ifBlank { latestTarget.bestName },
             diceValue = diceValue,
-            preset = preset
+            preset = preset,
+            updatedBag = bagResult?.second
         ).onFailure { err ->
             if (err !is NonRetryableRoomConflict) {
                 lastWatchdogAttemptTurn = -1
@@ -749,13 +997,21 @@ class SnakesViewModel(
                 return@launch
             }
             val preset = SnakesBoardPresets.forGameMode(latest.meta.boardTheme, latest.meta.gameMode)
-            val botRoll = SnakesLaddersDiceEngine.roll(
+            val useDynamicShoe = latest.meta.ruleset == com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
+            val bagResult = if (useDynamicShoe) {
+                val currentBag = latest.game.diceBags[BOT_VIPER_UID] ?: SnakesDiceBag()
+                val forcedSix = if (latest.game.consecutiveSixes >= 2) 6 else null
+                SnakesDiceRng.drawNextRoll(currentBag, forcedBlockedFace = forcedSix)
+            } else {
+                null
+            }
+            val botRoll = bagResult?.first ?: SnakesLaddersDiceEngine.roll(
                 roomKey = latest.meta.roomCode,
                 rollerUid = BOT_VIPER_UID,
                 room = latest,
                 preset = preset
             )
-            applySoloRoll(latest, BOT_VIPER_UID, botRoll, preset)
+            applySoloRoll(latest, BOT_VIPER_UID, botRoll, preset, updatedBag = bagResult?.second)
             val afterBot = _uiState.value.room ?: return@launch
             val ev = afterBot.game.lastRoll?.eventType
             if (ev == SnakesEventType.LADDER || ev == SnakesEventType.SNAKE || ev == SnakesEventType.BUMP) {

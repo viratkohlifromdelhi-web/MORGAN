@@ -856,7 +856,7 @@ object VaultRecordingRepository {
                 val remoteUrl = item.effectiveRemoteUrl
                 val normalized = item.copy(
                     remoteUrl = remoteUrl,
-                    syncState = if (item.syncState.isBlank()) {
+                    syncState = if (item.syncState.isBlank() || (!item.hasLocalCopy && remoteUrl.isNotBlank())) {
                         RecordingSyncState.CLOUD_ONLY.wire
                     } else {
                         item.syncState

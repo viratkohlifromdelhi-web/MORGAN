@@ -29,6 +29,7 @@ class GameRulesAndWatchdogTest {
                 hostUid = "p1",
                 maxPlayers = 2,
                 mode = SnakesMode.CLASSIC,
+                ruleset = com.example.ludo.ArenaRuleset.PURE_CLASSIC,
                 status = SnakesRoomStatus.PLAYING
             ),
             players = linkedMapOf(p1.uid to p1, p2.uid to p2),

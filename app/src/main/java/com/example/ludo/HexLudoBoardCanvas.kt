@@ -740,6 +740,27 @@ fun HexLudoBoardCanvas(
                     }
             ) {
                 val pulseNow = pulseProgressState.value
+                // Sudden Heat Hot Tile golden ring for 5-6P hex arena
+                val hotIdx = game.hotTileGlobalIdx
+                if (rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
+                    rules.hotTilesEnabled &&
+                    hotIdx in 0 until LudoEngine.SIX_OUTER_LOOP_SIZE &&
+                    game.phase != LudoGamePhase.FINISHED
+                ) {
+                    val hotCenter = geometry.outerTileCenter(hotIdx)
+                    val hotR = geometry.colW * (0.50f + 0.08f * pulseNow)
+                    drawCircle(
+                        color = Color(0xFFF59E0B).copy(alpha = 0.20f + 0.16f * pulseNow),
+                        radius = hotR,
+                        center = hotCenter
+                    )
+                    drawCircle(
+                        color = Color(0xFFFFD54F).copy(alpha = 0.80f + 0.20f * pulseNow),
+                        radius = hotR,
+                        center = hotCenter,
+                        style = Stroke(width = (geometry.colW * 0.10f).coerceAtLeast(2.2f))
+                    )
+                }
                 drawHexValidLandingGuides(
                     geom = geometry,
                     game = game,
@@ -749,7 +770,9 @@ fun HexLudoBoardCanvas(
                     previewTokenIdx = previewTokenIdx,
                     pulse = pulseNow,
                     boardTheme = boardTheme,
-                    scratch = hexDrawScratch
+                    scratch = hexDrawScratch,
+                    rules = rules,
+                    leftSeats = leftSeats
                 )
                 drawHexTokens(
                     geom = geometry,
@@ -1196,31 +1219,92 @@ private fun DrawScope.drawHexValidLandingGuides(
     previewTokenIdx: Int? = null,
     pulse: Float,
     boardTheme: LudoBoardTheme,
-    scratch: HexDrawScratch
+    scratch: HexDrawScratch,
+    rules: LudoRulesConfig = LudoRulesConfig.DYNAMIC_ARENA,
+    leftSeats: Set<Int> = emptySet()
 ) {
     if (!canSelectToken || mySeat == null || game.diceValue !in 1..6) return
     val seatPal = boardTheme.seatPalette(mySeat)
     val seatTokens = game.tokensForSeat(mySeat)
+    val hintsByToken = LudoEngine.computeCutAndDangerHints(
+        game = game,
+        seat = mySeat,
+        dice = game.diceValue,
+        isSixPlayer = true,
+        rules = rules,
+        excludedSeats = leftSeats
+    ).associateBy { it.tokenIdx }
     val drawnTargets = HashSet<Int>()
     val guideStroke = scratch.guideStroke((geom.colW * 0.08f).coerceAtLeast(2f))
     for (idx in validSet) {
         val isPreview = previewTokenIdx == idx
-        val from = seatTokens.getOrElse(idx) { LudoEngine.BASE_STEP }
-        val to = if (from == LudoEngine.BASE_STEP) LudoEngine.START_STEP else from + game.diceValue
+        val hint = hintsByToken[idx]
+        val from = hint?.fromStep ?: seatTokens.getOrElse(idx) { LudoEngine.BASE_STEP }
+        val to = hint?.toStep ?: if (from == LudoEngine.BASE_STEP) LudoEngine.START_STEP else from + game.diceValue
         if (!drawnTargets.add(to) && !isPreview) continue
         val targetPos = geom.tokenPosition(mySeat, idx, to)
-        val r = geom.colW * (if (isPreview) 0.50f + 0.09f * pulse else 0.40f + 0.08f * pulse)
+        val r = geom.colW * (if (isPreview) 0.50f + 0.09f * pulse else 0.42f + 0.08f * pulse)
+        val isCut = hint?.isCapture == true
+        val isBounty = hint?.isBounty == true
+        val isHot = hint?.isHotTile == true
+        val isHome = hint?.isHome == true
+        val isSafe = hint?.isSafe == true
+        val isHunted = hint?.isHunted == true
+        val fillCol = when {
+            isCut -> Color(0xFFD71921)
+            isHot || isHome -> Color(0xFFF59E0B)
+            isSafe -> Color(0xFFFFD166)
+            isPreview -> Color(0xFFD71921)
+            else -> seatPal.primary
+        }
+        val ringCol = when {
+            isCut -> Color(0xFFD71921)
+            isHot || isHome || isSafe -> Color(0xFFFFE57F)
+            isPreview -> Color.White
+            else -> Color(0xFFFFE57F).copy(alpha = 0.85f)
+        }
         drawCircle(
-            color = (if (isPreview) Color(0xFFD71921) else seatPal.primary).copy(alpha = if (isPreview) 0.36f else 0.24f + 0.14f * pulse),
+            color = fillCol.copy(alpha = if (isPreview || isCut) 0.34f else 0.22f + 0.14f * pulse),
             radius = r,
             center = targetPos
         )
         drawCircle(
-            color = if (isPreview) Color.White else Color(0xFFFFE57F).copy(alpha = 0.90f),
+            color = ringCol,
             radius = r,
             center = targetPos,
             style = guideStroke
         )
+        if (isCut) {
+            val tickIn = r * 0.72f
+            val tickOut = r * 1.24f
+            for (k in 0 until 4) {
+                val rad = k * PI / 2.0
+                val cx = cos(rad).toFloat()
+                val sy = sin(rad).toFloat()
+                drawLine(
+                    color = Color(0xFFD71921),
+                    start = Offset(targetPos.x + cx * tickIn, targetPos.y + sy * tickIn),
+                    end = Offset(targetPos.x + cx * tickOut, targetPos.y + sy * tickOut),
+                    strokeWidth = (geom.colW * 0.08f).coerceAtLeast(2f),
+                    cap = StrokeCap.Round
+                )
+            }
+            if (isBounty) {
+                drawCircle(
+                    color = Color(0xFFFFD166),
+                    radius = r * 1.18f,
+                    center = targetPos,
+                    style = guideStroke
+                )
+            }
+        }
+        if (isHunted && !isHome && !isSafe) {
+            drawCircle(
+                color = Color(0xFFF59E0B),
+                radius = geom.colW * 0.12f,
+                center = Offset(targetPos.x + geom.colW * 0.30f, targetPos.y - geom.colW * 0.30f)
+            )
+        }
     }
 }
 

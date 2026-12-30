@@ -139,7 +139,8 @@ data class LudoRoomMeta(
     val hasCustomSeatOrder: Boolean = false,
     val firstTurnMode: String = "RANDOM",
     val lastSeatChange: com.example.games.RoomSeatChangeEvent? = null,
-    val rules: LudoRulesConfig = LudoRulesConfig()
+    val rules: LudoRulesConfig = LudoRulesConfig(),
+    val roomSeed: Long = 0L
 ) {
     val isSixPlayerBoard: Boolean
         get() = maxPlayers >= 5
@@ -246,7 +247,10 @@ data class LudoMatchStats(
     val tripleSixBurns: Map<String, Int> = emptyMap(),
     val safeStarLandings: Map<String, Int> = emptyMap(),
     val maxInvalidStreak: Map<String, Int> = emptyMap(),
-    val wasTrailingBig: Map<String, Boolean> = emptyMap()
+    val wasTrailingBig: Map<String, Boolean> = emptyMap(),
+    val bountyCuts: Map<String, Int> = emptyMap(),
+    val powersUsed: Map<String, Int> = emptyMap(),
+    val biggestComebackTiles: Map<String, Int> = emptyMap()
 )
 
 enum class LudoSoundboardSting(
@@ -321,7 +325,26 @@ data class LudoGameState(
     val pity: Map<String, Int> = emptyMap(),
     val recentRolls: Map<String, List<Int>> = emptyMap(),
     val lastReaction: LudoLastReaction? = null,
-    val rollHistory: List<LudoRollLogEntry> = emptyList()
+    val rollHistory: List<LudoRollLogEntry> = emptyList(),
+    val roomSeed: Long = 0L,
+    val roundNumber: Int = 1,
+    val momentum: Map<String, Int> = emptyMap(),
+    val readyCard: Map<String, String> = emptyMap(),
+    val pendingTwinDice: List<Int> = emptyList(),
+    val cutStreak: Map<String, Int> = emptyMap(),
+    val bountyCuts: Map<String, Int> = emptyMap(),
+    val powersUsed: Map<String, Int> = emptyMap(),
+    val biggestComebackTiles: Map<String, Int> = emptyMap(),
+    val hotTileGlobalIdx: Int = -1,
+    val hotTileExpiresRound: Int = 0,
+    val dramaBanner: String = "",
+    val dramaBannerSeq: Long = 0L,
+    val consecutiveNonSixTurns: Map<String, Int> = emptyMap(),
+    val usedCardThisTurn: Boolean = false,
+    val nudgeAppliedThisTurn: Boolean = false,
+    val twinDiceActive: Boolean = false,
+    val turnDurationMs: Long = LudoEngine.TURN_DURATION_MS,
+    val safeStarStayTurns: Map<String, Int> = emptyMap()
 ) {
     fun tokensForSeat(seat: Int): List<Int> =
         tokens[seat] ?: List(4) { LudoEngine.BASE_STEP }
@@ -343,7 +366,14 @@ data class LudoGameState(
             val count = rules?.tokensPerPlayer ?: mode.tokensToWin
             // Preserve 4-token default map for legacy callers when rules == null to keep PR #2 tests exact
             val safeCount = if (rules != null && count <= 2) 2 else 4
-            return activeSeats.associateWith { List(safeCount) { LudoEngine.BASE_STEP } }
+            val giveStarterPiece = rules != null &&
+                rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
+                rules.instantStarterPiece
+            return activeSeats.associateWith {
+                List(safeCount) { tokenIdx ->
+                    if (giveStarterPiece && tokenIdx == 0) LudoEngine.START_STEP else LudoEngine.BASE_STEP
+                }
+            }
         }
     }
 }

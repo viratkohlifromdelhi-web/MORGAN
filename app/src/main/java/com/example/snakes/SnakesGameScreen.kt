@@ -170,6 +170,7 @@ import com.example.games.ModernRoomChatSheet
 import com.example.games.tokenFResultReveal
 import com.example.ludo.LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS
 import com.example.ludo.LudoSoundboardSting
+import com.example.ludo.drawMomentumGaugeArc
 import com.example.ludo.nextDistinctDecoyFace
 import com.example.ui.components.GameOverflowAction
 import com.example.ui.components.GamePlayerActionSheet
@@ -318,6 +319,9 @@ fun SnakesGameScreen(
     onRemovePlayer: (String) -> Unit = {},
     onRematch: () -> Unit,
     onLeaveRoom: () -> Unit,
+    onActivateReadyCard: () -> Unit = {},
+    onChooseTwinDie: (Int) -> Unit = {},
+    onApplyStepNudge: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -415,17 +419,33 @@ fun SnakesGameScreen(
 
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showHostPlayersDialog by remember(meta.roomCode) { mutableStateOf(false) }
+    var showDiceFairnessSheet by remember(meta.roomCode) { mutableStateOf(false) }
     var pendingRemovePlayer by remember(meta.roomCode) { mutableStateOf<SnakesPlayer?>(null) }
     var showThemeMenu by remember { mutableStateOf(false) }
     var showQuickReactionTray by remember { mutableStateOf(false) }
     var boardSizePx by remember { mutableIntStateOf(0) }
     var replyQuoteTarget by remember { mutableStateOf<String?>(null) }
+    val isDynamicArena = meta.ruleset == com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
+    var activeDramaBanner by remember(meta.roomCode) { mutableStateOf<String?>(null) }
+    var lastShownDramaSeq by remember(meta.roomCode) { mutableLongStateOf(0L) }
 
     val dismissAllLocalSheets: () -> Unit = {
         showRoomDjSheet = false
         showVoiceControlSheet = false
         selectedPlayerForAction = null
         showQuickReactionTray = false
+        showDiceFairnessSheet = false
+    }
+
+    LaunchedEffect(meta.roomCode, game.dramaBannerSeq, game.dramaBanner) {
+        if (game.dramaBannerSeq > lastShownDramaSeq && game.dramaBanner.isNotBlank()) {
+            lastShownDramaSeq = game.dramaBannerSeq
+            activeDramaBanner = game.dramaBanner
+            delay(1_300L)
+            if (lastShownDramaSeq == game.dramaBannerSeq) {
+                activeDramaBanner = null
+            }
+        }
     }
 
     // Strict visual separation: pawns, HUD square numbers, and top ticker are driven ONLY by
@@ -456,7 +476,9 @@ fun SnakesGameScreen(
     var displayedTickerText by remember(meta.roomCode) {
         mutableStateOf(
             when {
-                isLocalPassAndPlay -> "${activeTurnPlayer?.bestName ?: "Player 1"}'s Turn • Roll 1 to unlock"
+                isDynamicArena && isLocalPassAndPlay -> "${activeTurnPlayer?.bestName ?: "Player 1"} • Go!"
+                isLocalPassAndPlay -> "${activeTurnPlayer?.bestName ?: "Player 1"} • Roll 1"
+                isDynamicArena && isMyTurn -> "READY"
                 isMyTurn -> "Roll 1 to unlock"
                 else -> "${activeTurnPlayer?.bestName ?: "Player"}'s Turn"
             }
@@ -604,11 +626,11 @@ fun SnakesGameScreen(
                 val turnName = room.players[game.turnUid]?.bestName ?: "Player"
                 displayedTickerText = when {
                     isFinished -> "🏆 ${room.players[game.winnerUid]?.bestName ?: "Winner"} Wins!"
-                    isLocalPassAndPlay && activePos == 0 -> "$turnName's Turn • Roll 1 to unlock"
-                    isLocalPassAndPlay -> "$turnName's Turn • Tap Dice"
-                    isMyTurn && activePos == 0 -> "Roll 1 to unlock"
-                    isMyTurn -> "Tap Dice"
-                    uiState.isSoloMode && game.turnUid == SnakesViewModel.BOT_VIPER_UID -> "Viper Bot is thinking..."
+                    !isDynamicArena && isLocalPassAndPlay && activePos == 0 -> "$turnName • Roll 1"
+                    isLocalPassAndPlay -> "$turnName's Turn"
+                    !isDynamicArena && isMyTurn && activePos == 0 -> "Roll 1 to unlock"
+                    isMyTurn -> "READY"
+                    uiState.isSoloMode && game.turnUid == SnakesViewModel.BOT_VIPER_UID -> "Viper Bot thinking…"
                     else -> "$turnName's Turn"
                 }
             }
@@ -627,7 +649,7 @@ fun SnakesGameScreen(
 
     // Turn timer countdown (paused while animating a turn)
     var turnRemainingFraction by remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(game.turnUid, game.turnStartedAt, game.phase, isAnimatingTurn) {
+    LaunchedEffect(game.turnUid, game.turnStartedAt, game.phase, game.turnDurationMs, isAnimatingTurn) {
         if (game.phase != SnakesGamePhase.ROLLING || isFinished) {
             turnRemainingFraction = 0f
             return@LaunchedEffect
@@ -636,11 +658,12 @@ fun SnakesGameScreen(
             turnRemainingFraction = 1f
             return@LaunchedEffect
         }
+        val effectiveTurnMs = game.turnDurationMs.takeIf { it > 0L } ?: TURN_TIMER_MS
         val offsetMs = uiState.serverTimeOffsetMs
         val startAt = if (game.turnStartedAt > 0L) game.turnStartedAt else (System.currentTimeMillis() + offsetMs)
         while (true) {
             val elapsed = ((System.currentTimeMillis() + offsetMs) - startAt).coerceAtLeast(0L)
-            turnRemainingFraction = (1f - elapsed.toFloat() / TURN_TIMER_MS.toFloat()).coerceIn(0f, 1f)
+            turnRemainingFraction = (1f - elapsed.toFloat() / effectiveTurnMs.toFloat()).coerceIn(0f, 1f)
             if (turnRemainingFraction <= 0f) break
             delay(120L)
         }
@@ -784,7 +807,7 @@ fun SnakesGameScreen(
                     // Online RTDB transaction failed/aborted or stalled: cleanly stop spinning instead of spinning 4-5s.
                     isDiceRolling = false
                     isDiceRollingFast = false
-                    displayedTickerText = if (isMyTurn) "Tap Dice" else displayedTickerText
+                    displayedTickerText = if (isMyTurn) "READY" else displayedTickerText
                     break
                 }
                 if (nowMs - lastDecoyAtMs >= com.example.ludo.LUDO_DICE_DECOY_INTERVAL_MS) {
@@ -1324,13 +1347,13 @@ fun SnakesGameScreen(
             displayedTickerText = when {
                 freshFinished -> "🏆 ${freshRoom.players[freshGame.winnerUid]?.bestName ?: "Winner"} Wins!"
                 nextUid == currentUserId && roll.rollerUid == currentUserId ->
-                    "Bonus Roll! • Tap Dice"
-                nextUid == currentUserId && myPosNow == 0 ->
+                    "BONUS ROLL! 🔥"
+                !isDynamicArena && nextUid == currentUserId && myPosNow == 0 ->
                     "Roll 1 to unlock"
                 nextUid == currentUserId ->
-                    "Tap Dice"
+                    "READY"
                 uiState.isSoloMode && nextUid == SnakesViewModel.BOT_VIPER_UID ->
-                    "Viper Bot is thinking..."
+                    "Viper Bot thinking…"
                 else -> "$nextPlayerName's Turn"
             }
             displayedEventType = SnakesEventType.NORMAL
@@ -1378,7 +1401,7 @@ fun SnakesGameScreen(
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Zone 1: Unified Slim 48.dp Top Bar (Max 4 items + dynamic DJ micro-pill when playing)
+            // Zone 1: Unified Slim 48.dp Top Bar + tiny dice-stats icon opening DiceFairnessLogSheet
             val requestJoinSnakesVoice: () -> Unit = {
                 val hasMic = ContextCompat.checkSelfPermission(
                     context,
@@ -1406,53 +1429,66 @@ fun SnakesGameScreen(
                 }
             }
 
-            GameTopBar(
-                titleLabel = when {
-                    isLocalPassAndPlay -> "SNAKES · LOCAL ${orderedPlayers.size}P"
-                    uiState.isSoloMode -> "SNAKES · SOLO"
-                    else -> "SNAKES · ${orderedPlayers.size}P"
-                },
-                voiceChannelId = snakesVoiceChannelId,
-                voicePlayers = voicePlayers,
-                isSoloMode = uiState.isSoloMode,
-                roomDjState = roomDjState,
-                djPalette = djPalette,
-                soundEnabled = soundEnabled,
-                hapticsEnabled = hapticsEnabled,
-                unreadChatCount = uiState.unreadChatCount,
-                isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
-                inChatCount = chatPresence.inChatCount,
-                onBack = {
-                    if (isFinished) handleLeaveConfirmed() else showLeaveDialog = true
-                },
-                onJoinVoice = requestJoinSnakesVoice,
-                onOpenVoiceSheet = {
-                    dismissAllLocalSheets()
-                    onToggleChatDrawer(false)
-                    showVoiceControlSheet = true
-                },
-                onOpenRoomDj = {
-                    dismissAllLocalSheets()
-                    onToggleChatDrawer(false)
-                    showRoomDjSheet = true
-                },
-                onOpenChat = {
-                    dismissAllLocalSheets()
-                    openChatWithReply(null)
-                },
-                onOpenTheme = {
-                    dismissAllLocalSheets()
-                    onToggleChatDrawer(false)
-                    showThemeMenu = true
-                },
-                onToggleSound = { FeedbackManager.setSoundEnabled(!soundEnabled) },
-                onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
-                extraOverflowActions = snakesOverflowActions,
-                onLeaveMatch = {
-                    if (isFinished) handleLeaveConfirmed() else showLeaveDialog = true
-                },
-                applyCutoutPadding = false
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GameTopBar(
+                    titleLabel = when {
+                        isLocalPassAndPlay -> "SNAKES · LOCAL ${orderedPlayers.size}P"
+                        uiState.isSoloMode -> "SNAKES · SOLO"
+                        else -> "SNAKES · ${orderedPlayers.size}P"
+                    },
+                    voiceChannelId = snakesVoiceChannelId,
+                    voicePlayers = voicePlayers,
+                    isSoloMode = uiState.isSoloMode,
+                    roomDjState = roomDjState,
+                    djPalette = djPalette,
+                    soundEnabled = soundEnabled,
+                    hapticsEnabled = hapticsEnabled,
+                    unreadChatCount = uiState.unreadChatCount,
+                    isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                    inChatCount = chatPresence.inChatCount,
+                    onBack = {
+                        if (isFinished) handleLeaveConfirmed() else showLeaveDialog = true
+                    },
+                    onJoinVoice = requestJoinSnakesVoice,
+                    onOpenVoiceSheet = {
+                        dismissAllLocalSheets()
+                        onToggleChatDrawer(false)
+                        showVoiceControlSheet = true
+                    },
+                    onOpenRoomDj = {
+                        dismissAllLocalSheets()
+                        onToggleChatDrawer(false)
+                        showRoomDjSheet = true
+                    },
+                    onOpenChat = {
+                        dismissAllLocalSheets()
+                        openChatWithReply(null)
+                    },
+                    onOpenTheme = {
+                        dismissAllLocalSheets()
+                        onToggleChatDrawer(false)
+                        showThemeMenu = true
+                    },
+                    onToggleSound = { FeedbackManager.setSoundEnabled(!soundEnabled) },
+                    onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                    extraOverflowActions = snakesOverflowActions,
+                    onLeaveMatch = {
+                        if (isFinished) handleLeaveConfirmed() else showLeaveDialog = true
+                    },
+                    applyCutoutPadding = false,
+                    modifier = Modifier.weight(1f)
+                )
+                com.example.ludo.LudoTopBarDiceStatsButton(
+                    onClick = {
+                        dismissAllLocalSheets()
+                        onToggleChatDrawer(false)
+                        showDiceFairnessSheet = true
+                    }
+                )
+            }
 
             // Floating opt-in Agora video bubbles overlay (renders nothing when nobody has camera ON)
             com.example.video.GameVideoBubblesOverlay(
@@ -1551,6 +1587,10 @@ fun SnakesGameScreen(
                                     podHeight = podHeight,
                                     isTypingInChat = chatPresence.isMemberTyping(opp.uid),
                                     isInChat = chatPresence.isMemberInChat(opp.uid),
+                                    momentumPercent = game.momentum[opp.uid] ?: 0,
+                                    hasReadyCard = !game.readyCard[opp.uid].isNullOrBlank(),
+                                    targetSquare = meta.gameMode.targetSquare,
+                                    isDynamicArena = isDynamicArena,
                                     onTapPlayer = if (canTapOpp) {
                                         {
                                             FeedbackManager.playUiTap()
@@ -1647,6 +1687,19 @@ fun SnakesGameScreen(
                         val cell = bSize / meta.gameMode.gridSize.toFloat()
                         val localHaloPulse = localHaloPulseState.value
                         val movingUid = activeMotionSegment?.uid
+
+                        // Dynamic Arena special event tiles (`SPRINT_3`, `FREE_SHIELD`, `EXTRA_ROLL`, `WILDCARD`)
+                        if (isDynamicArena) {
+                            val activeSpecials = game.specialTiles.ifEmpty { meta.specialTiles }
+                            if (activeSpecials.isNotEmpty()) {
+                                drawSnakesSpecialTileBadges(
+                                    specialTiles = activeSpecials,
+                                    boardSizePx = bSize,
+                                    gridSize = meta.gameMode.gridSize,
+                                    pulse = localHaloPulse
+                                )
+                            }
+                        }
 
                         // Golden ladder glow ring OR crimson snake bite pulse
                         activeBurstSpec?.let { burst ->
@@ -2045,6 +2098,69 @@ fun SnakesGameScreen(
                 }
             }
 
+            // Zone 2.5: Compact Tactical Card Action Pill / TwinDiceWell (only visible when ready or choosing twin die)
+            val localUid = myPlayer?.uid ?: currentUserId
+            val localPos = displayedPositions[localUid] ?: room.positionOf(localUid)
+            val targetSq = meta.gameMode.targetSquare
+            val localCard = com.example.ludo.SnakesTacticalCard.fromWire(game.readyCard[localUid])
+            val canCardAtPos = isDynamicArena && SnakesDiceRng.canApplyCardAt(localPos, targetSq)
+            val localNudgeArmed = isMyTurn &&
+                !isFinished &&
+                !isAnimatingTurn &&
+                localCard == com.example.ludo.SnakesTacticalCard.STEP_NUDGE &&
+                !game.nudgeAppliedThisTurn &&
+                game.nudgeBaseDice in 1..6 &&
+                canCardAtPos
+            val canNudgeMinus = localNudgeArmed &&
+                SnakesDiceRng.validateStepNudge(localPos, game.nudgeBaseDice, -1, targetSq) != null
+            val canNudgePlus = localNudgeArmed &&
+                SnakesDiceRng.validateStepNudge(localPos, game.nudgeBaseDice, 1, targetSq) != null
+            val canActivateCard = when (localCard) {
+                com.example.ludo.SnakesTacticalCard.TWIN_DICE -> isMyTurn && !isFinished && !isAnimatingTurn && game.pendingTwinDice.isEmpty() && canCardAtPos
+                com.example.ludo.SnakesTacticalCard.SNAKE_SHIELD -> false // Auto-absorbs on snake bite!
+                com.example.ludo.SnakesTacticalCard.STEP_NUDGE -> localNudgeArmed
+                null -> false
+            }
+
+            if ((localCard != null && isDynamicArena) || (isMyTurn && game.pendingTwinDice.size == 2)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isMyTurn && game.pendingTwinDice.size == 2) {
+                        val disabledTwin = game.pendingTwinDice.indices.filter { idx ->
+                            !SnakesDiceRng.canApplyCardAt(localPos, targetSq) ||
+                                (localPos + game.pendingTwinDice[idx]) >= targetSq
+                        }.toSet()
+                        com.example.ludo.TwinDiceWell(
+                            pendingTwinDice = game.pendingTwinDice,
+                            accentColor = myPlayer?.seatEnum?.accentColor ?: colors.primary,
+                            disabledIndices = disabledTwin,
+                            highlightOneAsSpecial = !isDynamicArena,
+                            onDieTapped = { _, die -> onChooseTwinDie(die) }
+                        )
+                    } else if (localCard != null) {
+                        val pillLabel = when (localCard) {
+                            com.example.ludo.SnakesTacticalCard.TWIN_DICE -> "🎲 ${localCard.shortPill}"
+                            com.example.ludo.SnakesTacticalCard.SNAKE_SHIELD -> "🛡️ ${localCard.shortPill} READY"
+                            com.example.ludo.SnakesTacticalCard.STEP_NUDGE -> localCard.shortPill
+                        }
+                        com.example.ludo.TacticalCardActionPill(
+                            cardPillLabel = pillLabel,
+                            isEnabled = canActivateCard,
+                            isNudgeArmed = localNudgeArmed,
+                            canNudgeMinus = canNudgeMinus,
+                            canNudgePlus = canNudgePlus,
+                            onActivateCard = onActivateReadyCard,
+                            onNudgeDelta = onApplyStepNudge
+                        )
+                    }
+                }
+            }
+
             // Zone 3: Slim Single-Row Bottom Action Dock (66.dp) — Local Player HUD + Quick Emoji + 3D Dice
             Row(
                 modifier = Modifier
@@ -2066,6 +2182,10 @@ fun SnakesGameScreen(
                         startBadgeShakePx = if (lockedShakeUid == me.uid) lockedShakeAnim.value else 0f,
                         isTypingInChat = chatPresence.isMemberTyping(me.uid),
                         isInChat = chatPresence.isMemberInChat(me.uid),
+                        momentumPercent = game.momentum[me.uid] ?: 0,
+                        hasReadyCard = !game.readyCard[me.uid].isNullOrBlank(),
+                        targetSquare = meta.gameMode.targetSquare,
+                        isDynamicArena = isDynamicArena,
                         onTapSpeechPill = { popup ->
                             FeedbackManager.playUiTap()
                             dismissAllLocalSheets()
@@ -2102,7 +2222,7 @@ fun SnakesGameScreen(
 
                 // Unclipped Dice slot hosting true 3D projected Canvas cube (mathematically impossible to clip!)
                 val canTapDice = isMyTurn && !isAnimatingTurn && !uiState.isSubmittingRoll &&
-                    !uiState.isLocalRollPending && !isFinished && !isDiceRolling
+                    !uiState.isLocalRollPending && !isFinished && !isDiceRolling && game.pendingTwinDice.isEmpty()
                 Box(
                     modifier = Modifier
                         .size(56.dp)
@@ -2116,6 +2236,7 @@ fun SnakesGameScreen(
                         hasRolled = game.phase != SnakesGamePhase.ROLLING && !isDiceRolling && game.lastRoll?.rollId == lastAnimatedRollId,
                         tumbleDurationMs = if (isDiceRollingFast) 210 else 380,
                         accentColor = myPlayer?.seatEnum?.accentColor ?: colors.primary,
+                        highlightOneAsSpecial = !isDynamicArena,
                         onClick = {
                             if (canTapDice) {
                                 startOptimisticSnakesDiceSpin()
@@ -2124,6 +2245,89 @@ fun SnakesGameScreen(
                                 FeedbackManager.playInvalidAction()
                             }
                         }
+                    )
+                }
+            }
+        }
+
+        // Non-blocking 1.3s drama pill overlay (fade + scale, zero board tap interception)
+        val dramaTextNow = activeDramaBanner
+        AnimatedVisibility(
+            visible = !dramaTextNow.isNullOrBlank(),
+            enter = if (reducedMotion) androidx.compose.animation.EnterTransition.None else fadeIn(tween(150)) + scaleIn(initialScale = 0.86f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 580f)),
+            exit = if (reducedMotion) androidx.compose.animation.ExitTransition.None else fadeOut(tween(180)) + scaleOut(targetScale = 0.90f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .safeCutoutTopPadding(extraTop = 64.dp)
+        ) {
+            if (!dramaTextNow.isNullOrBlank()) {
+                val isRed = dramaTextNow.contains("BUMP", ignoreCase = true) ||
+                    dramaTextNow.contains("BLOCKED", ignoreCase = true) ||
+                    dramaTextNow.contains("EXACT", ignoreCase = true) ||
+                    dramaTextNow.contains("DOUBLE 6", ignoreCase = true)
+                com.example.ludo.ArenaDramaPill(
+                    text = dramaTextNow,
+                    isAccentRed = isRed
+                )
+            }
+        }
+
+        // 1.1s Wildcard Spin wheel overlay cycling outcomes cleanly into the landed badge
+        val showWildcard = uiState.isWildcardSpinning || uiState.activeWildcardOutcome != null
+        AnimatedVisibility(
+            visible = showWildcard,
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.84f),
+            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.88f),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            var spinIdx by remember { mutableIntStateOf(0) }
+            val wildcardEntries = com.example.ludo.SnakesWildcardOutcome.entries
+            LaunchedEffect(uiState.isWildcardSpinning) {
+                if (uiState.isWildcardSpinning) {
+                    while (true) {
+                        delay(110L)
+                        spinIdx = (spinIdx + 1) % wildcardEntries.size
+                    }
+                }
+            }
+            val displayOutcome = if (uiState.isWildcardSpinning) {
+                wildcardEntries[spinIdx]
+            } else {
+                uiState.activeWildcardOutcome ?: wildcardEntries.first()
+            }
+            val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = tokens.surfaceCard,
+                border = BorderStroke(1.6.dp, if (uiState.isWildcardSpinning) tokens.hairlineStrong else tokens.nothingRed),
+                shadowElevation = 12.dp,
+                modifier = Modifier.testTag("snakes_wildcard_wheel")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (uiState.isWildcardSpinning) "WILDCARD SPINNING…" else "WILDCARD LANDED",
+                        style = androidx.compose.ui.text.TextStyle(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.sp,
+                            color = if (uiState.isWildcardSpinning) tokens.inkSecondary else tokens.nothingRedText
+                        )
+                    )
+                    Text(
+                        text = displayOutcome.shortBanner,
+                        style = androidx.compose.ui.text.TextStyle(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.5.sp,
+                            color = tokens.inkPrimary,
+                            fontFeatureSettings = "tnum"
+                        )
                     )
                 }
             }
@@ -2367,6 +2571,29 @@ fun SnakesGameScreen(
             )
         }
 
+        if (showDiceFairnessSheet) {
+            val fairnessPlayers = remember(orderedPlayers) {
+                orderedPlayers.map { p ->
+                    com.example.games.DiceFairnessPlayerItem(
+                        uid = p.uid,
+                        name = p.bestName,
+                        accentColor = p.seatEnum.accentColor
+                    )
+                }
+            }
+            com.example.games.DiceFairnessLogSheet(
+                gameLabel = "SNAKES",
+                ruleset = meta.ruleset,
+                rollHistory = game.rollHistory,
+                players = fairnessPlayers,
+                cutsMade = game.bumpsMade.values.sum(),
+                snakesBlocked = game.snakesBlocked.values.sum(),
+                powersUsed = game.powersUsed.values.sum(),
+                isSnakes = true,
+                onDismiss = { showDiceFairnessSheet = false }
+            )
+        }
+
         // Board Theme Picker Dialog (triggered from GameTopBar overflow menu)
         if (showThemeMenu) {
             AlertDialog(
@@ -2568,8 +2795,10 @@ private fun SnakesStatusTicker(
     val colors = MorganTheme.colors
     val accent = when (eventType) {
         SnakesEventType.LADDER -> Color(0xFF315DA8) // cobalt: upward move
-        SnakesEventType.BOOST -> Color(0xFFD97706) // amber: +2 forward boost
+        SnakesEventType.BOOST, SnakesEventType.SPRINT_3 -> Color(0xFFD97706) // amber: forward boost
         SnakesEventType.SHIELD_PICKUP, SnakesEventType.SHIELD_BLOCK -> Color(0xFF0891B2) // cyan: snake shield
+        SnakesEventType.EXTRA_ROLL -> Color(0xFFD71921) // Nothing Red: bonus roll
+        SnakesEventType.WILDCARD -> Color(0xFF7C3AED) // violet: wildcard spin
         SnakesEventType.SNAKE, SnakesEventType.TRIPLE_ONE, SnakesEventType.TRIPLE_SIX -> Color(0xFFD94836)
         SnakesEventType.BUMP, SnakesEventType.BOUNCE, SnakesEventType.LOCKED_NEED_ONE -> Color(0xFFC28A19)
         else -> Color(0xFF315DA8)
@@ -2589,8 +2818,9 @@ private fun SnakesStatusTicker(
             Text(
                 text = statusText,
                 style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                    fontFamily = GeistMonoFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 11.5.sp
+                    fontSize = 11.sp
                 ),
                 color = colors.textPrimary,
                 maxLines = 1,
@@ -2614,10 +2844,15 @@ private fun SnakesPlayerHudPod(
     podHeight: androidx.compose.ui.unit.Dp = 50.dp,
     isTypingInChat: Boolean = false,
     isInChat: Boolean = false,
+    momentumPercent: Int = 0,
+    hasReadyCard: Boolean = false,
+    targetSquare: Int = 100,
+    isDynamicArena: Boolean = true,
     onTapPlayer: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
     val seatColor = if (player.isLeft) colors.textSecondary else player.seatEnum.accentColor
     val isOfflineAi = !player.isLeft && !player.isBot && !player.isOnline
     val isCompact = podHeight < 46.dp
@@ -2657,7 +2892,19 @@ private fun SnakesPlayerHudPod(
                 ) {
                     val avatarOuterSize = if (isCompact) 26.dp else 32.dp
                     val avatarInnerSize = if (isCompact) 22.dp else 28.dp
-                    Box(modifier = Modifier.size(avatarOuterSize + 2.dp)) {
+                    Box(modifier = Modifier.size(avatarOuterSize + 6.dp)) {
+                        if (!player.isLeft && isDynamicArena && (momentumPercent > 0 || hasReadyCard)) {
+                            Canvas(modifier = Modifier.matchParentSize()) {
+                                drawMomentumGaugeArc(
+                                    momentumPercent = momentumPercent,
+                                    hasReadyCard = hasReadyCard,
+                                    accentColor = seatColor,
+                                    trackColor = tokens.hairline.copy(alpha = 0.45f),
+                                    readyGlowColor = tokens.nothingRed,
+                                    strokeWidthPx = 2.dp.toPx()
+                                )
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .size(avatarOuterSize)
@@ -2689,6 +2936,16 @@ private fun SnakesPlayerHudPod(
                                     size = avatarInnerSize
                                 )
                             }
+                        }
+                        if (hasReadyCard && isDynamicArena && !player.isLeft) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(tokens.nothingRed)
+                                    .border(1.dp, Color.White, CircleShape)
+                            )
                         }
                         if (!player.isBot && !player.isLeft) {
                             VoiceAvatarMuteBadge(
@@ -2806,7 +3063,12 @@ private fun SnakesPlayerHudPod(
                                                 .background(seatColor)
                                         )
                                         Text(
-                                            text = if (isCompact) "Need 1" else "Start • Need 1",
+                                            text = when {
+                                                isDynamicArena && isCompact -> "Start"
+                                                isDynamicArena -> "Start • Ready"
+                                                isCompact -> "Need 1"
+                                                else -> "Start • Need 1"
+                                            },
                                             style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = if (isCompact) 8.5.sp else 9.5.sp
@@ -2819,7 +3081,7 @@ private fun SnakesPlayerHudPod(
                             }
                             else -> {
                                 Text(
-                                    text = if (isCompact) "Sq $position" else "Sq $position / 100",
+                                    text = if (isCompact) "Sq $position" else "Sq $position / $targetSquare",
                                     style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
                                         fontFamily = GeistMonoFontFamily,
                                         fontWeight = FontWeight.SemiBold,
@@ -2916,6 +3178,7 @@ private fun Snakes3DDiceButton(
     hasRolled: Boolean = false,
     tumbleDurationMs: Int = 380,
     accentColor: Color,
+    highlightOneAsSpecial: Boolean = true,
     onClick: () -> Unit
 ) {
     com.example.ludo.Ludo3DTumbleDice(
@@ -2929,7 +3192,7 @@ private fun Snakes3DDiceButton(
         tintBody = false,
         tumbleDurationMs = tumbleDurationMs,
         hasRolled = hasRolled,
-        highlightOneAsSpecial = true,
+        highlightOneAsSpecial = highlightOneAsSpecial,
         testTag = "snakes_roll_dice_button",
         modifier = Modifier.graphicsLayer { clip = false },
         onRoll = onClick

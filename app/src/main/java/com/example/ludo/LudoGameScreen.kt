@@ -66,6 +66,7 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
@@ -238,6 +239,9 @@ fun LudoGameScreen(
     isFullSandbox: Boolean = false,
     onRestartLocalMatch: (() -> Unit)? = null,
     onUiTurnAnimatingChanged: (Boolean) -> Unit = {},
+    onActivateReadyCard: () -> Unit = {},
+    onChooseTwinDie: (Int) -> Unit = {},
+    onApplyNudge: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -312,8 +316,11 @@ fun LudoGameScreen(
     var showLeaveConfirm by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
     var showHostPlayersDialog by remember { mutableStateOf(false) }
+    var showDiceFairnessSheet by remember { mutableStateOf(false) }
     var pendingRemovePlayer by remember { mutableStateOf<LudoPlayer?>(null) }
     var activeReplyTarget by remember { mutableStateOf<LudoChatMessage?>(null) }
+    var activeDramaBanner by remember(boardState.activeRoomCode) { mutableStateOf<String?>(null) }
+    var lastShownDramaSeq by remember(boardState.activeRoomCode) { mutableLongStateOf(0L) }
 
     val handleBubbleTapped: (LudoReactionBubble) -> Unit = { bubble ->
         val senderPlayer = boardState.playerByUid(bubble.senderUid)
@@ -793,6 +800,18 @@ fun LudoGameScreen(
         showVoiceControlSheet = false
         selectedPlayerForAction = null
         showThemePicker = false
+        showDiceFairnessSheet = false
+    }
+
+    LaunchedEffect(diceRoomKey, game.dramaBannerSeq, game.dramaBanner) {
+        if (game.dramaBannerSeq > lastShownDramaSeq && game.dramaBanner.isNotBlank()) {
+            lastShownDramaSeq = game.dramaBannerSeq
+            activeDramaBanner = game.dramaBanner
+            delay(1_300L)
+            if (lastShownDramaSeq == game.dramaBannerSeq) {
+                activeDramaBanner = null
+            }
+        }
     }
 
     val handleTapLudoPlayer: (LudoPlayer) -> Unit = { target ->
@@ -973,40 +992,52 @@ fun LudoGameScreen(
                         }
                     }
 
-                    GameTopBar(
-                        titleLabel = ludoTitleLabel,
-                        voiceChannelId = ludoVoiceChannelId,
-                        voicePlayers = voicePlayers,
-                        isSoloMode = isLocalTestMode,
-                        roomDjState = roomDjState,
-                        djPalette = djPalette,
-                        isOnDarkSurface = true,
-                        soundEnabled = !isMuted,
-                        hapticsEnabled = hapticsEnabled,
-                        unreadChatCount = unreadChatCount,
-                        isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
-                        inChatCount = chatPresence.inChatCount,
-                        onBack = handleRequestLeave,
-                        onJoinVoice = handleJoinLudoVoice,
-                        onOpenVoiceSheet = {
-                            dismissAllLudoSheets()
-                            showVoiceControlSheet = true
-                        },
-                        onOpenRoomDj = {
-                            dismissAllLudoSheets()
-                            showRoomDjSheet = true
-                        },
-                        onOpenChat = null, // Docked chat is already visible in tablet split pane
-                        onOpenTheme = {
-                            dismissAllLudoSheets()
-                            showThemePicker = true
-                        },
-                        onToggleSound = onToggleMute,
-                        onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
-                        extraOverflowActions = ludoOverflowActions,
-                        onLeaveMatch = handleRequestLeave,
-                        applyCutoutPadding = false
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GameTopBar(
+                            titleLabel = ludoTitleLabel,
+                            voiceChannelId = ludoVoiceChannelId,
+                            voicePlayers = voicePlayers,
+                            isSoloMode = isLocalTestMode,
+                            roomDjState = roomDjState,
+                            djPalette = djPalette,
+                            isOnDarkSurface = true,
+                            soundEnabled = !isMuted,
+                            hapticsEnabled = hapticsEnabled,
+                            unreadChatCount = unreadChatCount,
+                            isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                            inChatCount = chatPresence.inChatCount,
+                            onBack = handleRequestLeave,
+                            onJoinVoice = handleJoinLudoVoice,
+                            onOpenVoiceSheet = {
+                                dismissAllLudoSheets()
+                                showVoiceControlSheet = true
+                            },
+                            onOpenRoomDj = {
+                                dismissAllLudoSheets()
+                                showRoomDjSheet = true
+                            },
+                            onOpenChat = null, // Docked chat is already visible in tablet split pane
+                            onOpenTheme = {
+                                dismissAllLudoSheets()
+                                showThemePicker = true
+                            },
+                            onToggleSound = onToggleMute,
+                            onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                            extraOverflowActions = ludoOverflowActions,
+                            onLeaveMatch = handleRequestLeave,
+                            applyCutoutPadding = false,
+                            modifier = Modifier.weight(1f)
+                        )
+                        LudoTopBarDiceStatsButton(
+                            onClick = {
+                                dismissAllLudoSheets()
+                                showDiceFairnessSheet = true
+                            }
+                        )
+                    }
                     if (boardState.isSixPlayerBoard) {
                         val latestRollCallout = rollCalloutBySeat.values.firstOrNull()
                         val firstBaseUnlockIdx = remember(isMyMovePhase, validTokenIndices, game.diceValue, effectiveSeat, game.tokens) {
@@ -1044,6 +1075,9 @@ fun LudoGameScreen(
                             onTokenTapped = onTokenTapped,
                             onTapPlayer = handleTapLudoPlayer,
                             showColorblindShapes = showColorblindShapes,
+                            onActivateReadyCard = onActivateReadyCard,
+                            onChooseTwinDie = onChooseTwinDie,
+                            onApplyNudge = onApplyNudge,
                             statusTickerContent = {
                                 LudoOutOfBoardStatusTicker(
                                     boardState = boardState,
@@ -1111,6 +1145,9 @@ fun LudoGameScreen(
                             onBubbleTapped = handleBubbleTapped,
                             onTapPlayer = handleTapLudoPlayer,
                             chatPresence = chatPresence,
+                            onActivateReadyCard = onActivateReadyCard,
+                            onChooseTwinDie = onChooseTwinDie,
+                            onApplyNudge = onApplyNudge,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -1236,47 +1273,62 @@ fun LudoGameScreen(
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                GameTopBar(
-                    titleLabel = classicTitleLabel,
-                    voiceChannelId = ludoVoiceChannelId,
-                    voicePlayers = voicePlayers,
-                    isSoloMode = isLocalTestMode,
-                    roomDjState = roomDjState,
-                    djPalette = djPalette,
-                    isOnDarkSurface = true,
-                    soundEnabled = !isMuted,
-                    hapticsEnabled = hapticsEnabled,
-                    unreadChatCount = unreadChatCount,
-                    isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
-                    inChatCount = chatPresence.inChatCount,
-                    onBack = handleRequestLeave,
-                    onJoinVoice = handleJoinLudoVoice,
-                    onOpenVoiceSheet = {
-                        dismissAllLudoSheets()
-                        if (isChatExpandedNow) onToggleChatExpanded()
-                        showVoiceControlSheet = true
-                    },
-                    onOpenRoomDj = {
-                        dismissAllLudoSheets()
-                        if (isChatExpandedNow) onToggleChatExpanded()
-                        showRoomDjSheet = true
-                    },
-                    onOpenChat = {
-                        dismissAllLudoSheets()
-                        onToggleChatExpanded()
-                    },
-                    onOpenTheme = {
-                        dismissAllLudoSheets()
-                        if (isChatExpandedNow) onToggleChatExpanded()
-                        showThemePicker = true
-                    },
-                    onToggleSound = onToggleMute,
-                    onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
-                    extraOverflowActions = classicOverflowActions,
-                    onLeaveMatch = handleRequestLeave,
-                    applyCutoutPadding = true,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .safeCutoutTopPadding(extraTop = 8.dp)
+                        .padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GameTopBar(
+                        titleLabel = classicTitleLabel,
+                        voiceChannelId = ludoVoiceChannelId,
+                        voicePlayers = voicePlayers,
+                        isSoloMode = isLocalTestMode,
+                        roomDjState = roomDjState,
+                        djPalette = djPalette,
+                        isOnDarkSurface = true,
+                        soundEnabled = !isMuted,
+                        hapticsEnabled = hapticsEnabled,
+                        unreadChatCount = unreadChatCount,
+                        isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                        inChatCount = chatPresence.inChatCount,
+                        onBack = handleRequestLeave,
+                        onJoinVoice = handleJoinLudoVoice,
+                        onOpenVoiceSheet = {
+                            dismissAllLudoSheets()
+                            if (isChatExpandedNow) onToggleChatExpanded()
+                            showVoiceControlSheet = true
+                        },
+                        onOpenRoomDj = {
+                            dismissAllLudoSheets()
+                            if (isChatExpandedNow) onToggleChatExpanded()
+                            showRoomDjSheet = true
+                        },
+                        onOpenChat = {
+                            dismissAllLudoSheets()
+                            onToggleChatExpanded()
+                        },
+                        onOpenTheme = {
+                            dismissAllLudoSheets()
+                            if (isChatExpandedNow) onToggleChatExpanded()
+                            showThemePicker = true
+                        },
+                        onToggleSound = onToggleMute,
+                        onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                        extraOverflowActions = classicOverflowActions,
+                        onLeaveMatch = handleRequestLeave,
+                        applyCutoutPadding = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    LudoTopBarDiceStatsButton(
+                        onClick = {
+                            dismissAllLudoSheets()
+                            if (isChatExpandedNow) onToggleChatExpanded()
+                            showDiceFairnessSheet = true
+                        }
+                    )
+                }
 
                 LudoClassicArenaPanel(
                     boardState = boardState,
@@ -1313,6 +1365,9 @@ fun LudoGameScreen(
                     isRoomHost = isRoomHost,
                     onTapPlayer = handleTapLudoPlayer,
                     showColorblindShapes = showColorblindShapes,
+                    onActivateReadyCard = onActivateReadyCard,
+                    onChooseTwinDie = onChooseTwinDie,
+                    onApplyNudge = onApplyNudge,
                     statusTickerContent = {
                         LudoOutOfBoardStatusTicker(
                             boardState = boardState,
@@ -1511,47 +1566,62 @@ fun LudoGameScreen(
                         }
                     }
 
-                    GameTopBar(
-                        titleLabel = portraitTitleLabel,
-                        voiceChannelId = ludoVoiceChannelId,
-                        voicePlayers = voicePlayers,
-                        isSoloMode = isLocalTestMode,
-                        roomDjState = roomDjState,
-                        djPalette = djPalette,
-                        isOnDarkSurface = true,
-                        soundEnabled = !isMuted,
-                        hapticsEnabled = hapticsEnabled,
-                        unreadChatCount = unreadChatCount,
-                        isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
-                        inChatCount = chatPresence.inChatCount,
-                        onBack = handleRequestLeave,
-                        onJoinVoice = handleJoinLudoVoice,
-                        onOpenVoiceSheet = {
-                            dismissAllLudoSheets()
-                            if (isChatExpandedNow) onToggleChatExpanded()
-                            showVoiceControlSheet = true
-                        },
-                        onOpenRoomDj = {
-                            dismissAllLudoSheets()
-                            if (isChatExpandedNow) onToggleChatExpanded()
-                            showRoomDjSheet = true
-                        },
-                        onOpenChat = {
-                            dismissAllLudoSheets()
-                            onToggleChatExpanded()
-                        },
-                        onOpenTheme = {
-                            dismissAllLudoSheets()
-                            if (isChatExpandedNow) onToggleChatExpanded()
-                            showThemePicker = true
-                        },
-                        onToggleSound = onToggleMute,
-                        onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
-                        extraOverflowActions = portraitOverflowActions,
-                        onLeaveMatch = handleRequestLeave,
-                        applyCutoutPadding = true,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .safeCutoutTopPadding(extraTop = 8.dp)
+                            .padding(bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GameTopBar(
+                            titleLabel = portraitTitleLabel,
+                            voiceChannelId = ludoVoiceChannelId,
+                            voicePlayers = voicePlayers,
+                            isSoloMode = isLocalTestMode,
+                            roomDjState = roomDjState,
+                            djPalette = djPalette,
+                            isOnDarkSurface = true,
+                            soundEnabled = !isMuted,
+                            hapticsEnabled = hapticsEnabled,
+                            unreadChatCount = unreadChatCount,
+                            isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                            inChatCount = chatPresence.inChatCount,
+                            onBack = handleRequestLeave,
+                            onJoinVoice = handleJoinLudoVoice,
+                            onOpenVoiceSheet = {
+                                dismissAllLudoSheets()
+                                if (isChatExpandedNow) onToggleChatExpanded()
+                                showVoiceControlSheet = true
+                            },
+                            onOpenRoomDj = {
+                                dismissAllLudoSheets()
+                                if (isChatExpandedNow) onToggleChatExpanded()
+                                showRoomDjSheet = true
+                            },
+                            onOpenChat = {
+                                dismissAllLudoSheets()
+                                onToggleChatExpanded()
+                            },
+                            onOpenTheme = {
+                                dismissAllLudoSheets()
+                                if (isChatExpandedNow) onToggleChatExpanded()
+                                showThemePicker = true
+                            },
+                            onToggleSound = onToggleMute,
+                            onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                            extraOverflowActions = portraitOverflowActions,
+                            onLeaveMatch = handleRequestLeave,
+                            applyCutoutPadding = false,
+                            modifier = Modifier.weight(1f)
+                        )
+                        LudoTopBarDiceStatsButton(
+                            onClick = {
+                                dismissAllLudoSheets()
+                                if (isChatExpandedNow) onToggleChatExpanded()
+                                showDiceFairnessSheet = true
+                            }
+                        )
+                    }
                 },
                 bottomBar = {
                     Column(
@@ -1636,6 +1706,9 @@ fun LudoGameScreen(
                         onTokenTapped = onTokenTapped,
                         onTapPlayer = handleTapLudoPlayer,
                         showColorblindShapes = showColorblindShapes,
+                        onActivateReadyCard = onActivateReadyCard,
+                        onChooseTwinDie = onChooseTwinDie,
+                        onApplyNudge = onApplyNudge,
                         statusTickerContent = {
                             LudoOutOfBoardStatusTicker(
                                 boardState = boardState,
@@ -1702,6 +1775,9 @@ fun LudoGameScreen(
                         onBubbleTapped = handleBubbleTapped,
                         onTapPlayer = handleTapLudoPlayer,
                         chatPresence = chatPresence,
+                        onActivateReadyCard = onActivateReadyCard,
+                        onChooseTwinDie = onChooseTwinDie,
+                        onApplyNudge = onApplyNudge,
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
@@ -1902,6 +1978,28 @@ fun LudoGameScreen(
             }
         }
 
+        // Non-blocking 1.3s drama pill overlay (fade + scale, zero board tap interception)
+        val dramaTextNow = activeDramaBanner
+        AnimatedVisibility(
+            visible = !dramaTextNow.isNullOrBlank(),
+            enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(150)) + scaleIn(initialScale = 0.86f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 580f)),
+            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(180)) + scaleOut(targetScale = 0.90f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .safeCutoutTopPadding(extraTop = 64.dp)
+                .zIndex(60f)
+        ) {
+            if (!dramaTextNow.isNullOrBlank()) {
+                val isRed = dramaTextNow.contains("CUT", ignoreCase = true) ||
+                    dramaTextNow.contains("DOUBLE 6", ignoreCase = true) ||
+                    dramaTextNow.contains("EXACT", ignoreCase = true)
+                ArenaDramaPill(
+                    text = dramaTextNow,
+                    isAccentRed = isRed
+                )
+            }
+        }
+
         // Match Result Overlay (Token F reveal, static under reduced motion)
         AnimatedVisibility(
             visible = isMatchFinished && victoryWaveStage >= 2,
@@ -2060,6 +2158,64 @@ fun LudoGameScreen(
                 }
             }
         )
+    }
+
+    if (showDiceFairnessSheet) {
+        val fairnessPlayers = remember(boardState.orderedPlayers, boardTheme) {
+            boardState.orderedPlayers.map { p ->
+                com.example.games.DiceFairnessPlayerItem(
+                    uid = p.uid,
+                    name = p.displayName.ifBlank { p.handle },
+                    accentColor = boardTheme.seatPalette(p.seat).primary
+                )
+            }
+        }
+        val totalCuts = remember(game.captures) { game.captures.values.sum() }
+        val totalBounties = remember(game.bountyCuts) { game.bountyCuts.values.sum() }
+        val totalPowers = remember(game.powersUsed) { game.powersUsed.values.sum() }
+        com.example.games.DiceFairnessLogSheet(
+            gameLabel = if (boardState.isSixPlayerBoard) "LUDO 6P" else "LUDO",
+            ruleset = activeRules.ruleset,
+            rollHistory = game.rollHistory,
+            players = fairnessPlayers,
+            cutsMade = totalCuts,
+            bountyCuts = totalBounties,
+            powersUsed = totalPowers,
+            isSnakes = false,
+            onDismiss = { showDiceFairnessSheet = false }
+        )
+    }
+}
+
+@Composable
+internal fun LudoTopBarDiceStatsButton(
+    onClick: () -> Unit,
+    isOnDarkSurface: Boolean = MorganTheme.colors.isDark,
+    modifier: Modifier = Modifier
+) {
+    val tokens = com.example.ui.theme.nothingTokensFor(isOnDarkSurface, MorganTheme.appearanceStudio.accentMode)
+    IconButton(
+        onClick = {
+            FeedbackManager.playUiTap()
+            onClick()
+        },
+        modifier = modifier.testTag("top_bar_dice_fairness_button")
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(tokens.surfaceGlass)
+                .border(0.9.dp, tokens.hairline, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Casino,
+                contentDescription = "Dice fairness & roll log",
+                tint = tokens.inkPrimary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 
@@ -2249,6 +2405,9 @@ private fun LudoArenaContent(
     chatPresence: GameChatPresenceSnapshot = GameChatPresenceSnapshot(),
     instantTapMove: Boolean = false,
     showColorblindShapes: Boolean = boardState.meta?.effectiveRules?.colorblindShapes ?: false,
+    onActivateReadyCard: () -> Unit = {},
+    onChooseTwinDie: (Int) -> Unit = {},
+    onApplyNudge: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val showAdminDot = isAdmin && adminSettings.masterEnabled && !isMatchFinished
@@ -2257,6 +2416,37 @@ private fun LudoArenaContent(
     val topRightSeatIdx = LudoEngine.visualCornerToCanonicalSeat(2, mySeatCorner)
     val bottomLeftSeatIdx = LudoEngine.visualCornerToCanonicalSeat(0, mySeatCorner)
     val bottomRightSeatIdx = LudoEngine.visualCornerToCanonicalSeat(3, mySeatCorner)
+    val localUid = mySeat?.let { boardState.playerBySeat(it)?.uid }.orEmpty()
+    val localCard = LudoTacticalCard.fromWire(game.readyCard[localUid])
+    val isLocalTurn = mySeat != null && game.turnSeat == mySeat && !isMatchFinished
+    val localInEndgame = mySeat != null && LudoEngine.isInEndgame(game.tokens, mySeat, isSixPlayer = false)
+    val localHasYardToken = mySeat != null && game.tokensForSeat(mySeat).any { it == LudoEngine.BASE_STEP }
+    val localNudgeArmed = isLocalTurn &&
+        game.phase == LudoGamePhase.MOVE &&
+        localCard == LudoTacticalCard.TACTICAL_NUDGE &&
+        !game.nudgeAppliedThisTurn &&
+        !localInEndgame &&
+        game.diceValue in 1..6
+    val canNudgeMinus = remember(localNudgeArmed, game.diceValue, game.tokens, mySeat) {
+        if (!localNudgeArmed || mySeat == null) false
+        else game.tokensForSeat(mySeat).any { st ->
+            st >= LudoEngine.START_STEP &&
+                LudoDiceRng.validateTacticalNudgeTarget(st, game.diceValue, -1, LudoEngine.HOME_STEP) != null
+        }
+    }
+    val canNudgePlus = remember(localNudgeArmed, game.diceValue, game.tokens, mySeat) {
+        if (!localNudgeArmed || mySeat == null) false
+        else game.tokensForSeat(mySeat).any { st ->
+            st >= LudoEngine.START_STEP &&
+                LudoDiceRng.validateTacticalNudgeTarget(st, game.diceValue, 1, LudoEngine.HOME_STEP) != null
+        }
+    }
+    val canActivateCard = when (localCard) {
+        LudoTacticalCard.TWIN_DICE -> isLocalTurn && game.phase == LudoGamePhase.ROLL && game.pendingTwinDice.isEmpty() && !game.usedCardThisTurn && !localInEndgame
+        LudoTacticalCard.REVENGE_DEPLOY -> isLocalTurn && game.phase == LudoGamePhase.ROLL && localHasYardToken && !game.usedCardThisTurn && !localInEndgame
+        LudoTacticalCard.TACTICAL_NUDGE -> localNudgeArmed
+        null -> false
+    }
 
     Column(
         modifier = modifier,
@@ -2374,6 +2564,8 @@ private fun LudoArenaContent(
                 isMe = mySeat == topLeftSeatIdx,
                 isInVoice = isInVoice,
                 isVoiceMuted = mySeat == topLeftSeatIdx && isLocalVoiceMuted,
+                momentumPercent = topLeftPlayer?.let { game.momentum[it.uid] } ?: 0,
+                hasReadyCard = topLeftPlayer != null && !game.readyCard[topLeftPlayer.uid].isNullOrBlank(),
                 canRoll = isMyRollPhase && mySeat == topLeftSeatIdx,
                 diceValue = topLeftFace,
                 isRolling = topLeftRolling,
@@ -2419,6 +2611,8 @@ private fun LudoArenaContent(
                 isMe = mySeat == topRightSeatIdx,
                 isInVoice = isInVoice,
                 isVoiceMuted = mySeat == topRightSeatIdx && isLocalVoiceMuted,
+                momentumPercent = topRightPlayer?.let { game.momentum[it.uid] } ?: 0,
+                hasReadyCard = topRightPlayer != null && !game.readyCard[topRightPlayer.uid].isNullOrBlank(),
                 canRoll = isMyRollPhase && mySeat == topRightSeatIdx,
                 diceValue = topRightFace,
                 isRolling = topRightRolling,
@@ -2479,6 +2673,52 @@ private fun LudoArenaContent(
             )
         }
 
+        // Compact Tactical Card Action Pill / TwinDiceWell right above bottom player row when active
+        if ((localCard != null && !localInEndgame) || (isLocalTurn && game.pendingTwinDice.size == 2)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = maxHudWidth)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isLocalTurn && game.pendingTwinDice.size == 2 && mySeat != null) {
+                    val disabled = game.pendingTwinDice.indices.filter { idx ->
+                        val dieVal = game.pendingTwinDice[idx]
+                        game.tokensForSeat(mySeat).none { st ->
+                            st >= LudoEngine.START_STEP &&
+                                LudoDiceRng.canUseTwinDiceForFinish(st, dieVal, LudoEngine.HOME_STEP)
+                        } && game.tokensForSeat(mySeat).none { st -> st == LudoEngine.BASE_STEP && dieVal == 6 }
+                    }.toSet()
+                    val seatPal = boardTheme.seatPalette(mySeat)
+                    TwinDiceWell(
+                        pendingTwinDice = game.pendingTwinDice,
+                        accentColor = seatPal.primary,
+                        accentHighlight = seatPal.highlight,
+                        accentDark = seatPal.dark,
+                        disabledIndices = disabled,
+                        onDieTapped = { _, die -> onChooseTwinDie(die) }
+                    )
+                } else if (localCard != null) {
+                    val pillText = when (localCard) {
+                        LudoTacticalCard.TWIN_DICE -> "🎲 ${localCard.shortPill}"
+                        LudoTacticalCard.TACTICAL_NUDGE -> localCard.shortPill
+                        LudoTacticalCard.REVENGE_DEPLOY -> "🚀 ${localCard.shortPill}"
+                    }
+                    TacticalCardActionPill(
+                        cardPillLabel = pillText,
+                        isEnabled = canActivateCard,
+                        isNudgeArmed = localNudgeArmed,
+                        canNudgeMinus = canNudgeMinus,
+                        canNudgePlus = canNudgePlus,
+                        onActivateCard = onActivateReadyCard,
+                        onNudgeDelta = onApplyNudge
+                    )
+                }
+            }
+        }
+
         // 3. Bottom Corner Player HUD Row: Visual Bottom-Left (0 — ALWAYS local player) & Visual Bottom-Right (3)
         // Sits tightly below the board and cleanly ABOVE Scaffold.bottomBar
         Row(
@@ -2511,6 +2751,8 @@ private fun LudoArenaContent(
                 isMe = mySeat == bottomLeftSeatIdx,
                 isInVoice = isInVoice,
                 isVoiceMuted = mySeat == bottomLeftSeatIdx && isLocalVoiceMuted,
+                momentumPercent = bottomLeftPlayer?.let { game.momentum[it.uid] } ?: 0,
+                hasReadyCard = bottomLeftPlayer != null && !game.readyCard[bottomLeftPlayer.uid].isNullOrBlank(),
                 canRoll = isMyRollPhase && mySeat == bottomLeftSeatIdx,
                 diceValue = bottomLeftFace,
                 isRolling = bottomLeftRolling,
@@ -2554,6 +2796,8 @@ private fun LudoArenaContent(
                 isMe = mySeat == bottomRightSeatIdx,
                 isInVoice = isInVoice,
                 isVoiceMuted = mySeat == bottomRightSeatIdx && isLocalVoiceMuted,
+                momentumPercent = bottomRightPlayer?.let { game.momentum[it.uid] } ?: 0,
+                hasReadyCard = bottomRightPlayer != null && !game.readyCard[bottomRightPlayer.uid].isNullOrBlank(),
                 canRoll = isMyRollPhase && mySeat == bottomRightSeatIdx,
                 diceValue = bottomRightFace,
                 isRolling = bottomRightRolling,
@@ -2904,6 +3148,8 @@ private fun PlayerCornerHudCard(
     isMe: Boolean,
     isInVoice: Boolean = false,
     isVoiceMuted: Boolean = false,
+    momentumPercent: Int = 0,
+    hasReadyCard: Boolean = false,
     canRoll: Boolean,
     diceValue: Int,
     isRolling: Boolean,
@@ -2936,6 +3182,7 @@ private fun PlayerCornerHudCard(
     val isChampion = finishRank == 1
     val isDiceProminent = isActiveTurn || isRolling || rollCallout != null
     val morganColors = MorganTheme.colors
+    val isLightNothing = morganColors.isNothing && !morganColors.isDark
     val smoothTimerFraction by animateFloatAsState(
         targetValue = if (isActiveTurn) timerFraction.coerceIn(0f, 1f) else 0f,
         animationSpec = tween(durationMillis = 220, easing = LinearEasing),
@@ -2949,9 +3196,10 @@ private fun PlayerCornerHudCard(
     val cardShape = RoundedCornerShape(16.dp)
     val cardBg = when {
         player.isLeft -> morganColors.surfaceSubtle.copy(alpha = 0.88f)
-        isChampion -> if (morganColors.isNothing && !morganColors.isDark) Color(0xFFFFFBEB) else Color(0xFF332609)
+        isChampion -> if (isLightNothing) Color(0xFFFFFBEB) else Color(0xFF332609)
+        isActiveTurn && isLightNothing -> morganColors.surfaceElevated
         isActiveTurn -> seatPal.dark.copy(alpha = 0.55f)
-        else -> if (morganColors.isNothing && !morganColors.isDark) morganColors.surface.copy(alpha = 0.96f) else boardTheme.hudCardBg.copy(alpha = 0.94f)
+        else -> if (isLightNothing) morganColors.surface.copy(alpha = 0.96f) else boardTheme.hudCardBg.copy(alpha = 0.94f)
     }
     val cardBorderWidth = when {
         player.isLeft -> 1.dp
@@ -2963,7 +3211,7 @@ private fun PlayerCornerHudCard(
         player.isLeft -> morganColors.hairline.copy(alpha = 0.72f)
         isChampion -> Color(0xFFF4D06F)
         isActiveTurn -> seatPal.primary
-        else -> boardTheme.hudBorder.copy(alpha = 0.72f)
+        else -> if (isLightNothing) morganColors.hairline else boardTheme.hudBorder.copy(alpha = 0.72f)
     }
 
     // Unclipped card container so the 3D tumbling cube, glow, and bounce arc are never sliced by card edges.
@@ -3034,7 +3282,9 @@ private fun PlayerCornerHudCard(
                             isActiveTurn = isActiveTurn,
                             timerFraction = timerFraction,
                             isInVoice = isInVoice,
-                            isVoiceMuted = isVoiceMuted
+                            isVoiceMuted = isVoiceMuted,
+                            momentumPercent = momentumPercent,
+                            hasReadyCard = hasReadyCard
                         )
                     } else {
                         PlayerAvatarWithTimerRing(
@@ -3044,7 +3294,9 @@ private fun PlayerCornerHudCard(
                             isActiveTurn = isActiveTurn,
                             timerFraction = timerFraction,
                             isInVoice = isInVoice,
-                            isVoiceMuted = isVoiceMuted
+                            isVoiceMuted = isVoiceMuted,
+                            momentumPercent = momentumPercent,
+                            hasReadyCard = hasReadyCard
                         )
                         PlayerHudMetaText(
                             player = player,
@@ -3361,7 +3613,9 @@ private fun PlayerAvatarWithTimerRing(
     isActiveTurn: Boolean,
     timerFraction: Float,
     isInVoice: Boolean = false,
-    isVoiceMuted: Boolean = false
+    isVoiceMuted: Boolean = false,
+    momentumPercent: Int = 0,
+    hasReadyCard: Boolean = false
 ) {
     val isSpeaking = rememberIsPlayerSpeaking(player.uid, isInVoice && !player.isLeft)
     val smoothSweep by animateFloatAsState(
@@ -3384,23 +3638,39 @@ private fun PlayerAvatarWithTimerRing(
         0f
     }
     Box(
-        modifier = Modifier.size(44.dp),
+        modifier = Modifier.size(46.dp),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (!player.isLeft && (momentumPercent > 0 || hasReadyCard)) {
+                drawMomentumGaugeArc(
+                    momentumPercent = momentumPercent,
+                    hasReadyCard = hasReadyCard,
+                    accentColor = seatColor,
+                    trackColor = Color.White.copy(alpha = 0.14f),
+                    readyGlowColor = Color(0xFFD71921),
+                    strokeWidthPx = 2.dp.toPx()
+                )
+            }
+            val innerInset = 3.2.dp.toPx()
+            val innerDia = (size.minDimension - innerInset * 2f).coerceAtLeast(1f)
+            val innerTL = Offset((size.width - innerDia) * 0.5f, (size.height - innerDia) * 0.5f)
+            val innerSz = Size(innerDia, innerDia)
             if (isSpeaking) {
                 drawCircle(
                     color = Color(0xFF22C55E).copy(alpha = 0.28f * speakingPulse),
-                    radius = size.minDimension / 2f + 1.5.dp.toPx()
+                    radius = innerDia / 2f + 1.5.dp.toPx()
                 )
                 drawCircle(
                     color = Color(0xFF22C55E).copy(alpha = speakingPulse),
-                    style = Stroke(width = 3.2.dp.toPx())
+                    radius = innerDia / 2f,
+                    style = Stroke(width = 3.dp.toPx())
                 )
             } else {
                 drawCircle(
                     color = if (finishRank == 1) Color(0xFFFFD54F).copy(alpha = 0.72f) else seatColor.copy(alpha = 0.28f),
-                    style = Stroke(width = 2.6.dp.toPx())
+                    radius = innerDia / 2f,
+                    style = Stroke(width = 2.4.dp.toPx())
                 )
             }
             if (isActiveTurn && !isSpeaking) {
@@ -3410,15 +3680,27 @@ private fun PlayerAvatarWithTimerRing(
                     startAngle = -90f,
                     sweepAngle = smoothSweep,
                     useCenter = false,
-                    style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
+                    topLeft = innerTL,
+                    size = innerSz,
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                 )
             }
         }
         UserAvatar(
             name = player.displayName.ifBlank { player.username },
             photoUrl = player.photoUrl,
-            size = 36.dp
+            size = 34.dp
         )
+        if (hasReadyCard && !player.isLeft && finishRank != 1) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFD71921))
+                    .border(1.2.dp, Color.White, CircleShape)
+            )
+        }
         if (!player.isLeft) {
             VoiceAvatarMuteBadge(
                 uid = player.uid,

@@ -627,6 +627,171 @@ object LudoEngine {
         excludedSeats = excludedSeats
     )
 
+    data class LudoMoveHint(
+        val tokenIdx: Int,
+        val fromStep: Int,
+        val toStep: Int,
+        val globalIdx: Int?,
+        val isCapture: Boolean,
+        val isBounty: Boolean,
+        val isSafe: Boolean,
+        val isHome: Boolean,
+        val isHotTile: Boolean,
+        val isHunted: Boolean
+    )
+
+    fun computeDynamicTurnMs(activeCount: Int): Long =
+        turnDurationMsForPlayers(activeCount, isSnakes = false)
+
+    fun progressScore(
+        tokens: Map<Int, List<Int>>,
+        seat: Int,
+        isSixPlayer: Boolean = false
+    ): Int {
+        val goal = homeStep(isSixPlayer)
+        return tokens[seat].orEmpty().sumOf { step ->
+            when {
+                step == BASE_STEP -> 0
+                step >= goal -> goal + 1
+                step >= START_STEP -> step + 1
+                else -> 0
+            }
+        }
+    }
+
+    fun isInEndgame(
+        tokens: Map<Int, List<Int>>,
+        seat: Int,
+        isSixPlayer: Boolean = false
+    ): Boolean {
+        val seatTokens = tokens[seat] ?: return false
+        if (seatTokens.isEmpty()) return false
+        val goal = homeStep(isSixPlayer)
+        val laneStart = homeLaneStartStep(isSixPlayer)
+        val finishedCount = seatTokens.count { it >= goal }
+        val inHomeLane = seatTokens.any { it in laneStart until goal }
+        val nearFinish = seatTokens.any { it in (goal - 5) until goal }
+        return finishedCount >= (seatTokens.size - 1).coerceAtLeast(1) || inHomeLane || nearFinish
+    }
+
+    /**
+     * Returns the UNIQUE highest-progress active seat strictly ahead of runner-up,
+     * or `null` when tied, empty, `< 2` seats, or no token has left Yard yet.
+     */
+    fun leaderSeatByProgress(
+        tokens: Map<Int, List<Int>>,
+        activeSeats: List<Int>,
+        isSixPlayer: Boolean = false
+    ): Int? {
+        val distinct = activeSeats.distinct()
+        if (distinct.size < 2) return null
+        val ranked = distinct
+            .map { seat -> seat to progressScore(tokens, seat, isSixPlayer) }
+            .sortedByDescending { it.second }
+        val top = ranked.first()
+        val second = ranked[1]
+        return if (top.second > 0 && top.second > second.second) top.first else null
+    }
+
+    fun computeCutAndDangerHints(
+        game: LudoGameState,
+        seat: Int,
+        dice: Int,
+        isSixPlayer: Boolean = false,
+        rules: LudoRulesConfig = LudoRulesConfig.DYNAMIC_ARENA,
+        excludedSeats: Set<Int> = emptySet(),
+        shieldedSeats: Set<Int> = emptySet()
+    ): List<LudoMoveHint> {
+        val validIndices = getValidTokenIndices(game, seat, dice, isSixPlayer, rules, excludedSeats)
+        if (validIndices.isEmpty()) return emptyList()
+        val controlSeat = effectiveControllableSeat(game.tokens, seat, game.finishOrder, rules, isSixPlayer)
+        val seatTokens = game.tokensForSeat(controlSeat)
+        val goal = homeStep(isSixPlayer)
+        val laneStart = homeLaneStartStep(isSixPlayer)
+        val lastOuter = outerLastStep(isSixPlayer)
+        val activeSeats = (game.tokens.keys - excludedSeats).toList()
+        val leaderSeat = leaderSeatByProgress(game.tokens, activeSeats, isSixPlayer)
+        val seatInEndgame = isInEndgame(game.tokens, controlSeat, isSixPlayer)
+
+        return validIndices.map { idx ->
+            val fromStep = seatTokens.getOrElse(idx) { BASE_STEP }
+            val toStep = if (fromStep == BASE_STEP) START_STEP else fromStep + dice
+            val gIdx = toGlobalOuterIndex(controlSeat, toStep, isSixPlayer)
+            val capturable = findCapturableOpponent(
+                tokens = game.tokens,
+                movingSeat = controlSeat,
+                targetStep = toStep,
+                shieldedSeats = shieldedSeats,
+                isSixPlayer = isSixPlayer,
+                excludedSeats = excludedSeats,
+                rules = rules
+            )
+            val isCapture = capturable != null
+            val isBounty = isCapture &&
+                rules.bountyCutEnabled &&
+                rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
+                !seatInEndgame &&
+                leaderSeat != null &&
+                capturable?.first == leaderSeat
+            val isSafe = toStep >= laneStart || (gIdx != null && isSafeGlobalTile(gIdx, isSixPlayer))
+            val isHome = toStep == goal
+            val isHotTile = rules.hotTilesEnabled &&
+                rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
+                game.hotTileGlobalIdx >= 0 &&
+                gIdx == game.hotTileGlobalIdx
+            val isHunted = toStep in START_STEP..lastOuter &&
+                !isSafe &&
+                isTokenInDanger(
+                    tokens = game.tokens.mapValues { (s, list) ->
+                        if (s == controlSeat) list.toMutableList().apply { set(idx, toStep) } else list
+                    },
+                    seat = controlSeat,
+                    step = toStep,
+                    isSixPlayer = isSixPlayer,
+                    excludedSeats = excludedSeats
+                )
+            LudoMoveHint(
+                tokenIdx = idx,
+                fromStep = fromStep,
+                toStep = toStep,
+                globalIdx = gIdx,
+                isCapture = isCapture,
+                isBounty = isBounty,
+                isSafe = isSafe,
+                isHome = isHome,
+                isHotTile = isHotTile,
+                isHunted = isHunted
+            )
+        }
+    }
+
+    fun computeMomentumForCut(
+        isBounty: Boolean = false,
+        cutStreak: Int = 1,
+        inEndgame: Boolean = false
+    ): Int = momentumGainLudo(
+        bountyCutMade = isBounty,
+        cutMade = !isBounty,
+        cutStreakBonus = cutStreak >= 2,
+        inEndgame = inEndgame
+    )
+
+    fun computeMomentumForNoMove(inEndgame: Boolean = false): Int =
+        momentumGainLudo(noLegalMove = true, inEndgame = inEndgame)
+
+    fun computeMomentumForTrailing(inEndgame: Boolean = false): Int =
+        momentumGainLudo(isTrailing = true, inEndgame = inEndgame)
+
+    fun computeMomentumForLowRoll(inEndgame: Boolean = false): Int =
+        momentumGainLudo(rolledLow = true, inEndgame = inEndgame)
+
+    fun computeMomentumForBountyCut(cutStreak: Int = 1, inEndgame: Boolean = false): Int =
+        momentumGainLudo(
+            bountyCutMade = true,
+            cutStreakBonus = cutStreak >= 2,
+            inEndgame = inEndgame
+        )
+
     data class RollOutcome(
         val nextState: LudoGameState,
         val validTokenIndices: List<Int>,
@@ -642,7 +807,8 @@ object LudoEngine {
         ignoreTripleSixPenalty: Boolean = false,
         isSixPlayer: Boolean = false,
         rules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
-        excludedSeats: Set<Int> = emptySet()
+        excludedSeats: Set<Int> = emptySet(),
+        turnDurationMs: Long = if (game.turnDurationMs > 0L) game.turnDurationMs else TURN_DURATION_MS
     ): RollOutcome? {
         if (game.phase != LudoGamePhase.ROLL || game.turnSeat != seat || dice !in 1..6) {
             return null
@@ -671,8 +837,13 @@ object LudoEngine {
                 diceValue = 0,
                 consecutiveSixes = 0,
                 turnStartedAt = nowMs,
-                turnExpiresAt = nowMs + TURN_DURATION_MS,
+                turnExpiresAt = nowMs + turnDurationMs,
+                turnDurationMs = turnDurationMs,
                 sixes = updatedSixesMap,
+                usedCardThisTurn = false,
+                nudgeAppliedThisTurn = false,
+                twinDiceActive = false,
+                pendingTwinDice = emptyList(),
                 lastAction = LudoLastAction(
                     seq = nextSeq,
                     type = LudoActionType.TRIPLE_SIX,
@@ -693,8 +864,10 @@ object LudoEngine {
             diceValue = dice,
             consecutiveSixes = nextSixes,
             turnStartedAt = if (game.turnStartedAt > 0L) game.turnStartedAt else nowMs,
-            turnExpiresAt = if (game.turnExpiresAt > 0L) game.turnExpiresAt else if (game.turnStartedAt > 0L) game.turnStartedAt + TURN_DURATION_MS else nowMs + TURN_DURATION_MS,
+            turnExpiresAt = if (game.turnExpiresAt > 0L) game.turnExpiresAt else if (game.turnStartedAt > 0L) game.turnStartedAt + turnDurationMs else nowMs + turnDurationMs,
+            turnDurationMs = turnDurationMs,
             sixes = updatedSixesMap,
+            pendingTwinDice = emptyList(),
             lastAction = LudoLastAction(
                 seq = nextSeq,
                 type = LudoActionType.ROLL,
@@ -711,7 +884,8 @@ object LudoEngine {
         nowMs: Long,
         isSixPlayer: Boolean = false,
         rules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
-        excludedSeats: Set<Int> = emptySet()
+        excludedSeats: Set<Int> = emptySet(),
+        turnDurationMs: Long = if (game.turnDurationMs > 0L) game.turnDurationMs else TURN_DURATION_MS
     ): LudoGameState? {
         if (game.phase != LudoGamePhase.MOVE) return null
         val seat = game.turnSeat
@@ -727,7 +901,12 @@ object LudoEngine {
             diceValue = 0,
             consecutiveSixes = 0,
             turnStartedAt = nowMs,
-            turnExpiresAt = nowMs + TURN_DURATION_MS,
+            turnExpiresAt = nowMs + turnDurationMs,
+            turnDurationMs = turnDurationMs,
+            usedCardThisTurn = false,
+            nudgeAppliedThisTurn = false,
+            twinDiceActive = false,
+            pendingTwinDice = emptyList(),
             lastAction = LudoLastAction(
                 seq = nextSeq,
                 type = LudoActionType.SKIP,
@@ -756,7 +935,8 @@ object LudoEngine {
         tokensToWin: Int = TOKENS_PER_SEAT,
         isSixPlayer: Boolean = false,
         excludedSeats: Set<Int> = emptySet(),
-        rules: LudoRulesConfig = LudoRulesConfig.CLASSIC
+        rules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
+        turnDurationMs: Long = if (game.turnDurationMs > 0L) game.turnDurationMs else TURN_DURATION_MS
     ): MoveOutcome? {
         if (game.phase != LudoGamePhase.MOVE || game.turnSeat != seat) return null
         val dice = game.diceValue
@@ -830,7 +1010,7 @@ object LudoEngine {
             }
         }
 
-        // Extra turn rules: rolled 6, optional capture bonus, optional home bonus, or Admin override
+        // Extra turn rules: rolled 6, optional capture bonus, optional home bonus, or Admin override / bounty / hot tile
         val canContinueTurn = !matchFinished &&
             (!seatFinishedNow || (rules.teamMode2v2 && controlSeat != seat))
         val grantExtraTurn = canContinueTurn &&
@@ -863,9 +1043,14 @@ object LudoEngine {
             diceValue = 0,
             consecutiveSixes = nextConsecutiveSixes,
             turnStartedAt = nowMs,
-            turnExpiresAt = nowMs + TURN_DURATION_MS,
+            turnExpiresAt = nowMs + turnDurationMs,
+            turnDurationMs = turnDurationMs,
             tokens = finalTokens,
             captures = updatedCaptures,
+            usedCardThisTurn = false,
+            nudgeAppliedThisTurn = false,
+            twinDiceActive = false,
+            pendingTwinDice = emptyList(),
             lastAction = LudoLastAction(
                 seq = nextSeq,
                 type = actionType,
@@ -887,6 +1072,283 @@ object LudoEngine {
             seatFinishedNow = seatFinishedNow,
             matchFinished = matchFinished
         )
+    }
+
+    /**
+     * Deterministically chooses a tactical card for a player hitting 100% Momentum.
+     * Eligible for [LudoTacticalCard.REVENGE_DEPLOY] only when the player still has >= 1 token in Yard.
+     */
+    fun selectLudoCardForPlayer(
+        tokens: Map<Int, List<Int>>,
+        seat: Int,
+        roomSeed: Long,
+        seq: Long,
+        wasJustCut: Boolean = false
+    ): LudoTacticalCard {
+        val hasYardToken = tokens[seat].orEmpty().any { it == BASE_STEP }
+        val pool = if (hasYardToken) {
+            if (wasJustCut) {
+                listOf(LudoTacticalCard.REVENGE_DEPLOY, LudoTacticalCard.REVENGE_DEPLOY, LudoTacticalCard.TWIN_DICE, LudoTacticalCard.TACTICAL_NUDGE)
+            } else {
+                listOf(LudoTacticalCard.TWIN_DICE, LudoTacticalCard.TACTICAL_NUDGE, LudoTacticalCard.REVENGE_DEPLOY)
+            }
+        } else {
+            listOf(LudoTacticalCard.TWIN_DICE, LudoTacticalCard.TACTICAL_NUDGE)
+        }
+        val mixed = mixSeed(roomSeed, seq + seat * 31L)
+        val idx = Math.floorMod(mixed, pool.size.toLong()).toInt()
+        return pool[idx]
+    }
+
+    private fun mixSeed(seed: Long, salt: Long): Long {
+        var z = seed xor (salt * -0x61c8864680b583ebL)
+        z = (z xor (z ushr 30)) * -0x40a7b892e31b1a47L
+        z = (z xor (z ushr 27)) * -0x6b2fb644ecceee15L
+        return z xor (z ushr 31)
+    }
+
+    /**
+     * Adds [gain] to [uid]'s Momentum meter (clamped `0..100`) and automatically deals a ready
+     * tactical card when reaching `100` outside endgame.
+     */
+    fun applyMomentumAndCard(
+        game: LudoGameState,
+        uid: String,
+        seat: Int,
+        gain: Int,
+        isSixPlayer: Boolean,
+        rules: LudoRulesConfig,
+        wasJustCut: Boolean = false
+    ): Pair<LudoGameState, LudoTacticalCard?> {
+        if (gain <= 0 || uid.isBlank() ||
+            rules.ruleset != ArenaRuleset.DYNAMIC_ARENA ||
+            !rules.momentumCardsEnabled ||
+            isInEndgame(game.tokens, seat, isSixPlayer)
+        ) {
+            return game to null
+        }
+        val cur = game.momentum[uid] ?: 0
+        val updatedVal = applyMomentumGain(cur, gain)
+        val hasCard = !game.readyCard[uid].isNullOrBlank()
+        return if (updatedVal >= ArenaBalanceConstants.MOMENTUM_CARD_THRESHOLD && !hasCard) {
+            val dealt = selectLudoCardForPlayer(
+                tokens = game.tokens,
+                seat = seat,
+                roomSeed = game.roomSeed,
+                seq = maxOf(game.seq, game.actionSeq),
+                wasJustCut = wasJustCut
+            )
+            game.copy(
+                momentum = game.momentum + (uid to 0),
+                readyCard = game.readyCard + (uid to dealt.wire)
+            ) to dealt
+        } else {
+            game.copy(
+                momentum = game.momentum + (uid to updatedVal)
+            ) to null
+        }
+    }
+
+    /**
+     * Applies all Dynamic Arena post-move twists atomically onto [outcome.nextState]:
+     * Leader Bounty Cut, Cut Streak Overdrive, Sudden Heat Hot Tile claim & rotation,
+     * victim comeback fuel, Safe-Star overstay release bonus, comeback deficit tracking,
+     * round counter wrap, and drama banner sequencing.
+     */
+    fun enrichMoveOutcomeWithArenaTwists(
+        preGame: LudoGameState,
+        outcome: MoveOutcome,
+        moverSeat: Int,
+        moverUid: String,
+        victimUid: String?,
+        activeSeats: List<Int>,
+        isSixPlayer: Boolean,
+        rules: LudoRulesConfig
+    ): LudoGameState {
+        val action = outcome.nextState.lastAction
+        val dynamicEnabled = rules.ruleset == ArenaRuleset.DYNAMIC_ARENA
+        val moverInEndgame = isInEndgame(preGame.tokens, moverSeat, isSixPlayer)
+        val preLeader = leaderSeatByProgress(preGame.tokens, activeSeats, isSixPlayer)
+        val preLeaderScore = preLeader?.let { progressScore(preGame.tokens, it, isSixPlayer) } ?: 0
+        val preMoverScore = progressScore(preGame.tokens, moverSeat, isSixPlayer)
+
+        val isBountyCut = dynamicEnabled &&
+            rules.bountyCutEnabled &&
+            outcome.captured &&
+            !moverInEndgame &&
+            preLeader != null &&
+            action.capturedSeat == preLeader
+
+        val landedGlobal = toGlobalOuterIndex(action.seat, action.toStep, isSixPlayer)
+        val fromGlobal = toGlobalOuterIndex(action.seat, action.fromStep, isSixPlayer)
+        val hitHotTile = dynamicEnabled &&
+            rules.hotTilesEnabled &&
+            preGame.hotTileGlobalIdx >= 0 &&
+            landedGlobal == preGame.hotTileGlobalIdx
+
+        // Re-check turn continuation if Bounty Cut or Hot Tile grants a bonus roll!
+        val grantsArenaBonus = !outcome.matchFinished &&
+            (isBountyCut || (hitHotTile && !moverInEndgame))
+        var state = outcome.nextState.copy(
+            roomSeed = preGame.roomSeed,
+            roundNumber = preGame.roundNumber,
+            hotTileGlobalIdx = if (hitHotTile) -1 else preGame.hotTileGlobalIdx,
+            hotTileExpiresRound = if (hitHotTile) preGame.hotTileExpiresRound else preGame.hotTileExpiresRound,
+            turnSeat = if (grantsArenaBonus) moverSeat else outcome.nextState.turnSeat,
+            consecutiveSixes = if (grantsArenaBonus && action.dice == 6) preGame.consecutiveSixes else outcome.nextState.consecutiveSixes
+        )
+
+        // Update cut streak & bounty counts
+        var newCutStreak = 0
+        if (outcome.captured && moverUid.isNotBlank()) {
+            newCutStreak = (preGame.cutStreak[moverUid] ?: 0) + 1
+            state = state.copy(cutStreak = state.cutStreak + (moverUid to newCutStreak))
+            if (isBountyCut) {
+                val nextBounty = (state.bountyCuts[moverUid] ?: 0) + 1
+                state = state.copy(
+                    bountyCuts = state.bountyCuts + (moverUid to nextBounty),
+                    matchStats = state.matchStats.copy(
+                        bountyCuts = state.matchStats.bountyCuts + (moverUid to nextBounty)
+                    )
+                )
+            }
+        } else if (moverUid.isNotBlank()) {
+            state = state.copy(cutStreak = state.cutStreak + (moverUid to 0))
+        }
+
+        // Safe-Star overstay tracking
+        val stars = starGlobalIndices(isSixPlayer)
+        var leftOverstayedStar = false
+        val moverStarKey = "$moverUid:${action.tokenIdx}"
+        if (moverUid.isNotBlank()) {
+            val prevStay = state.safeStarStayTurns[moverStarKey] ?: 0
+            val fromWasStar = fromGlobal != null && fromGlobal in stars
+            val toIsStar = landedGlobal != null && landedGlobal in stars
+            val updatedStay = state.safeStarStayTurns.toMutableMap()
+            if (fromWasStar && !toIsStar) {
+                if (prevStay >= ArenaBalanceConstants.LUDO_SAFE_STAR_OVERSTAY_TURNS) {
+                    leftOverstayedStar = true
+                }
+                updatedStay.remove(moverStarKey)
+            }
+            // Increment stay count on any other token of mover parked on a safe star
+            val moverTokens = state.tokensForSeat(moverSeat)
+            moverTokens.forEachIndexed { idx, step ->
+                val g = toGlobalOuterIndex(moverSeat, step, isSixPlayer)
+                val k = "$moverUid:$idx"
+                if (g != null && g in stars && !(idx == action.tokenIdx && fromWasStar && !toIsStar)) {
+                    updatedStay[k] = (updatedStay[k] ?: 0) + 1
+                } else if (g == null || g !in stars) {
+                    updatedStay.remove(k)
+                }
+            }
+            state = state.copy(safeStarStayTurns = updatedStay)
+        }
+
+        // Track comeback peak (largest deficit overcome when overtaking leader or finishing)
+        val postLeader = leaderSeatByProgress(state.tokens, activeSeats, isSixPlayer)
+        if (moverUid.isNotBlank() && preLeader != null && preLeader != moverSeat) {
+            val preDeficit = (preLeaderScore - preMoverScore).coerceAtLeast(0)
+            val overtookOrFinished = postLeader == moverSeat || outcome.seatFinishedNow
+            if (preDeficit >= 10 && overtookOrFinished) {
+                val bestComeback = maxOf(state.biggestComebackTiles[moverUid] ?: 0, preDeficit)
+                state = state.copy(
+                    biggestComebackTiles = state.biggestComebackTiles + (moverUid to bestComeback),
+                    matchStats = state.matchStats.copy(
+                        biggestComebackTiles = state.matchStats.biggestComebackTiles + (moverUid to bestComeback)
+                    )
+                )
+            }
+        }
+
+        // Momentum gains
+        var drama = ""
+        val isTrailing = preLeader != null && preLeader != moverSeat && preMoverScore < preLeaderScore
+        if (dynamicEnabled && rules.momentumCardsEnabled) {
+            val moverGain = momentumGainLudo(
+                bountyCutMade = isBountyCut,
+                cutMade = outcome.captured && !isBountyCut,
+                landedHotTile = hitHotTile,
+                isTrailing = isTrailing,
+                rolledLow = action.dice in 1..2,
+                leftOverstayedSafeStar = leftOverstayedStar,
+                cutStreakBonus = outcome.captured && newCutStreak >= 2,
+                inEndgame = moverInEndgame
+            )
+            val (afterMover, moverCard) = applyMomentumAndCard(
+                game = state,
+                uid = moverUid,
+                seat = moverSeat,
+                gain = moverGain,
+                isSixPlayer = isSixPlayer,
+                rules = rules
+            )
+            state = afterMover
+
+            var victimCard: LudoTacticalCard? = null
+            if (outcome.captured && !victimUid.isNullOrBlank()) {
+                val victimInEndgame = isInEndgame(preGame.tokens, action.capturedSeat, isSixPlayer)
+                val victimGain = momentumGainLudo(wasCutByEnemy = true, inEndgame = victimInEndgame)
+                val (afterVictim, vCard) = applyMomentumAndCard(
+                    game = state,
+                    uid = victimUid,
+                    seat = action.capturedSeat,
+                    gain = victimGain,
+                    isSixPlayer = isSixPlayer,
+                    rules = rules,
+                    wasJustCut = true
+                )
+                state = afterVictim
+                victimCard = vCard
+            }
+
+            drama = when {
+                isBountyCut -> "BOUNTY CUT! 🎯"
+                outcome.captured && newCutStreak >= 3 -> "UNSTOPPABLE! 🔥"
+                outcome.captured && newCutStreak == 2 -> "DOUBLE CUT! 🔥"
+                hitHotTile -> "HOT TILE! +1"
+                moverCard != null && isTrailing -> "COMEBACK SURGE ⚡"
+                victimCard != null -> "COMEBACK SURGE ⚡"
+                else -> ""
+            }
+        }
+
+        // Round rotation & Sudden Heat Hot Tile spawn every 6 full rounds
+        val turnAdvanced = !outcome.matchFinished && state.turnSeat != moverSeat
+        if (turnAdvanced) {
+            val wrappedRound = state.turnSeat <= moverSeat
+            if (wrappedRound) {
+                val nextRound = preGame.roundNumber + 1
+                state = state.copy(roundNumber = nextRound)
+                if (dynamicEnabled &&
+                    rules.hotTilesEnabled &&
+                    nextRound >= ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS &&
+                    nextRound % ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS == 0
+                ) {
+                    val spawned = LudoDiceRng.pickHotTileGlobalIdx(
+                        roomSeed = preGame.roomSeed,
+                        roundNumber = nextRound,
+                        isSixPlayer = isSixPlayer,
+                        safeGlobalIndices = safeGlobalIndices(isSixPlayer)
+                    )
+                    state = state.copy(
+                        hotTileGlobalIdx = spawned,
+                        hotTileExpiresRound = nextRound + ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS
+                    )
+                    if (drama.isBlank()) drama = "HOT TILE! +1"
+                } else if (state.hotTileGlobalIdx >= 0 && nextRound >= state.hotTileExpiresRound) {
+                    state = state.copy(hotTileGlobalIdx = -1)
+                }
+            }
+        }
+
+        if (drama.isNotBlank()) {
+            state = state.copy(
+                dramaBanner = drama,
+                dramaBannerSeq = preGame.dramaBannerSeq + 1L
+            )
+        }
+        return state
     }
 
     /**

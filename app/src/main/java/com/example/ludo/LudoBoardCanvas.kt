@@ -1093,6 +1093,40 @@ fun LudoBoardCanvas(
             ) {
                 val cell = size.width / 15f
 
+                // 2.0 Sudden Heat Hot Tile golden beacon (DYNAMIC_ARENA + hotTilesEnabled)
+                val hotGlobal = game.hotTileGlobalIdx
+                if (rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
+                    rules.hotTilesEnabled &&
+                    hotGlobal in LudoEngine.OUTER_LOOP.indices &&
+                    game.phase != LudoGamePhase.FINISHED
+                ) {
+                    val hotCoord = LudoEngine.OUTER_LOOP[hotGlobal]
+                    val hotCenter = transformGridOffset(hotCoord.col + 0.5f, hotCoord.row + 0.5f, rotationSteps, cell)
+                    val pHot = pulseProgress.value
+                    val hotGold = Color(0xFFF59E0B)
+                    val hotBright = Color(0xFFFFD54F)
+                    val hotRectSize = cell * 0.92f
+                    val hotTL = Offset(hotCenter.x - hotRectSize * 0.5f, hotCenter.y - hotRectSize * 0.5f)
+                    drawRoundRect(
+                        color = hotGold.copy(alpha = 0.16f + 0.14f * pHot),
+                        topLeft = hotTL,
+                        size = Size(hotRectSize, hotRectSize),
+                        cornerRadius = CornerRadius(cell * 0.22f, cell * 0.22f)
+                    )
+                    drawRoundRect(
+                        color = hotBright.copy(alpha = 0.72f + 0.26f * pHot),
+                        topLeft = hotTL,
+                        size = Size(hotRectSize, hotRectSize),
+                        cornerRadius = CornerRadius(cell * 0.22f, cell * 0.22f),
+                        style = Stroke(width = cell * 0.082f)
+                    )
+                    drawCircle(
+                        color = Color(0xFFFFF8DC).copy(alpha = 0.75f + 0.25f * pHot),
+                        radius = cell * (0.11f + 0.03f * pHot),
+                        center = Offset(hotCenter.x + cell * 0.30f, hotCenter.y - cell * 0.30f)
+                    )
+                }
+
                 // 2A. Danger Sense — Continuous 52-tile circular threat scan behind my exposed outer-track pawns
                 if (mySeat != null && game.phase != LudoGamePhase.FINISHED) {
                     val myTokens = displayedTokens[mySeat] ?: game.tokensForSeat(mySeat)
@@ -1167,33 +1201,46 @@ fun LudoBoardCanvas(
                     }
                 }
 
-                // 2B. Ghost Landing Previews + Guide Arcs + Predator Sense (above cached board, below pawns)
+                // 2B. Ghost Landing Previews + Guide Arcs + Predator Sense + Tactical Hints (above cached board, below pawns)
                 if (canSelectToken && mySeat != null && game.diceValue in 1..6) {
                     val seatPal = boardTheme.seatPalette(mySeat)
                     val seatTokens = game.tokensForSeat(mySeat)
+                    val moveHintsByToken = LudoEngine.computeCutAndDangerHints(
+                        game = game,
+                        seat = mySeat,
+                        dice = game.diceValue,
+                        isSixPlayer = false,
+                        rules = rules,
+                        excludedSeats = leftSeats,
+                        shieldedSeats = shieldedSeats
+                    ).associateBy { it.tokenIdx }
                     val drawnTargetSteps = HashSet<Int>()
                     val dashEffect = PathEffect.dashPathEffect(floatArrayOf(cell * 0.18f, cell * 0.14f), 0f)
                     val ghostAlpha = 0.30f + 0.28f * pulseProgress.value
 
                     for (tokenIdx in validSet) {
-                        val fromStep = seatTokens.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
-                        val targetStep = if (fromStep == LudoEngine.BASE_STEP) LudoEngine.START_STEP else fromStep + game.diceValue
+                        val hint = moveHintsByToken[tokenIdx]
+                        val fromStep = hint?.fromStep ?: seatTokens.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
+                        val targetStep = hint?.toStep ?: if (fromStep == LudoEngine.BASE_STEP) LudoEngine.START_STEP else fromStep + game.diceValue
                         val fromPt = LudoEngine.tokenBoardCenter(mySeat, tokenIdx, fromStep)
                         val fromCenter = transformGridOffset(fromPt.colF, fromPt.rowF, rotationSteps, cell)
                         val targetPt = LudoEngine.tokenBoardCenter(mySeat, tokenIdx, targetStep)
                         val targetCenter = transformGridOffset(targetPt.colF, targetPt.rowF, rotationSteps, cell)
 
                         val isPreviewed = previewTokenIdx == tokenIdx
-                        val willCapture = LudoEngine.findCapturableOpponent(
+                        val willCapture = hint?.isCapture ?: (LudoEngine.findCapturableOpponent(
                             tokens = game.tokens,
                             movingSeat = effectiveMoveSeat ?: mySeat,
                             targetStep = targetStep,
                             shieldedSeats = shieldedSeats,
                             rules = rules
-                        ) != null
-                        val willReachHome = targetStep == LudoEngine.HOME_STEP
-                        val targetGlobal = LudoEngine.toGlobalOuterIndex(effectiveMoveSeat ?: mySeat, targetStep)
-                        val willLandSafeStar = targetGlobal != null && targetGlobal in LudoEngine.STAR_GLOBAL_INDICES
+                        ) != null)
+                        val willBounty = hint?.isBounty == true
+                        val willHotTile = hint?.isHotTile == true
+                        val willHunted = hint?.isHunted == true
+                        val willReachHome = hint?.isHome ?: (targetStep == LudoEngine.HOME_STEP)
+                        val targetGlobal = hint?.globalIdx ?: LudoEngine.toGlobalOuterIndex(effectiveMoveSeat ?: mySeat, targetStep)
+                        val willLandSafeStar = hint?.isSafe ?: (targetGlobal != null && targetGlobal in LudoEngine.STAR_GLOBAL_INDICES)
 
                         // Curved dotted guide arc from source tile center to destination tile center when piece is on track
                         if (fromStep >= LudoEngine.START_STEP && (previewTokenIdx == null || isPreviewed)) {
@@ -1204,8 +1251,9 @@ fun LudoBoardCanvas(
                                 quadraticTo(midX, midY, targetCenter.x, targetCenter.y)
                             }
                             val arcColor = when {
-                                willCapture -> Color(0xFFFF4D5A)
-                                willReachHome || willLandSafeStar -> Color(0xFFFFD166)
+                                willCapture -> Color(0xFFD71921)
+                                willReachHome || willHotTile || willLandSafeStar -> Color(0xFFFFD166)
+                                willHunted -> Color(0xFFF59E0B)
                                 isPreviewed -> Color(0xFFFFFFFF)
                                 else -> seatPal.primary
                             }
@@ -1224,16 +1272,16 @@ fun LudoBoardCanvas(
                         if (willCapture) {
                             val gleamR = cell * (0.48f + 0.06f * pulseProgress.value)
                             drawCircle(
-                                color = Color(0xFFFF4D5A).copy(alpha = 0.26f),
+                                color = Color(0xFFD71921).copy(alpha = 0.26f),
                                 radius = gleamR,
                                 center = fromCenter
                             )
                             drawCircle(
                                 brush = Brush.sweepGradient(
                                     colors = listOf(
-                                        Color(0xFFFF4D5A),
+                                        Color(0xFFD71921),
                                         Color(0xFFFFD166),
-                                        Color(0xFFFF4D5A)
+                                        Color(0xFFD71921)
                                     ),
                                     center = fromCenter
                                 ),
@@ -1248,11 +1296,11 @@ fun LudoBoardCanvas(
                         // Outcome Halo Layer
                         when {
                             willCapture -> {
-                                // Predator Sense: rotating crimson crosshair ring (#FF4D5A) around capturable rival square
-                                val targetRed = Color(0xFFFF4D5A)
+                                // Predator Sense / Bounty Cut: pulsing Nothing Red (#D71921) crosshair ring around target
+                                val targetRed = Color(0xFFD71921)
                                 val ringRadius = cell * (0.45f + 0.06f * pulseProgress.value)
                                 drawCircle(
-                                    color = targetRed.copy(alpha = 0.25f),
+                                    color = targetRed.copy(alpha = 0.26f),
                                     radius = ringRadius,
                                     center = targetCenter
                                 )
@@ -1262,6 +1310,14 @@ fun LudoBoardCanvas(
                                     center = targetCenter,
                                     style = Stroke(width = cell * 0.095f)
                                 )
+                                if (willBounty) {
+                                    drawCircle(
+                                        color = Color(0xFFFFD166).copy(alpha = 0.95f),
+                                        radius = ringRadius * 1.16f,
+                                        center = targetCenter,
+                                        style = Stroke(width = cell * 0.06f)
+                                    )
+                                }
                                 drawCircle(
                                     color = Color(0xFFFFD166).copy(alpha = 0.85f),
                                     radius = ringRadius * 0.56f,
@@ -1313,8 +1369,22 @@ fun LudoBoardCanvas(
                                     style = Stroke(width = cell * 0.055f, join = StrokeJoin.Round)
                                 )
                             }
+                            willHotTile -> {
+                                val hotR = cell * (0.46f + 0.07f * pulseProgress.value)
+                                drawCircle(
+                                    color = Color(0xFFF59E0B).copy(alpha = 0.30f),
+                                    radius = hotR,
+                                    center = targetCenter
+                                )
+                                drawCircle(
+                                    color = Color(0xFFFFD54F),
+                                    radius = hotR,
+                                    center = targetCenter,
+                                    style = Stroke(width = cell * 0.09f)
+                                )
+                            }
                             willLandSafeStar -> {
-                                // Warm Golden Star Shimmer Ring on Safe Star landing square
+                                // Calm Shimmer Ring on Safe Star / Home-Lane landing square
                                 val shieldGold = Color(0xFFFFD166)
                                 val shieldR = cell * (0.44f + 0.05f * pulseProgress.value)
                                 drawCircle(
@@ -1348,12 +1418,33 @@ fun LudoBoardCanvas(
                             }
                         }
 
+                        // Subtle amber HUNTED tick on destination square if 1–6 ahead of an enemy
+                        if (willHunted && !willReachHome && !willLandSafeStar) {
+                            val tickR = cell * 0.11f
+                            val tickCenter = Offset(targetCenter.x + cell * 0.30f, targetCenter.y - cell * 0.30f)
+                            drawCircle(
+                                color = Color(0xFFF59E0B),
+                                radius = tickR,
+                                center = tickCenter
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = tickR,
+                                center = tickCenter,
+                                style = Stroke(width = cell * 0.025f)
+                            )
+                        }
+
                         // Pulsing Translucent Ghost Pawn Silhouette at destination tile (alpha 0.30..0.58)
                         val ghostCenter = if (willReachHome) Offset(7.5f * cell, 7.5f * cell) else targetCenter
                         val ghostBaseY = ghostCenter.y + cell * 0.20f
                         val ghostHeadY = ghostCenter.y - cell * 0.18f
                         val ghostHeadR = cell * 0.22f
-                        val ghostTint = if (willCapture) Color(0xFFFF4D5A) else seatPal.primary
+                        val ghostTint = when {
+                            willCapture -> Color(0xFFD71921)
+                            willHotTile -> Color(0xFFF59E0B)
+                            else -> seatPal.primary
+                        }
                         val ghostBodyPath = Path().apply {
                             moveTo(ghostCenter.x - cell * 0.26f, ghostBaseY)
                             quadraticTo(ghostCenter.x - cell * 0.14f, ghostCenter.y - cell * 0.02f, ghostCenter.x, ghostHeadY)
@@ -1648,20 +1739,29 @@ fun LudoBoardCanvas(
                             rotationSteps,
                             cellPx
                         )
-                        val pCapture = LudoEngine.findCapturableOpponent(
-                            tokens = game.tokens,
-                            movingSeat = moveSeat,
-                            targetStep = pTarget,
-                            shieldedSeats = shieldedSeats,
-                            rules = rules
-                        ) != null
-                        val pHome = pTarget == LudoEngine.HOME_STEP
-                        val pGlobal = LudoEngine.toGlobalOuterIndex(moveSeat, pTarget)
-                        val pSafe = pGlobal != null && pGlobal in LudoEngine.STAR_GLOBAL_INDICES
+                        val pHints = LudoEngine.computeCutAndDangerHints(
+                            game = game,
+                            seat = moveSeat,
+                            dice = game.diceValue,
+                            isSixPlayer = false,
+                            rules = rules,
+                            excludedSeats = leftSeats,
+                            shieldedSeats = shieldedSeats
+                        )
+                        val pHint = pHints.firstOrNull { it.tokenIdx == pIdx }
+                        val pCapture = pHint?.isCapture == true
+                        val pBounty = pHint?.isBounty == true
+                        val pHot = pHint?.isHotTile == true
+                        val pHome = pHint?.isHome ?: (pTarget == LudoEngine.HOME_STEP)
+                        val pSafe = pHint?.isSafe ?: (LudoEngine.toGlobalOuterIndex(moveSeat, pTarget)?.let { it in LudoEngine.STAR_GLOBAL_INDICES } == true)
+                        val pHunted = pHint?.isHunted == true
                         val (badgeText, badgeBg) = when {
-                            pCapture -> "CAPTURE!" to Color(0xFFD71921)
-                            pHome -> "HOME!" to Color(0xFFB45309)
+                            pBounty -> "BOUNTY CUT! 🎯" to Color(0xFFD71921)
+                            pCapture -> "CUT! 🎯" to Color(0xFFD71921)
+                            pHot -> "HOT TILE! +1" to Color(0xFFD97706)
+                            pHome -> "HOME! 🏠" to Color(0xFFB45309)
                             pSafe -> "SAFE ★" to Color(0xFF0F766E)
+                            pHunted -> "HUNTED" to Color(0xFFB45309)
                             else -> "TAP TO MOVE" to Color(0xFF18181D)
                         }
                         val pillHalfW = with(density) { 44.dp.toPx() }
