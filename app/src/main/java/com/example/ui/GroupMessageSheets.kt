@@ -80,9 +80,13 @@ import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.MorganTonalTextField
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
+import com.example.ui.theme.GeistSansFontFamily
 import com.example.ui.theme.MorganOverlayColors
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.NothingDarkTokens
+import com.example.ui.theme.NothingLightTokens
 import com.example.ui.theme.withTabularDigits
 import kotlin.math.roundToInt
 
@@ -98,10 +102,11 @@ private data class ReceiptRowItem(
 }
 
 /**
- * Editorial frosted obsidian-slate "Message Info" bottom sheet:
- * - Mini chat-stage preview card showing the real styled bubble (no "You" label) + live ticks.
- * - Dedicated 1-on-1 DM Receipt Timeline Card (Recipient row + Read -> Delivered -> Sent milestones).
- * - Compact Group Chat layout with 3-chip summary bar (Read · N, Delivered · M, Waiting · K).
+ * Hardware-crafted "Message Info" bottom sheet:
+ * - Mini chat-stage preview card showing the real styled bubble + live ticks.
+ * - Dedicated 1-on-1 DM stepped receipt timeline (`Sent` -> `Delivered` -> `Seen`, plus `Edited`)
+ *   with horizontal dot-matrix/pill status ticks and `GeistMono` `tnum` timestamps.
+ * - Group Chat 3-chip summary bar (`Read · N`, `Delivered · M`, `Waiting · K`) + member cards.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,7 +117,50 @@ fun MessageInfoSheet(
     onDismiss: () -> Unit
 ) {
     val chatColors = MorganThemeDefaults.chatColors
-    val overlay = MorganThemeDefaults.overlayColors
+    val baseOverlay = MorganThemeDefaults.overlayColors
+    val isLight = !MorganTheme.colors.isDark
+    val isNothing = chatColors.isNothing
+    val overlay = remember(baseOverlay, isLight, isNothing) {
+        when {
+            isNothing && isLight -> baseOverlay.copy(
+                scrim = Color.Black.copy(alpha = 0.14f),
+                base = Color(0xFFF9F9F6),
+                sheetBase = Color(0xFFF9F9F6),
+                elevated = NothingLightTokens.surfaceCard,
+                stageRecessed = NothingLightTokens.bgBase,
+                hairline = NothingLightTokens.hairline,
+                insetDivider = NothingLightTokens.hairline.copy(alpha = 0.72f),
+                pillSurface = NothingLightTokens.surfaceLow,
+                accent = Color(0xFFD71921),
+                textPrimary = NothingLightTokens.inkPrimary,
+                textSecondary = NothingLightTokens.inkSecondary,
+                railPending = NothingLightTokens.hairline,
+                destructive = Color(0xFFD71921)
+            )
+            isNothing && !isLight -> baseOverlay.copy(
+                scrim = Color.Black.copy(alpha = 0.28f),
+                base = Color(0xFF0C0C0F),
+                sheetBase = Color(0xFF0C0C0F),
+                elevated = Color(0xFF141418),
+                stageRecessed = Color(0xFF0A0A0D),
+                hairline = Color(0xFF2A2A32),
+                insetDivider = Color(0xFF24242C),
+                pillSurface = Color(0xFF1E1E24),
+                accent = Color(0xFFFF453A),
+                textPrimary = NothingDarkTokens.inkPrimary,
+                textSecondary = Color(0xFFB4B4BE),
+                railPending = Color(0xFF2A2A32),
+                destructive = Color(0xFFFF453A)
+            )
+            else -> baseOverlay.copy(
+                scrim = Color.Black.copy(alpha = if (isLight) 0.14f else 0.28f)
+            )
+        }
+    }
+    val sentAccent = if (isLight) Color(0xFF1D4ED8) else Color(0xFF60A5FA)
+    val deliveredAccent = if (isLight) Color(0xFF0E9F6E) else Color(0xFF34D399)
+    val seenAccent = if (isLight) Color(0xFFD71921) else Color(0xFFFF453A)
+    val readAccent = if (isNothing) seenAccent else overlay.accent
     val isOwn = message.senderId == currentUserId
 
     val otherUids = remember(chat.participantIds, message.senderId) {
@@ -218,7 +266,7 @@ fun MessageInfoSheet(
                     modifier = Modifier
                         .size(width = 36.dp, height = 4.dp)
                         .clip(CircleShape)
-                        .background(overlay.textSecondary.copy(alpha = 0.35f))
+                        .background(overlay.hairline)
                 )
             }
         }
@@ -239,9 +287,21 @@ fun MessageInfoSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
+                        text = "MESSAGE STATUS",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.8.sp
+                        ).withTabularDigits(),
+                        color = overlay.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(1.dp))
+                    Text(
                         text = "Message Info",
                         style = MaterialTheme.typography.titleLarge.copy(
-                            fontSize = 19.sp,
+                            fontFamily = GeistSansFontFamily,
+                            fontSize = 20.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = (-0.2).sp
                         ),
@@ -251,7 +311,10 @@ fun MessageInfoSheet(
                     val sentFormatted = ChatSchemaConstants.formatReceiptTimestamp(sentTimestampMs)
                     Text(
                         text = if (sentFormatted.isNotBlank()) "Sent $sentFormatted" else "Sent just now",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp).withTabularDigits(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 11.5.sp
+                        ).withTabularDigits(),
                         color = overlay.textSecondary
                     )
                 }
@@ -259,7 +322,8 @@ fun MessageInfoSheet(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(overlay.pillSurface)
+                        .background(overlay.elevated)
+                        .border(1.dp, overlay.hairline, CircleShape)
                         .clickable {
                             FeedbackManager.playUiTap()
                             onDismiss()
@@ -280,7 +344,7 @@ fun MessageInfoSheet(
 
             // 2. Mini Chat-Stage Preview Card
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = overlay.stageRecessed,
                 border = BorderStroke(1.dp, overlay.hairline),
                 modifier = Modifier.fillMaxWidth()
@@ -291,7 +355,7 @@ fun MessageInfoSheet(
                         .padding(14.dp),
                     contentAlignment = if (isOwn) Alignment.CenterEnd else Alignment.CenterStart
                 ) {
-                    val bubbleShape = RoundedCornerShape(20.dp)
+                    val bubbleShape = RoundedCornerShape(18.dp)
                     val bubbleTextColor = if (isOwn) chatColors.onOutgoingBubble else chatColors.onIncomingBubble
                     val bubbleTimeColor = if (isOwn) chatColors.outgoingTimestamp else chatColors.incomingTimestamp
                     val mediaThumb = remember(message.id, message.mediaItems, message.mediaUrls, message.mediaUrl) {
@@ -387,39 +451,44 @@ fun MessageInfoSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             if (!chat.isGroup) {
-                // 3A. Dedicated 1-on-1 DM Receipt Timeline Card (Zero empty group boxes!)
                 val recipient = allRecipients.firstOrNull()
                 DirectMessageReceiptTimelineCard(
                     recipient = recipient,
                     message = message,
                     sentTimestampMs = sentTimestampMs,
                     receiptStatus = receiptStatus,
+                    sentAccent = sentAccent,
+                    deliveredAccent = deliveredAccent,
+                    seenAccent = readAccent,
                     overlay = overlay
                 )
             } else {
-                // 3B. Polished Group Chat 3-Chip Summary Bar + Grouped Member Cards
+                // Group Chat 3-Chip Summary Bar with subtle status dots & GeistMono counts
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     GroupReceiptSummaryChip(
-                        label = "Read · ${readItems.size}",
+                        label = "Read",
+                        count = readItems.size,
                         highlighted = readItems.isNotEmpty(),
-                        accent = overlay.accent,
+                        accent = deliveredAccent,
                         overlay = overlay,
                         modifier = Modifier.weight(1f)
                     )
                     GroupReceiptSummaryChip(
-                        label = "Delivered · ${deliveredItems.size}",
-                        highlighted = false,
-                        accent = overlay.textPrimary,
+                        label = "Delivered",
+                        count = deliveredItems.size,
+                        highlighted = deliveredItems.isNotEmpty(),
+                        accent = sentAccent,
                         overlay = overlay,
                         modifier = Modifier.weight(1f)
                     )
                     GroupReceiptSummaryChip(
-                        label = "Waiting · ${waitingItems.size}",
-                        highlighted = false,
-                        accent = overlay.textSecondary,
+                        label = "Waiting",
+                        count = waitingItems.size,
+                        highlighted = waitingItems.isNotEmpty(),
+                        accent = seenAccent,
                         overlay = overlay,
                         modifier = Modifier.weight(1f)
                     )
@@ -437,7 +506,7 @@ fun MessageInfoSheet(
                                 title = "Read by",
                                 count = readItems.size,
                                 icon = Icons.Rounded.DoneAll,
-                                iconTint = overlay.accent,
+                                iconTint = deliveredAccent,
                                 items = readItems,
                                 overlay = overlay
                             )
@@ -450,7 +519,7 @@ fun MessageInfoSheet(
                                 title = "Delivered to",
                                 count = deliveredItems.size,
                                 icon = Icons.Rounded.DoneAll,
-                                iconTint = overlay.textSecondary,
+                                iconTint = sentAccent,
                                 items = deliveredItems,
                                 overlay = overlay
                             )
@@ -463,9 +532,9 @@ fun MessageInfoSheet(
                                 title = "Waiting",
                                 count = waitingItems.size,
                                 icon = Icons.Rounded.Schedule,
-                                iconTint = overlay.textSecondary.copy(alpha = 0.72f),
+                                iconTint = seenAccent.copy(alpha = 0.85f),
                                 items = waitingItems,
-                                fallbackTimeLabel = "Not delivered yet",
+                                fallbackTimeLabel = "Pending",
                                 overlay = overlay
                             )
                         }
@@ -494,7 +563,7 @@ private fun InfoStageMetaStamp(
             Text(
                 text = stringResource(R.string.chats_edited_tag),
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = com.example.ui.theme.GeistSansFontFamily,
+                    fontFamily = GeistSansFontFamily,
                     fontSize = 9.5.sp,
                     fontStyle = FontStyle.Italic
                 ),
@@ -503,7 +572,10 @@ private fun InfoStageMetaStamp(
         }
         Text(
             text = ChatSchemaConstants.formatMessageTime(message.createdAt),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp).withTabularDigits(),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = GeistMonoFontFamily,
+                fontSize = 10.sp
+            ).withTabularDigits(),
             color = timeColor.copy(alpha = 0.82f),
             maxLines = 1
         )
@@ -529,25 +601,28 @@ private fun DirectMessageReceiptTimelineCard(
     message: ChatMessage,
     sentTimestampMs: Long,
     receiptStatus: MessageDeliveryStatus,
+    sentAccent: Color,
+    deliveredAccent: Color,
+    seenAccent: Color,
     overlay: MorganOverlayColors
 ) {
     val isRead = (recipient?.readTsMs ?: 0L) > 0L || receiptStatus == MessageDeliveryStatus.SEEN
     val isDelivered = isRead || (recipient?.deliveredTsMs ?: 0L) > 0L || receiptStatus == MessageDeliveryStatus.DELIVERED
     val statusBadgeText = when {
-        isRead -> "Seen"
-        isDelivered -> "Delivered"
-        else -> "Sent"
+        isRead -> "SEEN"
+        isDelivered -> "DELIVERED"
+        else -> "SENT"
     }
     val statusBadgeColor = when {
-        isRead -> overlay.accent
-        isDelivered -> overlay.textPrimary
-        else -> overlay.textSecondary
+        isRead -> seenAccent
+        isDelivered -> deliveredAccent
+        else -> sentAccent
     }
     val editedTs = message.editedAt ?: 0L
     val showEditedStep = message.isEditedEffective && editedTs > 0L
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = overlay.elevated,
         border = BorderStroke(1.dp, overlay.hairline),
         modifier = Modifier
@@ -574,6 +649,7 @@ private fun DirectMessageReceiptTimelineCard(
                         Text(
                             text = recipient.displayName,
                             style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = GeistSansFontFamily,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
@@ -584,7 +660,10 @@ private fun DirectMessageReceiptTimelineCard(
                         if (recipient.username.isNotBlank()) {
                             Text(
                                 text = "@${recipient.username}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = GeistMonoFontFamily,
+                                    fontSize = 11.sp
+                                ),
                                 color = overlay.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -593,27 +672,90 @@ private fun DirectMessageReceiptTimelineCard(
                     }
                     Surface(
                         shape = CircleShape,
-                        color = if (isRead) overlay.accent.copy(alpha = 0.16f) else overlay.pillSurface
+                        color = statusBadgeColor.copy(alpha = 0.13f),
+                        border = BorderStroke(0.75.dp, statusBadgeColor.copy(alpha = 0.36f))
                     ) {
-                        Text(
-                            text = statusBadgeText,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = statusBadgeColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(statusBadgeColor)
+                            )
+                            Text(
+                                text = statusBadgeText,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = GeistMonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.4.sp
+                                ).withTabularDigits(),
+                                color = statusBadgeColor
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(
-                    thickness = 0.5.dp,
+                    thickness = 0.75.dp,
                     color = overlay.insetDivider,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
 
-            // 3-Step (or 4-Step if Edited) Vertical Milestone Timeline
+            // Horizontal Stepped Hardware Progress Rail (Sent -> Delivered -> Seen)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HardwareStepBadge(
+                    label = "SENT",
+                    completed = true,
+                    accent = sentAccent,
+                    overlay = overlay
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp)
+                        .height(2.dp)
+                        .clip(CircleShape)
+                        .background(if (isDelivered) deliveredAccent.copy(alpha = 0.78f) else overlay.railPending)
+                )
+                HardwareStepBadge(
+                    label = "DELIVERED",
+                    completed = isDelivered,
+                    accent = deliveredAccent,
+                    overlay = overlay
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp)
+                        .height(2.dp)
+                        .clip(CircleShape)
+                        .background(if (isRead) seenAccent.copy(alpha = 0.85f) else overlay.railPending)
+                )
+                HardwareStepBadge(
+                    label = "SEEN",
+                    completed = isRead,
+                    accent = seenAccent,
+                    overlay = overlay
+                )
+            }
+
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = overlay.insetDivider,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+
+            // Stepped Vertical Milestone Timeline (Sent -> Delivered -> Seen / Read, plus optional Edited)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -629,33 +771,33 @@ private fun DirectMessageReceiptTimelineCard(
                     .ifBlank { ChatSchemaConstants.formatMessageTime(message.createdAt) }
 
                 TimelineMilestoneRow(
-                    title = "Read",
-                    timestamp = if (isRead) (readTimeStr ?: "Seen") else "Not read yet",
-                    icon = Icons.Rounded.DoneAll,
-                    completed = isRead,
-                    accent = overlay.accent,
-                    railColorBelow = if (isRead) overlay.accent else overlay.railPending,
+                    title = "Sent",
+                    timestamp = sentTimeStr.ifBlank { "Sent" },
+                    icon = Icons.Rounded.Done,
+                    completed = true,
+                    accent = sentAccent,
+                    railColorBelow = if (isDelivered) deliveredAccent.copy(alpha = 0.65f) else overlay.railPending,
                     showRailBelow = true,
                     overlay = overlay
                 )
 
                 TimelineMilestoneRow(
                     title = "Delivered",
-                    timestamp = if (isDelivered) (deliveredTimeStr ?: "Delivered") else "Pending delivery",
+                    timestamp = if (isDelivered) (deliveredTimeStr ?: "Delivered") else "Pending",
                     icon = Icons.Rounded.DoneAll,
                     completed = isDelivered,
-                    accent = if (isRead) overlay.accent else overlay.textPrimary,
-                    railColorBelow = if (isDelivered) overlay.accent.copy(alpha = 0.72f) else overlay.railPending,
+                    accent = deliveredAccent,
+                    railColorBelow = if (isRead) seenAccent.copy(alpha = 0.72f) else overlay.railPending,
                     showRailBelow = true,
                     overlay = overlay
                 )
 
                 TimelineMilestoneRow(
-                    title = "Sent",
-                    timestamp = sentTimeStr.ifBlank { "Sent" },
-                    icon = Icons.Rounded.Done,
-                    completed = true,
-                    accent = overlay.accent,
+                    title = "Read",
+                    timestamp = if (isRead) (readTimeStr ?: "Seen") else "Not read yet",
+                    icon = Icons.Rounded.DoneAll,
+                    completed = isRead,
+                    accent = seenAccent,
                     railColorBelow = overlay.railPending,
                     showRailBelow = showEditedStep,
                     overlay = overlay
@@ -674,6 +816,47 @@ private fun DirectMessageReceiptTimelineCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HardwareStepBadge(
+    label: String,
+    completed: Boolean,
+    accent: Color,
+    overlay: MorganOverlayColors
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (completed) accent.copy(alpha = 0.12f) else overlay.pillSurface,
+        border = BorderStroke(
+            0.75.dp,
+            if (completed) accent.copy(alpha = 0.42f) else overlay.hairline
+        )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(if (completed) accent else overlay.textSecondary.copy(alpha = 0.40f))
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = GeistMonoFontFamily,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.4.sp
+                ).withTabularDigits(),
+                color = if (completed) accent else overlay.textSecondary.copy(alpha = 0.72f),
+                maxLines = 1
+            )
         }
     }
 }
@@ -701,14 +884,19 @@ private fun TimelineMilestoneRow(
                 modifier = Modifier
                     .size(24.dp)
                     .clip(CircleShape)
-                    .background(if (completed) accent.copy(alpha = 0.16f) else overlay.pillSurface),
+                    .background(if (completed) accent.copy(alpha = 0.14f) else overlay.pillSurface)
+                    .border(
+                        0.75.dp,
+                        if (completed) accent.copy(alpha = 0.36f) else overlay.hairline,
+                        CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = if (completed) accent else overlay.textSecondary.copy(alpha = 0.55f),
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(13.5.dp)
                 )
             }
             if (showRailBelow) {
@@ -726,13 +914,14 @@ private fun TimelineMilestoneRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(top = 2.dp),
+                .padding(top = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = GeistSansFontFamily,
                     fontSize = 14.sp,
                     fontWeight = if (completed) FontWeight.SemiBold else FontWeight.Medium
                 ),
@@ -741,7 +930,8 @@ private fun TimelineMilestoneRow(
             Text(
                 text = timestamp,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 12.sp,
+                    fontFamily = GeistMonoFontFamily,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Normal
                 ).withTabularDigits(),
                 color = if (completed) overlay.textSecondary else overlay.textSecondary.copy(alpha = 0.65f),
@@ -754,30 +944,40 @@ private fun TimelineMilestoneRow(
 @Composable
 private fun GroupReceiptSummaryChip(
     label: String,
+    count: Int,
     highlighted: Boolean,
     accent: Color,
     overlay: MorganOverlayColors,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (highlighted) accent.copy(alpha = 0.14f) else overlay.elevated,
+        shape = RoundedCornerShape(12.dp),
+        color = if (highlighted) accent.copy(alpha = 0.11f) else overlay.elevated,
         border = BorderStroke(
             width = 1.dp,
-            color = if (highlighted) accent.copy(alpha = 0.32f) else overlay.hairline
+            color = if (highlighted) accent.copy(alpha = 0.34f) else overlay.hairline
         ),
         modifier = modifier
     ) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center
+                .padding(horizontal = 8.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
         ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(if (highlighted) accent else overlay.textSecondary.copy(alpha = 0.40f))
+            )
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
-                text = label,
+                text = "$label · $count",
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.5.sp,
+                    fontFamily = GeistMonoFontFamily,
+                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold
                 ).withTabularDigits(),
                 color = if (highlighted) accent else overlay.textPrimary,
@@ -799,7 +999,7 @@ private fun GroupReceiptSectionCard(
     fallbackTimeLabel: String = ""
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = overlay.elevated,
         border = BorderStroke(1.dp, overlay.hairline),
         modifier = Modifier.fillMaxWidth()
@@ -816,17 +1016,28 @@ private fun GroupReceiptSectionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(16.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(iconTint.copy(alpha = 0.13f))
+                        .border(0.75.dp, iconTint.copy(alpha = 0.30f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(13.5.dp)
+                    )
+                }
                 Text(
                     text = "$title · $count",
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontFamily = GeistMonoFontFamily,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.3.sp
                     ).withTabularDigits(),
                     color = overlay.textPrimary
                 )
@@ -852,6 +1063,7 @@ private fun GroupReceiptSectionCard(
                         Text(
                             text = row.displayName,
                             style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = GeistSansFontFamily,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
@@ -862,7 +1074,10 @@ private fun GroupReceiptSectionCard(
                         if (row.username.isNotBlank()) {
                             Text(
                                 text = "@${row.username}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = GeistMonoFontFamily,
+                                    fontSize = 10.5.sp
+                                ),
                                 color = overlay.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -874,7 +1089,10 @@ private fun GroupReceiptSectionCard(
                     if (tsText.isNotBlank()) {
                         Text(
                             text = tsText,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp).withTabularDigits(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = GeistMonoFontFamily,
+                                fontSize = 11.sp
+                            ).withTabularDigits(),
                             color = overlay.textSecondary,
                             maxLines = 1
                         )

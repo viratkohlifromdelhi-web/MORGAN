@@ -695,6 +695,15 @@ private fun FilterChatListPage(
     var previousTopTimestamp by remember(pageFilter) { mutableLongStateOf(topChatTimestamp) }
     var previousSelectedChatId by remember(pageFilter) { mutableStateOf(selectedChatId) }
     var hasPendingTopBumpWhileInChat by remember(pageFilter) { mutableStateOf(false) }
+    val isFeedFingerDownRef = remember(pageFilter) { booleanArrayOf(false) }
+    val lastFeedTouchMsRef = remember(pageFilter) { longArrayOf(0L) }
+    val isUserInteractingWithFeed: () -> Boolean = remember(pageFilter, listState) {
+        {
+            isFeedFingerDownRef[0] ||
+                listState.isScrollInProgress ||
+                (android.os.SystemClock.elapsedRealtime() - lastFeedTouchMsRef[0]) < 900L
+        }
+    }
 
     LaunchedEffect(topChatId, topChatTimestamp) {
         val hadPreviousTop = previousTopChatId != null
@@ -707,7 +716,7 @@ private fun FilterChatListPage(
         if (topChanged && hadPreviousTop) {
             if (selectedChatId != null) {
                 hasPendingTopBumpWhileInChat = true
-            } else if (!listState.isScrollInProgress &&
+            } else if (!isUserInteractingWithFeed() &&
                 listState.firstVisibleItemIndex == 0 &&
                 listState.firstVisibleItemScrollOffset == 0
             ) {
@@ -725,7 +734,7 @@ private fun FilterChatListPage(
                 (returnedChatId != null && rows.firstOrNull()?.chatId == returnedChatId)
             hasPendingTopBumpWhileInChat = false
             if (shouldScrollTop &&
-                !listState.isScrollInProgress &&
+                !isUserInteractingWithFeed() &&
                 (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
             ) {
                 if (reduced) listState.scrollToItem(0) else listState.animateScrollToItem(0)
@@ -733,9 +742,23 @@ private fun FilterChatListPage(
         }
     }
 
+    com.example.ui.components.ProvideGentleVerticalScrollSlop {
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(pageFilter) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        val anyPressed = event.changes.any { it.pressed }
+                        isFeedFingerDownRef[0] = anyPressed
+                        if (anyPressed) {
+                            lastFeedTouchMsRef[0] = android.os.SystemClock.elapsedRealtime()
+                        }
+                    }
+                }
+            },
         contentPadding = PaddingValues(
             start = 14.dp,
             end = 14.dp,
@@ -897,6 +920,7 @@ private fun FilterChatListPage(
                 )
             }
         }
+    }
     }
 }
 

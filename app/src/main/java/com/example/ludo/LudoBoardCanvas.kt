@@ -1994,7 +1994,7 @@ fun LudoBoardCanvas(
                             pHome -> "HOME! 🏠" to Color(0xFFB45309)
                             pSafe -> "SAFE ★" to Color(0xFF0F766E)
                             pHunted -> "HUNTED" to Color(0xFFB45309)
-                            else -> "TAP TO MOVE" to Color(0xFF18181D)
+                            else -> "MOVE" to Color(0xFF18181D)
                         }
                         val pillHalfW = with(density) { 36.dp.toPx() }
                         val pillLift = with(density) { 30.dp.toPx() }

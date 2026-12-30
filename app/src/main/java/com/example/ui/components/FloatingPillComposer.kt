@@ -182,6 +182,7 @@ fun FloatingPillComposer(
     val reducedMotion = com.example.ui.theme.LocalReducedMotion.current
     val scope = rememberCoroutineScope()
     val planeLiftAnim = remember { Animatable(0f) }
+    val sendRecoilAnim = remember { Animatable(1f) }
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
     val inputFocusRequester = remember { FocusRequester() }
     var textFieldValue by remember {
@@ -216,14 +217,34 @@ fun FloatingPillComposer(
         } else if (composerText.isNotBlank()) {
             if (!reducedMotion) {
                 scope.launch {
+                    sendRecoilAnim.snapTo(1f)
+                    sendRecoilAnim.animateTo(
+                        targetValue = 0.88f,
+                        animationSpec = tween(
+                            durationMillis = 50,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                        )
+                    )
+                    sendRecoilAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = 0.56f, stiffness = 560f)
+                    )
+                }
+                scope.launch {
                     planeLiftAnim.snapTo(0f)
                     planeLiftAnim.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(durationMillis = 85, easing = MorganMotion.ArriveEasing)
+                        animationSpec = tween(
+                            durationMillis = 95,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                        )
                     )
                     planeLiftAnim.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 70, easing = MorganMotion.ExitEasing)
+                        animationSpec = tween(
+                            durationMillis = 145,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                        )
                     )
                 }
             }
@@ -764,7 +785,7 @@ fun FloatingPillComposer(
                 val fabTint = colors.onPrimary
                 val interactionSource = remember { MutableInteractionSource() }
                 val isPressed by interactionSource.collectIsPressedAsState()
-                val fabScale by animateFloatAsState(
+                val fabScaleState = animateFloatAsState(
                     targetValue = if (isPressed && !isUploading) 0.90f else 1f,
                     animationSpec = MorganMotion.TactilePressSpring,
                     label = "composer_fab_scale"
@@ -830,7 +851,7 @@ fun FloatingPillComposer(
                     modifier = Modifier
                         .size(52.dp)
                         .graphicsLayer {
-                            val s = fabScale
+                            val s = fabScaleState.value * sendRecoilAnim.value
                             scaleX = s
                             scaleY = s
                             alpha = if (editingTarget != null && !canConfirmEdit) 0.42f else 1f
@@ -896,8 +917,12 @@ fun FloatingPillComposer(
                                         .graphicsLayer {
                                             val lift = planeLiftAnim.value
                                             val dir = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) -1f else 1f
-                                            translationX = 3.dp.toPx() * lift * dir
-                                            translationY = -3.dp.toPx() * lift
+                                            translationX = 4.5.dp.toPx() * lift * dir
+                                            translationY = -4.5.dp.toPx() * lift
+                                            val iconScale = 1f + 0.12f * lift
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                            rotationZ = -8f * lift * dir
                                         }
                                 )
                                 else -> Icon(

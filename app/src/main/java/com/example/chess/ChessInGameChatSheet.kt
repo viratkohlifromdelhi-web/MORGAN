@@ -240,7 +240,7 @@ fun ChessInGameChatSheet(
     }
 
     // Keep pinned on real IME / Quick Bar resize
-    LaunchedEffect(showQuickBar, showStickers) {
+    LaunchedEffect(Unit) {
         val strictBottomPx = with(density) { 32.dp.roundToPx() }
         val minViewportDeltaPx = with(density) { 28.dp.roundToPx() }
         var previousViewportEnd: Int? = null
@@ -274,11 +274,15 @@ fun ChessInGameChatSheet(
         previousLatestKey = latest.id
         if (prevKey == null || latest.id == prevKey) return@LaunchedEffect
 
-        if (latest.senderUid == currentUserId && currentUserId.isNotBlank()) {
+        if (latest.senderUid == currentUserId && currentUserId.isNotBlank() && !isFeedFingerDownRef[0]) {
             unseenWhileScrolledCount = 0
             latestUnreadPreview = null
             wasNearBottom = true
-            listState.scrollToTrueBottomReversed(animated = true, cancelOngoing = true)
+            listState.scrollToTrueBottomReversed(
+                animated = true,
+                cancelOngoing = true,
+                shouldAbort = { isFeedFingerDownRef[0] }
+            )
         } else if (!isUserInteractingWithFeed() && (isNearBottom || wasNearBottom)) {
             unseenWhileScrolledCount = 0
             latestUnreadPreview = null
@@ -316,7 +320,13 @@ fun ChessInGameChatSheet(
         unseenWhileScrolledCount = 0
         latestUnreadPreview = null
         wasNearBottom = true
-        scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
+        scope.launch {
+            listState.scrollToTrueBottomReversed(
+                animated = true,
+                cancelOngoing = true,
+                shouldAbort = { isFeedFingerDownRef[0] }
+            )
+        }
     }
 
     fun dismissKeyboardNow() {
@@ -502,6 +512,7 @@ fun ChessInGameChatSheet(
                             }
                         }
                     } else {
+                        com.example.ui.components.ProvideGentleVerticalScrollSlop {
                         LazyColumn(
                             state = listState,
                             reverseLayout = true,
@@ -543,6 +554,7 @@ fun ChessInGameChatSheet(
                                     }
                                 )
                             }
+                        }
                         }
 
                         ScrollToBottomActionCluster(
@@ -847,7 +859,8 @@ private fun ChessChatBubbleRow(
     val density = LocalDensity.current
     val triggerPx = with(density) { 46.dp.toPx() }
     val maxDragPx = with(density) { 68.dp.toPx() }
-    val dragX = remember(msg.id) { Animatable(0f) }
+    var dragX by remember(msg.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var dragReleaseJob by remember(msg.id) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var hapticFired by remember(msg.id) { mutableStateOf(false) }
 
     val kinetic = remember(msg.stickerId) {
@@ -860,12 +873,11 @@ private fun ChessChatBubbleRow(
         modifier = Modifier
             .fillMaxWidth()
             .pointerInput(msg.id) {
-                val touchSlop = viewConfiguration.touchSlop
+                val minSystemSlopPx = 8.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val pointerId = down.id
-                    var totalDx = 0f
-                    var totalDy = 0f
+                    val effectiveSlop = maxOf(viewConfiguration.touchSlop, minSystemSlopPx)
                     var engagedHorizontal = false
                     while (true) {
                         val event = awaitPointerEvent()
@@ -873,23 +885,23 @@ private fun ChessChatBubbleRow(
                         if (!change.pressed) break
                         if (!engagedHorizontal && change.isConsumed) break
                         val dx = change.position.x - change.previousPosition.x
-                        val dy = change.position.y - change.previousPosition.y
                         if (!engagedHorizontal) {
-                            totalDx += dx
-                            totalDy += dy
+                            val totalDx = change.position.x - down.position.x
+                            val totalDy = change.position.y - down.position.y
                             val absDx = kotlin.math.abs(totalDx)
                             val absDy = kotlin.math.abs(totalDy)
-                            if (absDy >= touchSlop * 0.5f && absDy >= absDx * 0.8f) {
+                            if (absDy >= effectiveSlop * 0.4f && absDy >= absDx * 0.65f) {
                                 return@awaitEachGesture
                             }
-                            if (totalDx <= -touchSlop) {
+                            if (totalDx <= -effectiveSlop) {
                                 return@awaitEachGesture
                             }
-                            if (totalDx > touchSlop * 1.35f && absDy < touchSlop * 0.75f && totalDx > absDy * 2.2f) {
+                            if (totalDx > effectiveSlop * 1.5f && absDy < effectiveSlop * 0.65f && totalDx > absDy * 2.4f) {
                                 engagedHorizontal = true
+                                dragReleaseJob?.cancel()
                                 change.consume()
-                                val next = (dragX.value + totalDx * 0.6f).coerceIn(0f, maxDragPx)
-                                scope.launch { dragX.snapTo(next) }
+                                val next = (dragX + totalDx * 0.6f).coerceIn(0f, maxDragPx)
+                                dragX = next
                                 if (next >= triggerPx && !hapticFired) {
                                     hapticFired = true
                                     FeedbackManager.playUiTap()
@@ -897,8 +909,8 @@ private fun ChessChatBubbleRow(
                             }
                         } else {
                             change.consume()
-                            val next = (dragX.value + dx * 0.6f).coerceIn(0f, maxDragPx)
-                            scope.launch { dragX.snapTo(next) }
+                            val next = (dragX + dx * 0.6f).coerceIn(0f, maxDragPx)
+                            dragX = next
                             if (next >= triggerPx && !hapticFired) {
                                 hapticFired = true
                                 FeedbackManager.playUiTap()
@@ -906,10 +918,18 @@ private fun ChessChatBubbleRow(
                         }
                     }
                     if (engagedHorizontal) {
-                        val reached = dragX.value >= triggerPx
+                        val startOffset = dragX
+                        val reached = startOffset >= triggerPx
                         hapticFired = false
-                        scope.launch {
-                            dragX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 520f))
+                        dragReleaseJob?.cancel()
+                        dragReleaseJob = scope.launch {
+                            androidx.compose.animation.core.animate(
+                                initialValue = startOffset,
+                                targetValue = 0f,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f)
+                            ) { value, _ ->
+                                dragX = value
+                            }
                         }
                         if (reached) onReply()
                     }
@@ -922,7 +942,7 @@ private fun ChessChatBubbleRow(
                 .padding(start = 2.dp)
                 .size(28.dp)
                 .graphicsLayer {
-                    val p = (dragX.value / triggerPx).coerceIn(0f, 1f)
+                    val p = (dragX / triggerPx).coerceIn(0f, 1f)
                     alpha = if (p > 0.12f) p else 0f
                     scaleX = 0.7f + 0.3f * p
                     scaleY = 0.7f + 0.3f * p
@@ -942,7 +962,7 @@ private fun ChessChatBubbleRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { translationX = dragX.value },
+                .graphicsLayer { translationX = dragX },
             horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -987,8 +1007,18 @@ private fun ChessChatBubbleRow(
                         KineticStickerCard(sticker = kinetic, compact = true, modifier = Modifier.fillMaxSize())
                     }
                 } else if (msg.stickerId.startsWith("http", ignoreCase = true)) {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val stickerSizePx = remember(density) { with(density) { 84.dp.roundToPx() } }
+                    val stickerRequest = remember(context, msg.stickerId, stickerSizePx) {
+                        coil.request.ImageRequest.Builder(context)
+                            .data(msg.stickerId)
+                            .size(stickerSizePx, stickerSizePx)
+                            .precision(coil.size.Precision.INEXACT)
+                            .crossfade(false)
+                            .build()
+                    }
                     AsyncImage(
-                        model = msg.stickerId,
+                        model = stickerRequest,
                         contentDescription = "Sticker",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier

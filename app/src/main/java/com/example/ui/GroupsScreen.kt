@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
@@ -150,6 +151,16 @@ fun GroupsScreen(
             ?: "member"
     }
 
+    val isFeedFingerDownRef = remember { booleanArrayOf(false) }
+    val lastFeedTouchMsRef = remember { longArrayOf(0L) }
+    val isUserInteractingWithFeed: () -> Boolean = remember(listState) {
+        {
+            isFeedFingerDownRef[0] ||
+                listState.isScrollInProgress ||
+                (android.os.SystemClock.elapsedRealtime() - lastFeedTouchMsRef[0]) < 900L
+        }
+    }
+
     LaunchedEffect(topGroupChatId, topGroupTimestamp) {
         val hadPreviousTop = previousTopGroupId != null
         val topChanged = topGroupChatId != null && (
@@ -161,7 +172,10 @@ fun GroupsScreen(
         if (topChanged && hadPreviousTop) {
             if (selectedChatId != null) {
                 hasPendingGroupBumpWhileInChat = true
-            } else if (listState.firstVisibleItemIndex <= 2) {
+            } else if (!isUserInteractingWithFeed() &&
+                listState.firstVisibleItemIndex == 0 &&
+                listState.firstVisibleItemScrollOffset == 0
+            ) {
                 if (reduced) listState.scrollToItem(0) else listState.animateScrollToItem(0)
             }
         }
@@ -175,7 +189,10 @@ fun GroupsScreen(
             val shouldScrollTop = hasPendingGroupBumpWhileInChat ||
                 (returnedChatId != null && groupRows.firstOrNull()?.chatId == returnedChatId)
             hasPendingGroupBumpWhileInChat = false
-            if (shouldScrollTop && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+            if (shouldScrollTop &&
+                !isUserInteractingWithFeed() &&
+                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+            ) {
                 if (reduced) listState.scrollToItem(0) else listState.animateScrollToItem(0)
             }
         }
@@ -466,10 +483,23 @@ fun GroupsScreen(
                             )
                         }
                     } else {
+                        com.example.ui.components.ProvideGentleVerticalScrollSlop {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                            val anyPressed = event.changes.any { it.pressed }
+                                            isFeedFingerDownRef[0] = anyPressed
+                                            if (anyPressed) {
+                                                lastFeedTouchMsRef[0] = android.os.SystemClock.elapsedRealtime()
+                                            }
+                                        }
+                                    }
+                                }
                                 .testTag("groups_lazy_list"),
                             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 120.dp + miniPlayerClearance),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -496,6 +526,7 @@ fun GroupsScreen(
                                     }
                                 )
                             }
+                        }
                         }
                     }
                 }

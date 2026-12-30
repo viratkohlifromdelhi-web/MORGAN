@@ -433,6 +433,7 @@ fun ContactProfileScreen(
             }
 
             // Scrollable Editorial Content Body
+            com.example.ui.components.ProvideGentleVerticalScrollSlop {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1609,6 +1610,7 @@ fun ContactProfileScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -1677,6 +1679,7 @@ fun ContactProfileScreen(
                         color = colors.textPrimary
                     )
                 }
+                com.example.ui.components.ProvideGentleVerticalScrollSlop {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
                     contentPadding = PaddingValues(12.dp),
@@ -1737,6 +1740,7 @@ fun ContactProfileScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

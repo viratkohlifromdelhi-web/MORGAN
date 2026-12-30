@@ -567,12 +567,11 @@ fun AudioMessageBlock(
                     }
                     .pointerInput(message.id, isActive) {
                         if (!isActive) return@pointerInput
-                        val touchSlop = viewConfiguration.touchSlop
+                        val minSystemSlopPx = 8.dp.toPx()
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val pointerId = down.id
-                            var totalDx = 0f
-                            var totalDy = 0f
+                            val effectiveSlop = maxOf(viewConfiguration.touchSlop, minSystemSlopPx)
                             var scrubbing = false
                             while (true) {
                                 val event = awaitPointerEvent()
@@ -580,12 +579,12 @@ fun AudioMessageBlock(
                                 if (!change.pressed) break
                                 if (!scrubbing && change.isConsumed) return@awaitEachGesture
                                 if (!scrubbing) {
-                                    totalDx += change.position.x - change.previousPosition.x
-                                    totalDy += change.position.y - change.previousPosition.y
+                                    val totalDx = change.position.x - down.position.x
+                                    val totalDy = change.position.y - down.position.y
                                     val absDx = kotlin.math.abs(totalDx)
                                     val absDy = kotlin.math.abs(totalDy)
-                                    if (absDy >= touchSlop * 0.5f && absDy >= absDx * 0.8f) return@awaitEachGesture
-                                    if (absDx > touchSlop * 1.35f && absDy < touchSlop * 0.75f && absDx > absDy * 2.2f) {
+                                    if (absDy >= effectiveSlop * 0.4f && absDy >= absDx * 0.65f) return@awaitEachGesture
+                                    if (absDx > effectiveSlop * 1.5f && absDy < effectiveSlop * 0.65f && absDx > absDy * 2.4f) {
                                         scrubbing = true
                                         change.consume()
                                         val fraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)

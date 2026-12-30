@@ -1003,6 +1003,8 @@ fun ConversationPane(
     var wasNearBottom by remember(chat.id, isOverlayActive) { mutableStateOf(true) }
     var hasPerformedInitialScroll by remember(chat.id, isOverlayActive) { mutableStateOf(false) }
     var previousLatestMessageId by remember(chat.id, isOverlayActive) { mutableStateOf<String?>(null) }
+    var freshlySentAnimIds by remember(chat.id) { mutableStateOf<Set<String>>(emptySet()) }
+    val completedSendAnimIds = remember(chat.id) { HashSet<String>() }
     val isFeedFingerDownRef = remember(chat.id) { booleanArrayOf(false) }
     val lastFeedTouchMsRef = remember(chat.id) { longArrayOf(0L) }
     val isUserInteractingWithFeed: () -> Boolean = remember(chat.id, listState) {
@@ -1146,11 +1148,25 @@ fun ConversationPane(
 
         if (!isGenuineNewMessage) return@LaunchedEffect
 
-        if (latest.senderId == currentUserId && !isFeedFingerDownRef[0]) {
-            unseenWhileScrolledUpCount = 0
-            latestUnreadPreview = null
-            wasNearBottom = true
-            scrollToTrueBottom(animated = true, respectUserTouch = false, cancelOngoing = true)
+        if (latest.senderId == currentUserId) {
+            val freshKey = latest.clientTempId?.takeIf { it.isNotBlank() } ?: latest.id
+            if (freshKey.isNotBlank() && freshKey !in completedSendAnimIds) {
+                val updated = LinkedHashSet<String>(freshlySentAnimIds.size + 2)
+                updated.addAll(freshlySentAnimIds)
+                updated.add(freshKey)
+                updated.add(latest.id)
+                while (updated.size > 8) {
+                    val iter = updated.iterator()
+                    if (iter.hasNext()) { iter.next(); iter.remove() }
+                }
+                freshlySentAnimIds = updated
+            }
+            if (!isFeedFingerDownRef[0]) {
+                unseenWhileScrolledUpCount = 0
+                latestUnreadPreview = null
+                wasNearBottom = true
+                scrollToTrueBottom(animated = true, respectUserTouch = false, cancelOngoing = true)
+            }
         } else if (!isUserInteractingWithFeed() && (isNearBottom || wasNearBottom)) {
             unseenWhileScrolledUpCount = 0
             latestUnreadPreview = null
@@ -1615,6 +1631,14 @@ fun ConversationPane(
                             context = context,
                             isFeedFingerDownRef = isFeedFingerDownRef,
                             lastFeedTouchMsRef = lastFeedTouchMsRef,
+                            freshlySentAnimIds = freshlySentAnimIds,
+                            completedSendAnimIds = completedSendAnimIds,
+                            onSendAnimCompleted = { completedId ->
+                                completedSendAnimIds.add(completedId)
+                                if (completedId in freshlySentAnimIds) {
+                                    freshlySentAnimIds = freshlySentAnimIds - completedId
+                                }
+                            },
                             videoNoteUploadProgress = videoNoteUploadProgress,
                             videoNoteUploadFailed = videoNoteUploadFailed,
                             onTogglePollVote = onTogglePollVote,
@@ -2899,6 +2923,9 @@ private fun ChatMessageList(
     onCancelUpload: () -> Unit,
     onRetryUpload: (() -> Unit)?,
     onLoadOlderMessages: () -> Unit,
+    freshlySentAnimIds: Set<String> = emptySet(),
+    completedSendAnimIds: Set<String> = emptySet(),
+    onSendAnimCompleted: (String) -> Unit = {},
     videoNoteUploadProgress: Map<String, Float> = emptyMap(),
     videoNoteUploadFailed: Set<String> = emptySet(),
     modifier: Modifier = Modifier
@@ -2919,6 +2946,7 @@ private fun ChatMessageList(
                 }
             }
     }
+    com.example.ui.components.ProvideGentleVerticalScrollSlop {
     LazyColumn(
         state = listState,
         reverseLayout = true,
@@ -2953,6 +2981,13 @@ private fun ChatMessageList(
             val needsAudioUpdates = item.message.messageType == MessageType.AUDIO ||
                 com.example.truthdare.TruthDareChallengeCodec.isVoiceChallengePayload(item.message.text)
             val rowAudioState = if (needsAudioUpdates) audioState else IDLE_AUDIO_PLAYBACK_STATE
+            val isFreshOwnSend = item.isOwnMessage &&
+                item.stableId !in completedSendAnimIds && (
+                    item.message.isSendingLocal ||
+                        item.stableId in freshlySentAnimIds ||
+                        item.message.id in freshlySentAnimIds ||
+                        (item.message.clientTempId != null && item.message.clientTempId in freshlySentAnimIds)
+                )
 
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (item.showDayDivider) {
@@ -2973,6 +3008,8 @@ private fun ChatMessageList(
                         currentUserId = currentUserId,
                         isHighlighted = highlightedMessageId == item.message.id,
                         isSelectedForMenu = selectedMenuMessageId == item.message.id,
+                        shouldAnimateSendEntrance = isFreshOwnSend,
+                        onSendEntranceFinished = onSendAnimCompleted,
                         audioState = rowAudioState,
                         callbacks = callbacks,
                         rowScope = listScope,
@@ -3041,6 +3078,7 @@ private fun ChatMessageList(
                 }
             }
         }
+    }
     }
 }
 
@@ -3235,6 +3273,8 @@ private fun SwipeableMessageBubbleRow(
     currentUserId: String,
     isHighlighted: Boolean,
     isSelectedForMenu: Boolean = false,
+    shouldAnimateSendEntrance: Boolean = false,
+    onSendEntranceFinished: (String) -> Unit = {},
     audioState: AudioPlaybackUiState,
     callbacks: MessageRowCallbacks,
     rowScope: kotlinx.coroutines.CoroutineScope,
@@ -3294,21 +3334,38 @@ private fun SwipeableMessageBubbleRow(
     var dragReleaseJob by remember(item.stableId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var hapticTriggered by remember(item.stableId) { mutableStateOf(false) }
 
-    // One-shot silky bubble entrance strictly for own pending sends (zero Animatable/LaunchedEffect churn on historical scroll)
+    // One-shot silky bubble entrance strictly for freshly sent own messages:
+    // latched so flipping isSendingLocal -> false mid-flight never snaps, and Animatable.value
+    // is read ONLY inside Modifier.graphicsLayer (zero per-frame bubble recomposition!).
     val reducedMotion = com.example.ui.theme.LocalReducedMotion.current
-    val isSendingOwn = isOwnMessage && message.isSendingLocal && !reducedMotion
-    val enterProgress = if (isSendingOwn) {
+    val latestOnSendEntranceFinished by rememberUpdatedState(onSendEntranceFinished)
+    val shouldRunSendEntrance = remember(item.stableId) { shouldAnimateSendEntrance && !reducedMotion }
+    var isSendEntranceActive by remember(item.stableId) { mutableStateOf(shouldRunSendEntrance) }
+    val sendEnterAnim = if (shouldRunSendEntrance) {
         val anim = remember(item.stableId) { Animatable(0f) }
         LaunchedEffect(item.stableId) {
-            if (anim.value < 1f) {
-                anim.animateTo(1f, animationSpec = MorganMotion.BubbleInsertTween)
+            try {
+                if (anim.value < 1f) {
+                    anim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = 240,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                        )
+                    )
+                }
+            } finally {
+                isSendEntranceActive = false
+                latestOnSendEntranceFinished(item.stableId)
             }
         }
-        anim.value
+        anim
     } else {
-        1f
+        null
     }
-    val startTranslationPx = if (isSendingOwn) with(density) { 6.dp.toPx() } else 0f
+    val startTranslationPx = remember(density, shouldRunSendEntrance) {
+        if (shouldRunSendEntrance) with(density) { 26.dp.toPx() } else 0f
+    }
 
     // Double-tap heart burst trigger (runs strictly in GPU graphicsLayer inside FloatingHeartBurst)
     var heartBurstCount by remember(message.id) { mutableIntStateOf(0) }
@@ -3365,6 +3422,9 @@ private fun SwipeableMessageBubbleRow(
     val textColor = if (isOwnMessage) chatColors.onOutgoingBubble else chatColors.onIncomingBubble
     val timeColor = if (isOwnMessage) chatColors.outgoingTimestamp else chatColors.incomingTimestamp
     val isDeleted = message.isDeletedEffective
+    val latestCanSwipeReply by rememberUpdatedState(
+        !isDeleted && !(isOwnMessage && (message.isSendingLocal || message.isFailedLocal))
+    )
     val resolvedGameInvite = remember(message.id, message.type, message.gameType, message.roomCode, message.roomId, message.metaLabel, message.text, isDeleted, precomputedGameInvite, precomputedLudoCode) {
         if (isDeleted) {
             null
@@ -3423,16 +3483,17 @@ private fun SwipeableMessageBubbleRow(
         else -> 58.dp
     }
 
-    val needsRowLayer = (isSendingOwn && enterProgress < 0.999f) || isHighlighted || isSelectedForMenu
+    val needsRowLayer = (isSendEntranceActive && sendEnterAnim != null) || isHighlighted || isSelectedForMenu
     val rowLayerModifier = if (needsRowLayer) {
         Modifier.graphicsLayer {
-            val inv = 1f - enterProgress
+            val p = if (isSendEntranceActive && sendEnterAnim != null) sendEnterAnim.value else 1f
+            val inv = 1f - p
             translationY = startTranslationPx * inv
-            val enterS = 1f - 0.015f * inv
+            val enterS = 0.94f + 0.06f * p
             val combinedScale = enterS * highlightScale * menuSelectionScale
             scaleX = combinedScale
             scaleY = combinedScale
-            alpha = 1f - 0.65f * inv
+            alpha = if (isSendEntranceActive && sendEnterAnim != null) (p * 1.15f).coerceIn(0f, 1f) else 1f
             transformOrigin = if (isOwnMessage) {
                 TransformOrigin(0.92f, 1f)
             } else {
@@ -3465,14 +3526,13 @@ private fun SwipeableMessageBubbleRow(
                 }
             )
             .then(rowLayerModifier)
-            .pointerInput(message.id, isDeleted, message.isSendingLocal, message.isFailedLocal, currentUserId, isOwnMessage) {
-                if (isDeleted || (isOwnMessage && (message.isSendingLocal || message.isFailedLocal))) return@pointerInput
-                val touchSlop = viewConfiguration.touchSlop
+            .pointerInput(item.stableId) {
+                val minSystemSlopPx = 8.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!latestCanSwipeReply) return@awaitEachGesture
                     val pointerId = down.id
-                    var totalDx = 0f
-                    var totalDy = 0f
+                    val effectiveSlop = maxOf(viewConfiguration.touchSlop, minSystemSlopPx)
                     var engagedHorizontal = false
 
                     while (true) {
@@ -3480,24 +3540,24 @@ private fun SwipeableMessageBubbleRow(
                         val change = event.changes.firstOrNull { it.id == pointerId } ?: break
 
                         if (!change.pressed) break
+                        if (!latestCanSwipeReply) break
                         if (change.isConsumed && !engagedHorizontal) break
 
                         val dx = change.position.x - change.previousPosition.x
-                        val dy = change.position.y - change.previousPosition.y
 
                         if (!engagedHorizontal) {
-                            totalDx += dx
-                            totalDy += dy
+                            val totalDx = change.position.x - down.position.x
+                            val totalDy = change.position.y - down.position.y
                             val absDx = kotlin.math.abs(totalDx)
                             val absDy = kotlin.math.abs(totalDy)
-                            // Yield immediately to LazyColumn on gentle/vertical, diagonal, or leftward drags
-                            if (absDy >= touchSlop * 0.5f && absDy >= absDx * 0.8f) {
+                            // Yield immediately to LazyColumn on gentle/vertical, curved-thumb, or leftward drags (zero consume!).
+                            if (absDy >= effectiveSlop * 0.4f && absDy >= absDx * 0.65f) {
                                 return@awaitEachGesture
                             }
-                            if (totalDx <= -touchSlop) {
+                            if (totalDx <= -effectiveSlop) {
                                 return@awaitEachGesture
                             }
-                            if (totalDx > touchSlop * 1.35f && absDy < touchSlop * 0.75f && totalDx > absDy * 2.2f) {
+                            if (totalDx > effectiveSlop * 1.5f && absDy < effectiveSlop * 0.65f && totalDx > absDy * 2.4f) {
                                 engagedHorizontal = true
                                 dragReleaseJob?.cancel()
                                 change.consume()
@@ -3531,7 +3591,7 @@ private fun SwipeableMessageBubbleRow(
 
                     if (engagedHorizontal) {
                         val startOffset = dragOffsetPx
-                        val reached = startOffset >= triggerThresholdPx
+                        val reached = startOffset >= triggerThresholdPx && latestCanSwipeReply
                         hapticTriggered = false
                         dragReleaseJob?.cancel()
                         dragReleaseJob = scope.launch {
@@ -6327,6 +6387,9 @@ private fun ConversationMessageFeedBody(
     context: Context,
     isFeedFingerDownRef: BooleanArray,
     lastFeedTouchMsRef: LongArray,
+    freshlySentAnimIds: Set<String> = emptySet(),
+    completedSendAnimIds: Set<String> = emptySet(),
+    onSendAnimCompleted: (String) -> Unit = {},
     videoNoteUploadProgress: Map<String, Float>,
     videoNoteUploadFailed: Set<String>,
     onTogglePollVote: (String, String) -> Unit,
@@ -6481,6 +6544,9 @@ private fun ConversationMessageFeedBody(
         onCancelUpload = onCancelUpload,
         onRetryUpload = if (uploadState.canRetry) onRetryUpload else null,
         onLoadOlderMessages = onLoadOlderMessages,
+        freshlySentAnimIds = freshlySentAnimIds,
+        completedSendAnimIds = completedSendAnimIds,
+        onSendAnimCompleted = onSendAnimCompleted,
         videoNoteUploadProgress = videoNoteUploadProgress,
         videoNoteUploadFailed = videoNoteUploadFailed,
         modifier = Modifier
@@ -7590,22 +7656,24 @@ private fun ConversationSelectionTopBar(
         chatColors.isNothing -> com.example.ui.theme.NothingLightTokens.inkPrimary
         else -> MaterialTheme.colorScheme.onSurface
     }
-    val deleteTint = if (chatTheme.isLight) Color(0xFFD71921) else Color(0xFFFF5A5F)
+    val deleteTint = if (chatTheme.isLight) Color(0xFFD71921) else Color(0xFFFF453A)
     val menuBg = when {
-        chatColors.isNothing && !chatTheme.isLight -> Color(0xFF141416)
-        chatColors.isNothing -> com.example.ui.theme.NothingLightTokens.surfaceCard
+        chatColors.isNothing && !chatTheme.isLight -> Color(0xFF141418)
+        chatColors.isNothing -> Color(0xFFFFFFFF)
         chatTheme.isLight -> Color(0xFFFFFFFF)
-        else -> Color(0xFF1A1C22)
+        else -> Color(0xFF141418)
     }
     val menuTextPrimary = when {
-        chatColors.isNothing && !chatTheme.isLight -> com.example.ui.theme.NothingDarkTokens.inkPrimary
-        chatColors.isNothing -> com.example.ui.theme.NothingLightTokens.inkPrimary
-        else -> MaterialTheme.colorScheme.onSurface
+        chatColors.isNothing && !chatTheme.isLight -> Color(0xFFFFFFFF)
+        chatColors.isNothing -> Color(0xFF111113)
+        chatTheme.isLight -> Color(0xFF111113)
+        else -> Color(0xFFF6F7FA)
     }
     val menuTextSecondary = when {
-        chatColors.isNothing && !chatTheme.isLight -> Color(0xFFA0A0A8)
-        chatColors.isNothing -> com.example.ui.theme.NothingLightTokens.inkSecondary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+        chatColors.isNothing && !chatTheme.isLight -> Color(0xFFB4B4BE)
+        chatColors.isNothing -> Color(0xFF4C4C52)
+        chatTheme.isLight -> Color(0xFF4C4C52)
+        else -> Color(0xFFA6B0C2)
     }
 
     var overflowExpanded by remember(message.id) { mutableStateOf(false) }
@@ -7746,46 +7814,87 @@ private fun ConversationSelectionTopBar(
                     )
                 }
 
+                val isMenuLight = chatTheme.isLight
+                val menuRim = if (isMenuLight) Color(0xFFD4D4CC) else Color(0xFF2A2A32)
+                val menuDivider = if (isMenuLight) Color(0xFFD4D4CC).copy(alpha = 0.72f) else Color(0xFF2A2A32)
+                val wellBg = if (isMenuLight) Color(0xFFF3F3EE) else Color(0xFF1D1D24)
+                val wellBorder = if (isMenuLight) Color(0xFFD4D4CC) else Color(0xFF2E2E36)
+                val infoTint = if (isMenuLight) Color(0xFF1D4ED8) else Color(0xFF60A5FA)
+                val forwardTint = if (isMenuLight) Color(0xFF0E9F6E) else Color(0xFF34D399)
+                val pinTint = if (isPinned) deleteTint else if (isMenuLight) Color(0xFF5848C4) else Color(0xFF9FA0FF)
+                val saveTint = if (isMenuLight) Color(0xFFC25617) else Color(0xFFFF9E64)
+                val hasFirstGroup = canShowInfo || canForward
+                val hasSecondGroup = canPin || canSave
+
                 DropdownMenu(
                     expanded = overflowExpanded,
                     onDismissRequest = { overflowExpanded = false },
-                    modifier = Modifier.background(menuBg)
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = menuBg,
+                    tonalElevation = 0.dp,
+                    shadowElevation = if (isMenuLight) 8.dp else 14.dp,
+                    border = BorderStroke(1.dp, menuRim),
+                    modifier = Modifier.widthIn(min = 212.dp)
                 ) {
                     if (canShowInfo) {
                         DropdownMenuItem(
                             text = {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
                                         text = "Info",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = menuTextPrimary
+                                        color = menuTextPrimary,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     if (!seenSummaryText.isNullOrBlank()) {
-                                        Text(
-                                            text = seenSummaryText,
-                                            style = MaterialTheme.typography.labelSmall.withTabularDigits(),
-                                            color = menuTextSecondary
-                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = wellBg,
+                                            border = BorderStroke(0.75.dp, wellBorder)
+                                        ) {
+                                            Text(
+                                                text = seenSummaryText,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                ).withTabularDigits(),
+                                                color = menuTextSecondary,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
                                     }
                                 }
                             },
                             leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Info,
-                                    contentDescription = null,
-                                    tint = menuTextSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(infoTint.copy(alpha = if (isMenuLight) 0.11f else 0.16f))
+                                        .border(0.75.dp, infoTint.copy(alpha = if (isMenuLight) 0.24f else 0.30f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Info,
+                                        contentDescription = null,
+                                        tint = infoTint,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             },
                             onClick = {
                                 overflowExpanded = false
                                 FeedbackManager.playUiTap()
                                 onInfo(message)
                             },
-                            modifier = Modifier.testTag("message_action_info")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("message_action_info")
                         )
                     }
                     if (canForward) {
@@ -7798,44 +7907,98 @@ private fun ConversationSelectionTopBar(
                                 )
                             },
                             leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Forward,
-                                    contentDescription = null,
-                                    tint = menuTextSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(forwardTint.copy(alpha = if (isMenuLight) 0.11f else 0.16f))
+                                        .border(0.75.dp, forwardTint.copy(alpha = if (isMenuLight) 0.24f else 0.30f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.Forward,
+                                        contentDescription = null,
+                                        tint = forwardTint,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             },
                             onClick = {
                                 overflowExpanded = false
                                 FeedbackManager.playUiTap()
                                 onForward(message)
                             },
-                            modifier = Modifier.testTag("message_action_forward")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("message_action_forward")
+                        )
+                    }
+                    if (hasFirstGroup && hasSecondGroup) {
+                        HorizontalDivider(
+                            color = menuDivider,
+                            thickness = 0.75.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                         )
                     }
                     if (canPin) {
                         DropdownMenuItem(
                             text = {
-                                Text(
-                                    text = if (isPinned) "Unpin" else "Pin",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = if (isPinned) chatColors.displayAccent else menuTextPrimary
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (isPinned) "Unpin" else "Pin",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = if (isPinned) deleteTint else menuTextPrimary,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isPinned) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = deleteTint.copy(alpha = if (isMenuLight) 0.10f else 0.15f),
+                                            border = BorderStroke(0.75.dp, deleteTint.copy(alpha = 0.28f))
+                                        ) {
+                                            Text(
+                                                text = "ON",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ).withTabularDigits(),
+                                                color = deleteTint,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             },
                             leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.PushPin,
-                                    contentDescription = null,
-                                    tint = if (isPinned) chatColors.displayAccent else menuTextSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(pinTint.copy(alpha = if (isMenuLight) 0.11f else 0.16f))
+                                        .border(0.75.dp, pinTint.copy(alpha = if (isMenuLight) 0.24f else 0.30f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PushPin,
+                                        contentDescription = null,
+                                        tint = pinTint,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             },
                             onClick = {
                                 overflowExpanded = false
                                 FeedbackManager.playUiTap()
                                 onPinToggle(message)
                             },
-                            modifier = Modifier.testTag("message_action_pin")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("message_action_pin")
                         )
                     }
                     if (canSave) {
@@ -7848,19 +8011,30 @@ private fun ConversationSelectionTopBar(
                                 )
                             },
                             leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = null,
-                                    tint = menuTextSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(saveTint.copy(alpha = if (isMenuLight) 0.11f else 0.16f))
+                                        .border(0.75.dp, saveTint.copy(alpha = if (isMenuLight) 0.24f else 0.30f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        tint = saveTint,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             },
                             onClick = {
                                 overflowExpanded = false
                                 FeedbackManager.playUiTap()
                                 onSave(message)
                             },
-                            modifier = Modifier.testTag("message_action_save")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("message_action_save")
                         )
                     }
                 }
@@ -7879,83 +8053,228 @@ private fun MessageDeleteChoiceDialog(
     onDismiss: () -> Unit
 ) {
     val colors = MorganTheme.colors
-    val destructiveColor = if (colors.isDark) Color(0xFFFF5A5F) else Color(0xFFD71921)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = if (colors.isNothing && !colors.isDark) {
-            com.example.ui.theme.NothingLightTokens.surfaceCard
-        } else {
-            colors.surfaceElevated
-        },
-        title = {
-            Text(
-                text = "Delete message?",
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontFamily = DisplayFontFamily,
-                    fontWeight = FontWeight.Bold
-                ),
-                color = colors.textPrimary
-            )
-        },
-        text = {
-            Text(
-                text = if (canDeleteForEveryone) {
-                    "Choose whether to remove this message just for you or for everyone in the chat."
-                } else {
-                    "This message will only be removed from your view."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary
-            )
-        },
-        confirmButton = {
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                if (canDeleteForEveryone) {
-                    TextButton(
-                        onClick = {
-                            FeedbackManager.dispatchUi(
-                                com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
-                                id = "hdr_del_all_${message.id}"
-                            )
-                            onDeleteForEveryone()
-                        },
-                        modifier = Modifier.testTag("message_action_delete")
+    val isLight = !colors.isDark
+    val cardBg = if (isLight) Color(0xFFFFFFFF) else Color(0xFF141418)
+    val rimColor = if (isLight) Color(0xFFD4D4CC) else Color(0xFF2A2A32)
+    val dividerColor = if (isLight) Color(0xFFD4D4CC).copy(alpha = 0.72f) else Color(0xFF2A2A32)
+    val textPrimary = if (isLight) Color(0xFF111113) else Color(0xFFFFFFFF)
+    val textSecondary = if (isLight) Color(0xFF4C4C52) else Color(0xFFB4B4BE)
+    val destructiveColor = if (isLight) Color(0xFFD71921) else Color(0xFFFF453A)
+    val wellBg = if (isLight) Color(0xFFF3F3EE) else Color(0xFF1D1D24)
+    val wellBorder = if (isLight) Color(0xFFD4D4CC) else Color(0xFF2E2E36)
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, rimColor),
+            tonalElevation = 0.dp,
+            shadowElevation = if (isLight) 10.dp else 16.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 336.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 14.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(destructiveColor.copy(alpha = if (isLight) 0.10f else 0.16f))
+                            .border(0.75.dp, destructiveColor.copy(alpha = if (isLight) 0.24f else 0.30f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            tint = destructiveColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = if (isOwn) "Delete for everyone" else "Delete (Admin)",
-                            color = destructiveColor,
-                            fontWeight = FontWeight.SemiBold
+                            text = "Delete message?",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = textPrimary
+                        )
+                        Text(
+                            text = if (canDeleteForEveryone) {
+                                "Choose whether to remove this message just for you or for everyone in the chat."
+                            } else {
+                                "This message will only be removed from your view."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = textSecondary
                         )
                     }
                 }
-                TextButton(
-                    onClick = {
-                        FeedbackManager.dispatchUi(
-                            com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
-                            id = "hdr_del_me_${message.id}"
+
+                HorizontalDivider(color = dividerColor, thickness = 0.75.dp)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (canDeleteForEveryone) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(destructiveColor.copy(alpha = if (isLight) 0.06f else 0.12f))
+                                .border(0.75.dp, destructiveColor.copy(alpha = if (isLight) 0.20f else 0.26f), RoundedCornerShape(14.dp))
+                                .clickable {
+                                    FeedbackManager.dispatchUi(
+                                        com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
+                                        id = "hdr_del_all_${message.id}"
+                                    )
+                                    onDeleteForEveryone()
+                                }
+                                .padding(horizontal = 12.dp)
+                                .testTag("message_action_delete"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(destructiveColor.copy(alpha = if (isLight) 0.12f else 0.18f))
+                                    .border(0.75.dp, destructiveColor.copy(alpha = 0.28f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = destructiveColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = if (isOwn) "Delete for everyone" else "Delete (Admin)",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = destructiveColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = destructiveColor.copy(alpha = if (isLight) 0.10f else 0.16f)
+                            ) {
+                                Text(
+                                    text = if (isOwn) "ALL" else "ADMIN",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ).withTabularDigits(),
+                                    color = destructiveColor,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    val meTint = if (canDeleteForEveryone) textPrimary else destructiveColor
+                    val meWellBg = if (canDeleteForEveryone) wellBg else destructiveColor.copy(alpha = if (isLight) 0.12f else 0.18f)
+                    val meWellBorder = if (canDeleteForEveryone) wellBorder else destructiveColor.copy(alpha = 0.28f)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .then(
+                                if (!canDeleteForEveryone) {
+                                    Modifier
+                                        .background(destructiveColor.copy(alpha = if (isLight) 0.06f else 0.12f))
+                                        .border(0.75.dp, destructiveColor.copy(alpha = if (isLight) 0.20f else 0.26f), RoundedCornerShape(14.dp))
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clickable {
+                                FeedbackManager.dispatchUi(
+                                    com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
+                                    id = "hdr_del_me_${message.id}"
+                                )
+                                onDeleteForMe()
+                            }
+                            .padding(horizontal = 12.dp)
+                            .testTag("message_action_delete_for_me"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(meWellBg)
+                                .border(0.75.dp, meWellBorder, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                tint = meTint,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = "Delete for me",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = meTint,
+                            modifier = Modifier.weight(1f)
                         )
-                        onDeleteForMe()
-                    },
-                    modifier = Modifier.testTag("message_action_delete_for_me")
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = wellBg,
+                            border = BorderStroke(0.75.dp, wellBorder)
+                        ) {
+                            Text(
+                                text = "YOU",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                ).withTabularDigits(),
+                                color = textSecondary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = dividerColor, thickness = 0.75.dp)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Delete for me",
-                        color = if (canDeleteForEveryone) colors.textPrimary else destructiveColor,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                TextButton(onClick = onDismiss) {
-                    Text(
                         text = "Cancel",
-                        color = colors.textSecondary
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = textSecondary
                     )
                 }
             }
         }
-    )
+    }
 }
 
 

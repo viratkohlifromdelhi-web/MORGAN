@@ -15,9 +15,10 @@ import com.example.ui.theme.buildChatColors
 
 /**
  * Reactions-only long-press overlay delegating strictly to [MessageActionPopup]'s compact
- * emoji reaction strip. All non-reaction actions (`Reply`, `Edit`, `Copy`, `Delete`,
- * `Delete for Everyone`, `Info`, `Forward`, `Pin`, `Save`) live in the WhatsApp-style
- * contextual top header bar inside `ConversationPane`.
+ * emoji reaction strip (tapping `+` opens an inline native system emoji keyboard input
+ * right inside the pill — zero custom secondary emoji grid). All non-reaction actions
+ * (`Reply`, `Edit`, `Copy`, `Delete`, `Delete for Everyone`, `Info`, `Forward`, `Pin`, `Save`)
+ * live in the WhatsApp-style contextual top header bar inside `ConversationPane`.
  */
 @Composable
 fun MessageContextOverlay(

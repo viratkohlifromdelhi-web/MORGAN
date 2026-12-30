@@ -625,7 +625,7 @@ fun GlyphMatrixIcon(
  * Features:
  * - Personalized app-open Greeting (`~3.8s`) cycling wave / blinking eyes / `M` dot logo
  * - 6 switchable modes (`ALERTS`, `MEDIA`, `GAMES`, `VOICE_REC`, `UPLOADS`, `QUICK_ACTIONS`)
- * - 6 bottom-right micro-LED mode indicator pips + inline hardware controls
+ * - Inline hardware controls (clean bezel without bottom-right mode pips)
  * - Auto-Smart Priority with 20s manual swipe pin
  * - Strict scroll-lock fix: vertical drags yield cleanly to parent `LazyColumn` with zero consume
  */
@@ -1070,7 +1070,7 @@ fun GlyphMatrixPreviewStrip(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 5.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             // Persistently mounted LED matrix icon outside AnimatedContent so typing/message
             // updates NEVER dispose it or restart its infinite pulse/wave transition.
@@ -1510,28 +1510,6 @@ fun GlyphMatrixPreviewStrip(
                         )
                     }
                 }
-            }
-        }
-
-        // 6 tiny micro-LED mode indicator pips along bottom-right edge (active dot #D71921)
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = 3.dp)
-                .testTag("glyph_mode_pips")
-        ) {
-            GlyphMode.entries.forEach { mode ->
-                val isSelected = !greetingActive && mode == activeMode
-                Box(
-                    modifier = Modifier
-                        .size(width = if (isSelected) 10.dp else 3.dp, height = 3.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isSelected) tokens.nothingRed else tokens.dotMatrixInactive.copy(alpha = 0.9f)
-                        )
-                )
             }
         }
     }

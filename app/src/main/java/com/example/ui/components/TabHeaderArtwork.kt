@@ -397,10 +397,8 @@ fun TabHeaderArtwork(
             .pointerInput(maxDragPx, doubleTapDistPx, activeEntry.accentColor) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val touchSlop = viewConfiguration.touchSlop
+                    val touchSlop = maxOf(viewConfiguration.touchSlop, 8.dp.toPx())
                     var gestureMode = 0 // 0 = undecided, 1 = horizontal parallax drag, 2 = yielded to vertical scroll
-                    var totalDx = 0f
-                    var totalDy = 0f
                     var lastUpPos: Offset? = null
                     var lastUpConsumed = false
                     var lastPos = down.position
@@ -413,20 +411,21 @@ fun TabHeaderArtwork(
                             lastUpConsumed = change.isConsumed
                             break
                         }
+                        if (gestureMode == 0 && change.isConsumed) return@awaitEachGesture
                         val delta = change.position - lastPos
                         lastPos = change.position
-                        totalDx += delta.x
-                        totalDy += delta.y
 
                         if (gestureMode == 0) {
+                            val totalDx = change.position.x - down.position.x
+                            val totalDy = change.position.y - down.position.y
                             val absDx = abs(totalDx)
                             val absDy = abs(totalDy)
-                            if (absDy >= touchSlop * 0.5f && absDy >= absDx * 0.8f) {
+                            if (absDy >= touchSlop * 0.4f && absDy >= absDx * 0.65f) {
                                 // Yield immediately to parent vertical scroll (never consume!).
                                 gestureMode = 2
                                 return@awaitEachGesture
                             }
-                            if (absDx > touchSlop * 1.35f && absDy < touchSlop * 0.75f && absDx > absDy * 2.2f) {
+                            if (absDx > touchSlop * 1.5f && absDy < touchSlop * 0.65f && absDx > absDy * 2.4f) {
                                 gestureMode = 1
                             }
                         }

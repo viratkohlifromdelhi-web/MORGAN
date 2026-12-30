@@ -35,8 +35,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +47,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +59,41 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.withTabularDigits
+
+/**
+ * Exposes the un-overridden system `touchSlop` (in px) inside [ProvideGentleVerticalScrollSlop]
+ * so horizontal child gestures (swipe-to-reply, seekbars, parallax headers) preserve full
+ * system slop and never steal gentle vertical drags.
+ */
+val LocalSystemTouchSlopPx = staticCompositionLocalOf<Float?> { null }
+
+/**
+ * Lowers `touchSlop` strictly for wrapped vertical scrollable feeds (`LazyColumn`, `verticalScroll`,
+ * `LazyVerticalGrid`) to ~42% of system slop (clamped to `3.dp..4.5.dp`) while keeping a slightly
+ * safer long-press timeout (`>= 480ms`). Outer `HorizontalPager` and horizontal child gestures
+ * that read [LocalSystemTouchSlopPx] keep full system slop.
+ */
+@Composable
+fun ProvideGentleVerticalScrollSlop(content: @Composable () -> Unit) {
+    val system = LocalViewConfiguration.current
+    val baseSystemSlop = LocalSystemTouchSlopPx.current ?: system.touchSlop
+    val density = LocalDensity.current
+    val gentleConfig = remember(system, baseSystemSlop, density) {
+        val minSlopPx = with(density) { 3.dp.toPx() }
+        val maxSlopPx = with(density) { 4.5.dp.toPx() }
+        val tunedSlop = minOf(system.touchSlop, (baseSystemSlop * 0.42f).coerceIn(minSlopPx, maxSlopPx))
+        val tunedLongPressMs = maxOf(system.longPressTimeoutMillis, 480L)
+        object : ViewConfiguration by system {
+            override val touchSlop: Float = tunedSlop
+            override val longPressTimeoutMillis: Long = tunedLongPressMs
+        }
+    }
+    CompositionLocalProvider(
+        LocalSystemTouchSlopPx provides baseSystemSlop,
+        LocalViewConfiguration provides gentleConfig,
+        content = content
+    )
+}
 
 /**
  * Pixel-accurate distance from the true bottom (index 0, offset 0) for a
@@ -274,21 +315,21 @@ private fun AnimatedDockedTypingDots(dotColor: Color) {
     ) {
         Box(
             modifier = Modifier
-                .offset(y = (-2.6f * d0).dp)
+                .graphicsLayer { translationY = (-2.6f * d0).dp.toPx() }
                 .size(5.dp)
                 .clip(CircleShape)
                 .background(dotColor.copy(alpha = 0.48f + 0.52f * d0))
         )
         Box(
             modifier = Modifier
-                .offset(y = (-2.6f * d1).dp)
+                .graphicsLayer { translationY = (-2.6f * d1).dp.toPx() }
                 .size(5.dp)
                 .clip(CircleShape)
                 .background(dotColor.copy(alpha = 0.48f + 0.52f * d1))
         )
         Box(
             modifier = Modifier
-                .offset(y = (-2.6f * d2).dp)
+                .graphicsLayer { translationY = (-2.6f * d2).dp.toPx() }
                 .size(5.dp)
                 .clip(CircleShape)
                 .background(dotColor.copy(alpha = 0.48f + 0.52f * d2))

@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -81,6 +82,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -168,10 +170,14 @@ private fun parseAccentColor(hex: String, fallback: Color): Color {
     return runCatching { Color(android.graphics.Color.parseColor(clean)) }.getOrDefault(fallback)
 }
 
+private val SHORT_CLOCK_FORMATTER: ThreadLocal<SimpleDateFormat> = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+}
+
 private fun formatShortClock(tsMs: Long): String {
     if (tsMs <= 0L) return ""
     return runCatching {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(tsMs))
+        SHORT_CLOCK_FORMATTER.get()?.format(Date(tsMs)).orEmpty()
     }.getOrDefault("")
 }
 
@@ -270,6 +276,8 @@ fun ModernRoomChatSheet(
     var hasPerformedInitialScroll by remember { mutableStateOf(false) }
     val latestMessageKey = messages.lastOrNull()?.id
     var previousLatestKey by remember { mutableStateOf<String?>(null) }
+    var freshlySentAnimIds by remember(sheetTestTag) { mutableStateOf<Set<String>>(emptySet()) }
+    val completedSendAnimIds = remember(sheetTestTag) { HashSet<String>() }
     val isFeedFingerDownRef = remember(sheetTestTag) { booleanArrayOf(false) }
     val lastFeedTouchMsRef = remember(sheetTestTag) { longArrayOf(0L) }
     val isUserInteractingWithFeed: () -> Boolean = remember(sheetTestTag, listState) {
@@ -314,17 +322,17 @@ fun ModernRoomChatSheet(
         if (messages.isEmpty() || hasPerformedInitialScroll) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
         val alreadyAtBottom = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-        if (!alreadyAtBottom && !listState.isScrollInProgress) {
+        if (!alreadyAtBottom && !isUserInteractingWithFeed()) {
             listState.scrollToItem(0, 0)
         }
         unseenWhileScrolledCount = 0
         latestUnreadPreview = null
-        wasNearBottom = true
+        wasNearBottom = !isUserInteractingWithFeed() || isNearBottom
         previousLatestKey = messages.lastOrNull()?.id
         hasPerformedInitialScroll = true
     }
 
-    LaunchedEffect(showQuickTray) {
+    LaunchedEffect(Unit) {
         val strictBottomPx = with(density) { 32.dp.roundToPx() }
         val minViewportDeltaPx = with(density) { 28.dp.roundToPx() }
         var previousViewportEnd: Int? = null
@@ -358,10 +366,26 @@ fun ModernRoomChatSheet(
         if (prevKey == null || latest.id == prevKey) return@LaunchedEffect
 
         if (latest.senderUid == currentUserId && currentUserId.isNotBlank()) {
-            unseenWhileScrolledCount = 0
-            latestUnreadPreview = null
-            wasNearBottom = true
-            listState.scrollToTrueBottomReversed(animated = true, cancelOngoing = true)
+            if (latest.id.isNotBlank() && latest.id !in completedSendAnimIds) {
+                val updated = LinkedHashSet<String>(freshlySentAnimIds.size + 1)
+                updated.addAll(freshlySentAnimIds)
+                updated.add(latest.id)
+                while (updated.size > 6) {
+                    val iter = updated.iterator()
+                    if (iter.hasNext()) { iter.next(); iter.remove() }
+                }
+                freshlySentAnimIds = updated
+            }
+            if (!isFeedFingerDownRef[0]) {
+                unseenWhileScrolledCount = 0
+                latestUnreadPreview = null
+                wasNearBottom = true
+                listState.scrollToTrueBottomReversed(
+                    animated = true,
+                    cancelOngoing = true,
+                    shouldAbort = { isFeedFingerDownRef[0] }
+                )
+            }
         } else if (!isUserInteractingWithFeed() && (isNearBottom || wasNearBottom)) {
             unseenWhileScrolledCount = 0
             latestUnreadPreview = null
@@ -406,10 +430,23 @@ fun ModernRoomChatSheet(
         onDismiss()
     }
 
+    val sendRecoilAnim = remember { Animatable(1f) }
+    val sendLiftAnim = remember { Animatable(0f) }
+
     fun sendNow(overrideText: String? = null) {
         val clean = (overrideText ?: draft).trim()
         if (clean.isEmpty()) return
         FeedbackManager.playMessageSent()
+        scope.launch {
+            sendRecoilAnim.snapTo(1f)
+            sendRecoilAnim.animateTo(0.88f, tween(50, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            sendRecoilAnim.animateTo(1f, spring(dampingRatio = 0.56f, stiffness = 560f))
+        }
+        scope.launch {
+            sendLiftAnim.snapTo(0f)
+            sendLiftAnim.animateTo(1f, tween(95, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            sendLiftAnim.animateTo(0f, tween(145, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+        }
         onSendMessage(clean)
         onClearTyping()
         if (overrideText == null) {
@@ -418,7 +455,13 @@ fun ModernRoomChatSheet(
         unseenWhileScrolledCount = 0
         latestUnreadPreview = null
         wasNearBottom = true
-        scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
+        scope.launch {
+            listState.scrollToTrueBottomReversed(
+                animated = true,
+                cancelOngoing = true,
+                shouldAbort = { isFeedFingerDownRef[0] }
+            )
+        }
     }
 
     BackHandler(enabled = true) { dismissClean() }
@@ -454,7 +497,7 @@ fun ModernRoomChatSheet(
     val hairlineColor = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.hairline.copy(alpha = 0.6f)
     val topHighlight = if (colors.isDark) Color.White.copy(alpha = 0.14f) else colors.primary.copy(alpha = 0.12f)
     val canSend = draft.trim().isNotEmpty()
-    val sendScale by animateFloatAsState(
+    val sendScaleState = animateFloatAsState(
         targetValue = if (canSend) 1f else 0.90f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "modern_send_scale"
@@ -703,8 +746,18 @@ fun ModernRoomChatSheet(
                                             contentAlignment = Alignment.Center
                                         ) {
                                             if (member.photoUrl.isNotBlank()) {
+                                                val avatarPx = remember(density) { with(density) { 20.dp.roundToPx() } }
+                                                val avatarContext = view.context
+                                                val avatarRequest = remember(avatarContext, member.photoUrl, avatarPx) {
+                                                    ImageRequest.Builder(avatarContext)
+                                                        .data(member.photoUrl)
+                                                        .size(avatarPx, avatarPx)
+                                                        .precision(Precision.INEXACT)
+                                                        .crossfade(false)
+                                                        .build()
+                                                }
                                                 AsyncImage(
-                                                    model = member.photoUrl,
+                                                    model = avatarRequest,
                                                     contentDescription = member.displayName,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.matchParentSize()
@@ -768,6 +821,7 @@ fun ModernRoomChatSheet(
                             )
                         }
                     } else {
+                        com.example.ui.components.ProvideGentleVerticalScrollSlop {
                         LazyColumn(
                             state = listState,
                             reverseLayout = true,
@@ -816,6 +870,8 @@ fun ModernRoomChatSheet(
                                         kotlin.math.abs(newer.timestampMs - msg.timestampMs) <= MESSAGE_GROUP_WINDOW_MS)
                                 val topGap = if (sameAsOlder) 3.dp else 10.dp
                                 val isMine = currentUserId.isNotBlank() && msg.senderUid == currentUserId
+                                val isFreshOwnSend = isMine && msg.id.isNotBlank() &&
+                                    msg.id in freshlySentAnimIds && msg.id !in completedSendAnimIds
 
                                 Box(modifier = Modifier.padding(top = topGap)) {
                                     if (msg.isSystem) {
@@ -847,6 +903,13 @@ fun ModernRoomChatSheet(
                                             showHeaderAndAvatar = !sameAsOlder,
                                             isGroupedBelow = sameAsNewer,
                                             isSelectedForMenu = actionTarget?.first?.id == msg.id,
+                                            shouldAnimateSendEntrance = isFreshOwnSend,
+                                            onSendEntranceFinished = { completedId ->
+                                                completedSendAnimIds.add(completedId)
+                                                if (completedId in freshlySentAnimIds) {
+                                                    freshlySentAnimIds = freshlySentAnimIds - completedId
+                                                }
+                                            },
                                             onTapReply = onMessageTapForReply,
                                             onLongPress = { targetMsg, bounds ->
                                                 actionTarget = targetMsg to bounds
@@ -855,6 +918,7 @@ fun ModernRoomChatSheet(
                                     }
                                 }
                             }
+                        }
                         }
                     }
 
@@ -1113,13 +1177,15 @@ fun ModernRoomChatSheet(
                         }
                     }
 
+                    val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
                     IconButton(
                         onClick = { sendNow() },
                         enabled = canSend,
                         modifier = Modifier
                             .graphicsLayer {
-                                scaleX = sendScale
-                                scaleY = sendScale
+                                val s = sendScaleState.value * sendRecoilAnim.value
+                                scaleX = s
+                                scaleY = s
                             }
                             .testTag("${sheetTestTag}_send")
                     ) {
@@ -1142,7 +1208,18 @@ fun ModernRoomChatSheet(
                                 imageVector = Icons.AutoMirrored.Rounded.Send,
                                 contentDescription = "Send message",
                                 tint = if (canSend) colors.onPrimary else colors.textSecondary.copy(alpha = 0.45f),
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .graphicsLayer {
+                                        val lift = sendLiftAnim.value
+                                        val dir = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) -1f else 1f
+                                        translationX = 4.dp.toPx() * lift * dir
+                                        translationY = -4.dp.toPx() * lift
+                                        val iconScale = 1f + 0.12f * lift
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                        rotationZ = -8f * lift * dir
+                                    }
                             )
                         }
                     }
@@ -1255,14 +1332,46 @@ private fun ModernRoomBubbleRow(
     showHeaderAndAvatar: Boolean,
     isGroupedBelow: Boolean,
     isSelectedForMenu: Boolean = false,
+    shouldAnimateSendEntrance: Boolean = false,
+    onSendEntranceFinished: (String) -> Unit = {},
     onTapReply: ((ModernRoomChatMessage) -> Unit)?,
     onLongPress: ((ModernRoomChatMessage, Rect?) -> Unit)? = null
 ) {
     val colors = MorganTheme.colors
+    val density = LocalDensity.current
     val senderAccent = parseAccentColor(message.accentColorHex, colors.primary)
     val timeLabel = remember(message.timestampMs) { formatShortClock(message.timestampMs) }
     var bubbleBoundsRef = remember(message.id) { arrayOfNulls<Rect>(1) }
-    val selectionScale by animateFloatAsState(
+    val reducedMotion = com.example.ui.theme.LocalReducedMotion.current
+    val latestOnSendFinished by rememberUpdatedState(onSendEntranceFinished)
+    val shouldRunSendEntrance = remember(message.id) { shouldAnimateSendEntrance && !reducedMotion }
+    var isSendEntranceActive by remember(message.id) { mutableStateOf(shouldRunSendEntrance) }
+    val sendEnterAnim = if (shouldRunSendEntrance) {
+        val anim = remember(message.id) { Animatable(0f) }
+        LaunchedEffect(message.id) {
+            try {
+                if (anim.value < 1f) {
+                    anim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = 230,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                        )
+                    )
+                }
+            } finally {
+                isSendEntranceActive = false
+                latestOnSendFinished(message.id)
+            }
+        }
+        anim
+    } else {
+        null
+    }
+    val sendStartOffsetPx = remember(density, shouldRunSendEntrance) {
+        if (shouldRunSendEntrance) with(density) { 22.dp.toPx() } else 0f
+    }
+    val selectionScaleState = animateFloatAsState(
         targetValue = if (isSelectedForMenu) 1.02f else 1f,
         animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
         label = "room_msg_menu_scale"
@@ -1291,15 +1400,24 @@ private fun ModernRoomBubbleRow(
 
     val outgoingBg = colors.primary.copy(alpha = if (colors.isDark) 0.28f else 0.16f)
     val incomingBg = if (colors.isDark) Color.White.copy(alpha = 0.065f) else colors.surfaceElevated
+    val needsLayer = (isSendEntranceActive && sendEnterAnim != null) || isSelectedForMenu
+    val context = LocalContext.current
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (isSelectedForMenu) {
+                if (needsLayer) {
                     Modifier.graphicsLayer {
-                        scaleX = selectionScale
-                        scaleY = selectionScale
+                        val p = if (isSendEntranceActive && sendEnterAnim != null) sendEnterAnim.value else 1f
+                        val inv = 1f - p
+                        translationY = sendStartOffsetPx * inv
+                        val enterS = 0.94f + 0.06f * p
+                        val s = enterS * selectionScaleState.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = if (isSendEntranceActive && sendEnterAnim != null) (p * 1.15f).coerceIn(0f, 1f) else 1f
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (isMine) 0.92f else 0.08f, 1f)
                     }
                 } else {
                     Modifier
@@ -1320,8 +1438,17 @@ private fun ModernRoomBubbleRow(
                     contentAlignment = Alignment.Center
                 ) {
                     if (message.photoUrl.isNotBlank()) {
+                        val avatarPx = remember(density) { with(density) { 24.dp.roundToPx() } }
+                        val avatarRequest = remember(context, message.photoUrl, avatarPx) {
+                            ImageRequest.Builder(context)
+                                .data(message.photoUrl)
+                                .size(avatarPx, avatarPx)
+                                .precision(Precision.INEXACT)
+                                .crossfade(false)
+                                .build()
+                        }
                         AsyncImage(
-                            model = message.photoUrl,
+                            model = avatarRequest,
                             contentDescription = message.senderName,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.matchParentSize()
@@ -1362,8 +1489,6 @@ private fun ModernRoomBubbleRow(
                 )
             }
 
-            val context = LocalContext.current
-            val density = LocalDensity.current
             val gifWidthPx = remember(density) { with(density) { 196.dp.roundToPx() } }
             val gifHeightPx = remember(density) { with(density) { 148.dp.roundToPx() } }
             val gifImageLoader = rememberMorganGifImageLoader()

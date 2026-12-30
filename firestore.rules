@@ -147,6 +147,8 @@ service cloud.firestore {
       match /sessions/{sessionId} {
         allow read: if isSignedIn() && (request.auth.uid == uid || isInspector());
         allow create: if isSignedIn() && request.auth.uid == uid && noSecrets(request.resource.data);
+        allow update: if isSignedIn() && request.auth.uid == uid && noSecrets(request.resource.data);
+        allow delete: if isSignedIn() && request.auth.uid == uid;
       }
 
       match /locations/{locId} {
@@ -485,6 +487,23 @@ service cloud.firestore {
         resource.data.recordedByUid == request.auth.uid ||
         isSuperAdmin()
       );
+    }
+
+    match /notificationSchedules/{scheduleId} {
+      allow read: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && noSecrets(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /notificationConfig/{configId} {
+      allow read: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && noSecrets(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /notificationLogs/{logId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
     }
   }
 }

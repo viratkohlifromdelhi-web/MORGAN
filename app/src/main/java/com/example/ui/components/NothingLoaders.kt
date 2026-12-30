@@ -194,7 +194,7 @@ fun NothingSeekSlider(
                     if (!enabled) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val touchSlop = viewConfiguration.touchSlop
+                        val touchSlop = maxOf(viewConfiguration.touchSlop, 8.dp.toPx())
                         var draggingHorizontal = false
                         var released = false
                         while (true) {
@@ -202,19 +202,23 @@ fun NothingSeekSlider(
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
                                 released = true
-                                if (!draggingHorizontal && !change.isConsumed) {
+                                val moveDist = (change.position - down.position).getDistance()
+                                if (!draggingHorizontal && !change.isConsumed && moveDist <= touchSlop * 1.25f) {
                                     onSeek((change.position.x / trackWidthPx).coerceIn(0f, 1f))
                                 }
                                 break
                             }
+                            if (!draggingHorizontal && change.isConsumed) return@awaitEachGesture
                             val dx = change.position.x - down.position.x
                             val dy = change.position.y - down.position.y
                             if (!draggingHorizontal) {
-                                if (abs(dy) >= touchSlop && abs(dy) >= abs(dx)) {
-                                    // Yield immediately to parent vertical scroll.
+                                val absDx = abs(dx)
+                                val absDy = abs(dy)
+                                if (absDy >= touchSlop * 0.4f && absDy >= absDx * 0.65f) {
+                                    // Yield immediately to parent vertical scroll with zero consume.
                                     return@awaitEachGesture
                                 }
-                                if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.35f) {
+                                if (absDx > touchSlop * 1.5f && absDy < touchSlop * 0.65f && absDx > absDy * 2.4f) {
                                     draggingHorizontal = true
                                 }
                             }
