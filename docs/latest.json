@@ -1,14 +1,23 @@
 {
-  "versionCode": 168,
-  "versionName": "2.39",
-  "fileName": "Morgan-v2.39-b168.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.39-168/Morgan-v2.39-b168.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.39-168/Morgan-v2.39-b168.apk",
+  "versionCode": 171,
+  "versionName": "2.42",
+  "fileName": "Morgan-v2.42-b171.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.42-171/Morgan-v2.42-b171.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.42-171/Morgan-v2.42-b171.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "merge: v2.39 (Build 168) — Dynamic Arena, slow scroll fix, WhatsApp header actions, bare typing indicator, Link Previews & upgraded tap/send SFX",
-  "publishedAt": "2026-12-30T15:29:14Z",
-  "publishedAtIst": "30 Dec 2026, 08:59 PM IST",
+  "releaseNotes": "ci: add GitHub Actions workflow to deploy Supabase functions",
+  "publishedAt": "2026-12-30T19:59:53Z",
+  "publishedAtIst": "31 Dec 2026, 01:29 AM IST",
   "history": [
+    {
+      "versionName": "2.42",
+      "versionCode": 171,
+      "fileName": "Morgan-v2.42-b171.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.42-171/Morgan-v2.42-b171.apk",
+      "timestampIso": "2026-12-30T19:59:53Z",
+      "timestampIst": "31 Dec 2026, 01:29 AM IST",
+      "summary": "ci: add GitHub Actions workflow to deploy Supabase functions"
+    },
     {
       "versionName": "2.39",
       "versionCode": 168,
@@ -269,15 +278,6 @@
       "timestampIso": "2026-12-16T09:39:35Z",
       "timestampIst": "16 Dec 2026, 03:09 PM IST",
       "summary": "feat: add build tags to release APKs, improve splash screen handling, and update web documentation cache policies"
-    },
-    {
-      "versionName": "2.16",
-      "versionCode": 119,
-      "fileName": "Morgan-v2.16-b119.apk",
-      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-119/Morgan-v2.16-b119.apk",
-      "timestampIso": "2026-12-16T07:54:25Z",
-      "timestampIst": "16 Dec 2026, 01:24 PM IST",
-      "summary": "feat(dj): improve audio stream resolution and cache eviction\n\nEnhance music playback reliability by adding playlist stream url detection, updating default volume levels, refining error recovery with improved disk cache eviction for Vault MP3s, and updating UI icon imports."
     }
   ]
 }
