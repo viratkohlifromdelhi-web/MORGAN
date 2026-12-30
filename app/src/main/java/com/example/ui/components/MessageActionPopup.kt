@@ -160,13 +160,22 @@ fun MessageActionPopup(
     onDeleteForMe: (() -> Unit)? = null,
     onDeleteForEveryone: (() -> Unit)? = null,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    useRootInsets: Boolean = true
 ) {
     if (visible) {
         BackHandler(onBack = onDismiss)
     }
 
-    val scrimAlpha = if (isLight) 0.14f else 0.28f
+    val hasAnyActionsOrDelete = actions.isNotEmpty() ||
+        (showDeleteSection && (onDeleteForMe != null || onDeleteForEveryone != null))
+    val isReactionsOnly = !hasAnyActionsOrDelete
+    val scrimAlpha = when {
+        isReactionsOnly && isLight -> 0.06f
+        isReactionsOnly -> 0.16f
+        isLight -> 0.14f
+        else -> 0.28f
+    }
     val scrimColor = Color.Black.copy(alpha = scrimAlpha)
     val surfaceColor = when {
         isNothing && isLight -> NothingLightTokens.surfaceCard
@@ -212,9 +221,11 @@ fun MessageActionPopup(
         }
     }
     val effectiveKey = if (visible) itemKey else lastKey
+    val hasReactionPillOuter = showReactions && onReact != null && quickEmojis.isNotEmpty()
+    val hasPopupContent = hasReactionPillOuter || hasAnyActionsOrDelete
 
     AnimatedVisibility(
-        visible = visible,
+        visible = visible && hasPopupContent,
         enter = fadeIn(tween(130)),
         exit = fadeOut(tween(120)),
         modifier = modifier
@@ -250,8 +261,16 @@ fun MessageActionPopup(
             )
         }
 
-        val topInsetPx = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density)
-        val bottomInsetPx = WindowInsets.navigationBars.union(WindowInsets.ime).getBottom(density)
+        val topInsetPx = if (useRootInsets) {
+            WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density)
+        } else {
+            0
+        }
+        val bottomInsetPx = if (useRootInsets) {
+            WindowInsets.navigationBars.union(WindowInsets.ime).getBottom(density)
+        } else {
+            0
+        }
 
         BoxWithConstraints(
             modifier = Modifier

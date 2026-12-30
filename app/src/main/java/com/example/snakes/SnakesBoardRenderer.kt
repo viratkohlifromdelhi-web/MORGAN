@@ -2193,3 +2193,68 @@ object SnakesBoardCache {
         )
     }
 }
+
+/**
+ * Renders roomSeed-generated Snakes & Ladders Dynamic Arena special event tiles
+ * (`SPRINT_3`, `FREE_SHIELD`, `EXTRA_ROLL`, `WILDCARD`) cleanly over the cached static board.
+ */
+fun DrawScope.drawSnakesSpecialTileBadges(
+    specialTiles: Map<Int, String>,
+    boardSizePx: Float,
+    gridSize: Int,
+    pulse: Float = 0.5f
+) {
+    if (specialTiles.isEmpty() || boardSizePx <= 0f) return
+    val g = if (gridSize == 8) 8 else 10
+    val cell = boardSizePx / g.toFloat()
+    val maxSq = g * g
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        textSize = (cell * 0.25f).coerceIn(9.5f, 20f)
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    }
+
+    specialTiles.forEach { (sq, wire) ->
+        if (sq !in 2 until maxSq) return@forEach
+        val type = com.example.ludo.SnakesSpecialTileType.fromWire(wire) ?: return@forEach
+        val center = SnakesBoardGeometry.squareCenterPx(sq, boardSizePx, g)
+        val badgeColor = when (type) {
+            com.example.ludo.SnakesSpecialTileType.SPRINT_3 -> Color(0xFFF59E0B)
+            com.example.ludo.SnakesSpecialTileType.FREE_SHIELD -> Color(0xFF0891B2)
+            com.example.ludo.SnakesSpecialTileType.EXTRA_ROLL -> Color(0xFFD71921)
+            com.example.ludo.SnakesSpecialTileType.WILDCARD -> Color(0xFF7C3AED)
+        }
+        val label = when (type) {
+            com.example.ludo.SnakesSpecialTileType.SPRINT_3 -> "+3"
+            com.example.ludo.SnakesSpecialTileType.FREE_SHIELD -> "🛡"
+            com.example.ludo.SnakesSpecialTileType.EXTRA_ROLL -> "+1"
+            com.example.ludo.SnakesSpecialTileType.WILDCARD -> "?"
+        }
+        val cy = center.y + cell * 0.08f
+        val r = cell * (0.28f + 0.03f * pulse)
+        drawCircle(
+            color = badgeColor.copy(alpha = 0.22f + 0.14f * pulse),
+            radius = r * 1.28f,
+            center = Offset(center.x, cy)
+        )
+        drawCircle(
+            color = badgeColor,
+            radius = r,
+            center = Offset(center.x, cy)
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.88f),
+            radius = r,
+            center = Offset(center.x, cy),
+            style = Stroke(width = (cell * 0.034f).coerceAtLeast(1.1f))
+        )
+        drawContext.canvas.nativeCanvas.drawText(
+            label,
+            center.x,
+            cy + cell * 0.09f,
+            textPaint
+        )
+    }
+}
+

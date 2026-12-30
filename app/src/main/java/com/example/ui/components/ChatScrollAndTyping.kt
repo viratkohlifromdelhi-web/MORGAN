@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -41,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -95,9 +97,10 @@ fun LazyListState.isItemHalfVisible(itemKey: Any): Boolean {
 suspend fun LazyListState.scrollToTrueBottomReversed(
     animated: Boolean,
     quietMotion: Boolean = false,
+    cancelOngoing: Boolean = false,
     shouldAbort: () -> Boolean = { false }
 ) {
-    if (layoutInfo.totalItemsCount <= 0 || shouldAbort() || isScrollInProgress) return
+    if (layoutInfo.totalItemsCount <= 0 || shouldAbort() || (!cancelOngoing && isScrollInProgress)) return
     if (animated && !quietMotion) {
         if (firstVisibleItemIndex > 18) {
             scrollToItem(index = 18, scrollOffset = 0)
@@ -162,9 +165,11 @@ fun formatDockedTypingLabel(members: List<DockedTypingMember>): String {
 }
 
 /**
- * Compact translucent floating typing pill docked directly ABOVE the composer bar
- * (outside the `LazyColumn` scroll viewport) whenever someone is typing and the
- * inline typing bubble inside the feed is scrolled out of view.
+ * Ultra-compact, bare typing indicator (dots + tiny subtle optional label) floating transparently
+ * over the chat feed canvas with zero rectangular slab, card, border, shadow, or layout jump.
+ *
+ * Uses `graphicsLayer` alpha/translation animation so appearing/disappearing never shifts the
+ * `LazyColumn` viewport or flashes behind newly sent messages.
  */
 @Composable
 fun DockedTypingIndicatorPill(
@@ -187,81 +192,49 @@ fun DockedTypingIndicatorPill(
         )
         return
     }
-    val isDark = colors.isDark
-    val containerColor = colors.surface.copy(alpha = if (isDark) 0.92f else 0.95f)
-    val borderColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
-    val displayLabel = labelOverride?.takeIf { it.isNotBlank() } ?: formatDockedTypingLabel(members)
+    val rawLabel = labelOverride?.takeIf { it.isNotBlank() } ?: formatDockedTypingLabel(members)
+    val retainedLabel = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(rawLabel) }
+    if (rawLabel.isNotBlank()) {
+        retainedLabel.value = rawLabel
+    }
+    val displayLabel = if (rawLabel.isNotBlank()) rawLabel else retainedLabel.value
+    val isShown = visible && displayLabel.isNotBlank()
+    val alphaAnim by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isShown) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isShown) 150 else 120),
+        label = "bare_typing_alpha"
+    )
+    if (!isShown && alphaAnim <= 0.01f) return
 
-    AnimatedVisibility(
-        visible = visible && displayLabel.isNotBlank(),
-        enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
-        exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
-    ) {
-        Surface(
-            onClick = onClick,
-            shape = CircleShape,
-            color = containerColor,
-            border = BorderStroke(0.9.dp, borderColor),
-            shadowElevation = 4.dp,
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag(testTag)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(start = 7.dp, end = 12.dp, top = 5.dp, bottom = 5.dp)
-            ) {
-                val avatars = members.take(2)
-                if (avatars.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
-                        avatars.forEach { member ->
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.primaryContainer)
-                                    .border(1.2.dp, containerColor, CircleShape)
-                            ) {
-                                if (member.photoUrl.isNotBlank()) {
-                                    AsyncImage(
-                                        model = member.photoUrl,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.matchParentSize()
-                                    )
-                                } else {
-                                    val initial = member.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-                                    Text(
-                                        text = initial,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = colors.primary
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                AnimatedDockedTypingDots(dotColor = MaterialTheme.colorScheme.primary)
-                Text(
-                    text = displayLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = com.example.ui.theme.GeistSansFontFamily,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 190.dp)
-                )
+            .graphicsLayer {
+                alpha = alphaAnim
+                translationY = (1f - alphaAnim) * 4.dp.toPx()
             }
-        }
+            .clip(CircleShape)
+            .then(
+                if (isShown) Modifier.clickable(onClick = onClick) else Modifier
+            )
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .testTag(testTag)
+    ) {
+        AnimatedDockedTypingDots(dotColor = colors.textSecondary.copy(alpha = 0.9f))
+        Text(
+            text = displayLabel,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = com.example.ui.theme.GeistSansFontFamily,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = colors.textSecondary.copy(alpha = 0.85f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 190.dp)
+        )
     }
 }
 

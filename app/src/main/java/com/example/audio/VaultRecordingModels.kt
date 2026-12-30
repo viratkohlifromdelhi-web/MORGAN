@@ -267,6 +267,7 @@ fun sanitizeAudioFileName(
         .takeIf { it in ALLOWED_AUDIO_EXTENSIONS }
         ?: "m4a"
     val baseInput = rawTitle
+        .replace(Regex("""(?:\.\./|\.\.\\)+"""), " ")
         .replace(Regex("""(?i)\.(?:m4a|aac|wav|mp4|mp3|ogg|flac)$"""), "")
         .replace("..", " ")
         .replace(ILLEGAL_FILENAME_CHARS, " ")

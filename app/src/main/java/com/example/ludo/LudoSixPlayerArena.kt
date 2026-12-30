@@ -84,11 +84,45 @@ internal fun LudoSixPlayerArenaContent(
     statusTickerContent: @Composable () -> Unit,
     instantTapMove: Boolean = false,
     showColorblindShapes: Boolean = boardState.meta?.effectiveRules?.colorblindShapes ?: false,
+    onActivateReadyCard: () -> Unit = {},
+    onChooseTwinDie: (Int) -> Unit = {},
+    onApplyNudge: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val anchorSeat = (mySeat ?: 0).mod(6)
     val tokensToWin = boardState.meta?.effectiveRules?.tokensPerPlayer ?: LudoEngine.TOKENS_PER_SEAT
     val homeStep = LudoEngine.SIX_HOME_STEP
+    val localUid = boardState.playerBySeat(anchorSeat)?.uid.orEmpty()
+    val localCard = LudoTacticalCard.fromWire(game.readyCard[localUid])
+    val isLocalTurn = mySeat != null && game.turnSeat == mySeat && !isMatchFinished
+    val localInEndgame = mySeat != null && LudoEngine.isInEndgame(game.tokens, mySeat, isSixPlayer = true)
+    val localHasYard = mySeat != null && game.tokensForSeat(mySeat).any { it == LudoEngine.BASE_STEP }
+    val localNudgeArmed = isLocalTurn &&
+        game.phase == LudoGamePhase.MOVE &&
+        localCard == LudoTacticalCard.TACTICAL_NUDGE &&
+        !game.nudgeAppliedThisTurn &&
+        !localInEndgame &&
+        game.diceValue in 1..6
+    val canNudgeMinus = remember(localNudgeArmed, game.diceValue, game.tokens, mySeat) {
+        if (!localNudgeArmed || mySeat == null) false
+        else game.tokensForSeat(mySeat).any { step ->
+            step >= LudoEngine.START_STEP &&
+                LudoDiceRng.validateTacticalNudgeTarget(step, game.diceValue, -1, homeStep) != null
+        }
+    }
+    val canNudgePlus = remember(localNudgeArmed, game.diceValue, game.tokens, mySeat) {
+        if (!localNudgeArmed || mySeat == null) false
+        else game.tokensForSeat(mySeat).any { step ->
+            step >= LudoEngine.START_STEP &&
+                LudoDiceRng.validateTacticalNudgeTarget(step, game.diceValue, 1, homeStep) != null
+        }
+    }
+    val canActivateCard = when (localCard) {
+        LudoTacticalCard.TWIN_DICE -> isLocalTurn && game.phase == LudoGamePhase.ROLL && game.pendingTwinDice.isEmpty() && !game.usedCardThisTurn && !localInEndgame
+        LudoTacticalCard.REVENGE_DEPLOY -> isLocalTurn && game.phase == LudoGamePhase.ROLL && localHasYard && !game.usedCardThisTurn && !localInEndgame
+        LudoTacticalCard.TACTICAL_NUDGE -> localNudgeArmed
+        null -> false
+    }
 
     // Clockwise from Bottom (6 o'clock = anchorSeat):
     // +0 = 6 o'clock (Bottom Center — local player)
@@ -180,6 +214,8 @@ internal fun LudoSixPlayerArenaContent(
                     isActiveTurn = game.turnSeat == seatIdx && !isMatchFinished,
                     isMe = mySeat == seatIdx,
                     isInVoice = isInVoice,
+                    momentumPercent = player?.let { game.momentum[it.uid] } ?: 0,
+                    hasReadyCard = player != null && !game.readyCard[player.uid].isNullOrBlank(),
                     canTapPlayer = player != null && !player.isLeft && player.uid != effectiveUid,
                     onTapPlayer = { if (player != null) onTapPlayer(player) },
                     modifier = Modifier.weight(1f)
@@ -222,6 +258,52 @@ internal fun LudoSixPlayerArenaContent(
             )
         }
 
+        // Tactical Card Action Pill & TwinDiceWell (only visible when ready or choosing twin die)
+        if ((localCard != null && !localInEndgame) || (isLocalTurn && game.pendingTwinDice.size == 2)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = maxHudWidth)
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isLocalTurn && game.pendingTwinDice.size == 2 && mySeat != null) {
+                    val disabled = game.pendingTwinDice.indices.filter { idx ->
+                        val dieVal = game.pendingTwinDice[idx]
+                        game.tokensForSeat(mySeat).none { st ->
+                            st >= LudoEngine.START_STEP &&
+                                LudoDiceRng.canUseTwinDiceForFinish(st, dieVal, homeStep)
+                        } && game.tokensForSeat(mySeat).none { st -> st == LudoEngine.BASE_STEP && dieVal == 6 }
+                    }.toSet()
+                    val seatPal = boardTheme.seatPalette(mySeat)
+                    TwinDiceWell(
+                        pendingTwinDice = game.pendingTwinDice,
+                        accentColor = seatPal.primary,
+                        accentHighlight = seatPal.highlight,
+                        accentDark = seatPal.dark,
+                        disabledIndices = disabled,
+                        onDieTapped = { _, die -> onChooseTwinDie(die) }
+                    )
+                } else if (localCard != null) {
+                    val pillText = when (localCard) {
+                        LudoTacticalCard.TWIN_DICE -> "🎲 ${localCard.shortPill}"
+                        LudoTacticalCard.TACTICAL_NUDGE -> localCard.shortPill
+                        LudoTacticalCard.REVENGE_DEPLOY -> "🚀 ${localCard.shortPill}"
+                    }
+                    TacticalCardActionPill(
+                        cardPillLabel = pillText,
+                        isEnabled = canActivateCard,
+                        isNudgeArmed = localNudgeArmed,
+                        canNudgeMinus = canNudgeMinus,
+                        canNudgePlus = canNudgePlus,
+                        onActivateCard = onActivateReadyCard,
+                        onNudgeDelta = onApplyNudge
+                    )
+                }
+            }
+        }
+
         // Bottom 3 compact pills + rollable dice dock (8 o'clock, 6 o'clock local + dice, 4 o'clock)
         Row(
             modifier = Modifier
@@ -241,6 +323,8 @@ internal fun LudoSixPlayerArenaContent(
                 isActiveTurn = game.turnSeat == bottomLeftSeat && !isMatchFinished,
                 isMe = mySeat == bottomLeftSeat,
                 isInVoice = isInVoice,
+                momentumPercent = leftPlayer?.let { game.momentum[it.uid] } ?: 0,
+                hasReadyCard = leftPlayer != null && !game.readyCard[leftPlayer.uid].isNullOrBlank(),
                 canTapPlayer = leftPlayer != null && !leftPlayer.isLeft && leftPlayer.uid != effectiveUid,
                 onTapPlayer = { if (leftPlayer != null) onTapPlayer(leftPlayer) },
                 modifier = Modifier.weight(1f)
@@ -341,6 +425,8 @@ internal fun LudoSixPlayerArenaContent(
                 isActiveTurn = game.turnSeat == bottomRightSeat && !isMatchFinished,
                 isMe = mySeat == bottomRightSeat,
                 isInVoice = isInVoice,
+                momentumPercent = rightPlayer?.let { game.momentum[it.uid] } ?: 0,
+                hasReadyCard = rightPlayer != null && !game.readyCard[rightPlayer.uid].isNullOrBlank(),
                 canTapPlayer = rightPlayer != null && !rightPlayer.isLeft && rightPlayer.uid != effectiveUid,
                 onTapPlayer = { if (rightPlayer != null) onTapPlayer(rightPlayer) },
                 modifier = Modifier.weight(1f)
@@ -359,6 +445,8 @@ private fun HexPlayerCompactPill(
     isActiveTurn: Boolean,
     isMe: Boolean,
     isInVoice: Boolean,
+    momentumPercent: Int = 0,
+    hasReadyCard: Boolean = false,
     canTapPlayer: Boolean,
     onTapPlayer: () -> Unit,
     modifier: Modifier = Modifier
@@ -368,6 +456,7 @@ private fun HexPlayerCompactPill(
         return
     }
     val colors = MorganTheme.colors
+    val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
     val isLightCard = colors.isNothing && !colors.isDark
     val pal = boardTheme.seatPalette(seatIdx)
     val isLeft = player.isLeft
@@ -425,10 +514,22 @@ private fun HexPlayerCompactPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Box(modifier = Modifier.size(28.dp)) {
+            Box(modifier = Modifier.size(30.dp)) {
+                if (!isLeft && (momentumPercent > 0 || hasReadyCard)) {
+                    androidx.compose.foundation.Canvas(modifier = Modifier.matchParentSize()) {
+                        drawMomentumGaugeArc(
+                            momentumPercent = momentumPercent,
+                            hasReadyCard = hasReadyCard,
+                            accentColor = pal.primary,
+                            trackColor = tokens.hairline.copy(alpha = 0.45f),
+                            readyGlowColor = tokens.nothingRed,
+                            strokeWidthPx = 2.dp.toPx()
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
+                        .size(24.dp)
                         .align(Alignment.Center)
                         .clip(CircleShape)
                         .background(pal.primary.copy(alpha = if (isLeft) 0.25f else 0.85f)),
@@ -437,7 +538,17 @@ private fun HexPlayerCompactPill(
                     UserAvatar(
                         name = player.displayName.ifBlank { player.username },
                         photoUrl = player.photoUrl,
-                        size = 24.dp
+                        size = 22.dp
+                    )
+                }
+                if (hasReadyCard && !isLeft) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(tokens.nothingRed)
+                            .border(1.dp, Color.White, CircleShape)
                     )
                 }
                 if (!isLeft) {

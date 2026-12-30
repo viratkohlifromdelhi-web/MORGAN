@@ -920,49 +920,55 @@ fun GlyphMatrixPreviewStrip(
                     var totalDy = 0f
                     var dragIntent = 0 // 0 = undecided, 1 = horizontal mode swipe, -1 = vertical scroll
                     val slop = viewConfiguration.touchSlop
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        val delta = change.positionChange()
-                        totalDx += delta.x
-                        totalDy += delta.y
-                        val absDx = abs(totalDx)
-                        val absDy = abs(totalDy)
-                        if (dragIntent == 0) {
-                            if (absDy >= slop && absDy >= absDx) {
-                                // Yield immediately — NEVER consume vertical scroll events!
-                                dragIntent = -1
-                                break
-                            }
-                            if (absDx > slop && absDx > absDy * 1.35f) {
-                                dragIntent = 1
-                                isDragging = 1
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if (change.isConsumed && dragIntent == 0) break
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            val absDx = abs(totalDx)
+                            val absDy = abs(totalDy)
+                            if (dragIntent == 0) {
+                                if (absDy >= slop * 0.5f && absDy >= absDx * 0.8f) {
+                                    // Yield immediately — NEVER consume vertical scroll events!
+                                    dragIntent = -1
+                                    return@awaitEachGesture
+                                }
+                                if (absDx > slop * 1.35f && absDy < slop * 0.75f && absDx > absDy * 2.2f) {
+                                    dragIntent = 1
+                                    isDragging = 1
+                                    change.consume()
+                                }
+                            } else if (dragIntent == 1) {
                                 change.consume()
                             }
-                        } else if (dragIntent == 1) {
-                            change.consume()
                         }
-                    }
-                    if (dragIntent == 1) {
-                        isDragging = 0
-                        val swipeThreshold = maxOf(slop * 2.5f, 36f)
-                        if (abs(totalDx) >= swipeThreshold) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (greetingActive) {
-                                greetingDismissed = true
-                                nowTickMs = System.currentTimeMillis()
+                        if (dragIntent == 1) {
+                            val swipeThreshold = maxOf(slop * 2.5f, 36f)
+                            if (abs(totalDx) >= swipeThreshold) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (greetingActive) {
+                                    greetingDismissed = true
+                                    nowTickMs = System.currentTimeMillis()
+                                }
+                                lastTransitionWasUserSwipe = true
+                                val targetMode = if (totalDx < 0f) {
+                                    slideDirection = 1
+                                    nextGlyphMode(activeMode)
+                                } else {
+                                    slideDirection = -1
+                                    prevGlyphMode(activeMode)
+                                }
+                                activeMode = targetMode
+                                manualPinUntilMs = System.currentTimeMillis() + GLYPH_MANUAL_MODE_PIN_MS
                             }
-                            lastTransitionWasUserSwipe = true
-                            val targetMode = if (totalDx < 0f) {
-                                slideDirection = 1
-                                nextGlyphMode(activeMode)
-                            } else {
-                                slideDirection = -1
-                                prevGlyphMode(activeMode)
-                            }
-                            activeMode = targetMode
-                            manualPinUntilMs = System.currentTimeMillis() + GLYPH_MANUAL_MODE_PIN_MS
+                        }
+                    } finally {
+                        if (dragIntent == 1) {
+                            isDragging = 0
                         }
                     }
                 }

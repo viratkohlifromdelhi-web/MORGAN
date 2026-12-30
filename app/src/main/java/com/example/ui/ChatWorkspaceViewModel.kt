@@ -2117,17 +2117,28 @@ class ChatWorkspaceViewModel(
         }
     }
 
-    fun clearTypingStatus(chatId: String? = _selectedChatId.value) {
+    fun clearTypingStatus(
+        chatId: String? = _selectedChatId.value,
+        keepInChat: Boolean = false
+    ) {
         typingClearJob?.cancel()
         typingClearJob = null
         lastTypingWriteAtMs = 0L
         lastTypingWriteChatId = null
         val targetChatId = chatId?.takeIf { it.isNotBlank() } ?: return
+        val myDisplayName = if (keepInChat) {
+            currentUserProfile.value?.displayName
+                ?.ifBlank { currentUserProfile.value?.username.orEmpty() }
+                .orEmpty()
+        } else {
+            ""
+        }
         repository.setTypingStatus(
             chatId = targetChatId,
             uid = currentUserId,
+            displayName = myDisplayName,
             isTyping = false,
-            keepInChat = false
+            keepInChat = keepInChat
         )
     }
 
@@ -2568,7 +2579,10 @@ class ChatWorkspaceViewModel(
         val text = _composerText.value.trim()
         if (text.isEmpty()) return
 
-        clearTypingStatus(chatId)
+        clearTypingStatus(
+            chatId = chatId,
+            keepInChat = _isChatForegroundResumed.value && _selectedChatId.value == chatId
+        )
 
         val editing = _editingTarget.value
         if (editing != null) {

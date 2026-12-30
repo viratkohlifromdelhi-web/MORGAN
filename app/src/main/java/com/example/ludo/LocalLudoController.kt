@@ -214,6 +214,8 @@ class LocalLudoController(
             LocalLudoMode.PASS_AND_PLAY -> "LOCAL"
             LocalLudoMode.SOLO_VS_BOTS -> "SOLO"
         }
+        val roomSeed = java.security.SecureRandom().nextLong().let { if (it == 0L) 1L else it }
+        val dynamicTurnMs = LudoEngine.computeDynamicTurnMs(seats.size)
         val initialGame = LudoGameState(
             seq = 1L,
             matchId = "${roomLabel}_$now",
@@ -222,13 +224,19 @@ class LocalLudoController(
             diceValue = 0,
             consecutiveSixes = 0,
             turnStartedAt = now,
+            turnExpiresAt = now + dynamicTurnMs,
             tokens = LudoGameState.initialTokenMap(seats, normalized.gameMode, rules = normalized.rules),
             lastAction = LudoLastAction(),
             finishOrder = emptyList(),
             winners = emptyList(),
             captures = emptyMap(),
             sixes = emptyMap(),
-            pity = emptyMap()
+            pity = emptyMap(),
+            roomSeed = roomSeed,
+            roundNumber = 1,
+            hotTileGlobalIdx = -1,
+            hotTileExpiresRound = ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS,
+            turnDurationMs = dynamicTurnMs
         )
 
         _queuedDice.value = null
@@ -270,12 +278,13 @@ class LocalLudoController(
                 createdAt = now,
                 allowCustomDiceForAll = normalized.mode == LocalLudoMode.FULL_SANDBOX,
                 mode = normalized.gameMode,
-                rules = normalized.rules
+                rules = normalized.rules,
+                roomSeed = roomSeed
             ),
             players = players,
             game = initialGame,
             turnRemainingFraction = 1f,
-            turnRemainingSeconds = LudoEngine.TURN_DURATION_SECONDS
+            turnRemainingSeconds = (dynamicTurnMs / 1000L).toInt()
         )
         _isActive.value = true
     }
@@ -536,6 +545,157 @@ class LocalLudoController(
         _adminOverrides.value = LudoAdminOverrides()
     }
 
+    fun activateReadyCard() {
+        val state = _boardState.value
+        val cfg = _config.value
+        val game = state.game
+        val rules = state.meta?.effectiveRules ?: cfg.rules
+        if (rules.ruleset != ArenaRuleset.DYNAMIC_ARENA || !rules.momentumCardsEnabled) return
+        val seat = game.turnSeat
+        if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat != cfg.humanSeat) return
+        val uid = state.playerBySeat(seat)?.uid ?: return
+        val card = LudoTacticalCard.fromWire(game.readyCard[uid]) ?: return
+        val isSix = state.isSixPlayerBoard
+        if (LudoEngine.isInEndgame(game.tokens, seat, isSix)) {
+            showBanner("Cards locked in endgame", kind = LudoBannerKind.ERROR, durationMs = 1_400L)
+            return
+        }
+        when (card) {
+            LudoTacticalCard.TWIN_DICE -> {
+                if (game.phase != LudoGamePhase.ROLL || game.usedCardThisTurn || game.pendingTwinDice.isNotEmpty()) return
+                val bag = PlayerDiceBag(
+                    remaining = game.rngState.bags[uid].orEmpty(),
+                    recentRolls = game.rngState.recentRolls[uid].orEmpty().takeLast(LudoDiceRng.RECENT_HISTORY_LIMIT)
+                )
+                val forcedSix = if (rules.tripleSixRule == TripleSixRule.BANNED && game.consecutiveSixes >= 2) 6 else null
+                val (pair, nextBag) = LudoDiceRng.drawTwinDicePair(bag, inEndgame = false, forcedBlockedFace = forcedSix)
+                val offered = listOf(pair.first, pair.second)
+                val nextPowers = (game.powersUsed[uid] ?: 0) + 1
+                val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
+                _boardState.update { cur ->
+                    cur.copy(
+                        game = cur.game.copy(
+                            seq = nextSeq,
+                            actionSeq = nextSeq,
+                            pendingTwinDice = offered,
+                            twinDiceActive = true,
+                            usedCardThisTurn = true,
+                            readyCard = cur.game.readyCard - uid,
+                            powersUsed = cur.game.powersUsed + (uid to nextPowers),
+                            matchStats = cur.game.matchStats.copy(powersUsed = cur.game.matchStats.powersUsed + (uid to nextPowers)),
+                            rngState = cur.game.rngState.copy(bags = cur.game.rngState.bags + (uid to nextBag.remaining)),
+                            dramaBanner = "TWIN DICE! 🎲",
+                            dramaBannerSeq = cur.game.dramaBannerSeq + 1L
+                        )
+                    )
+                }
+                showBanner("TWIN DICE! 🎲", kind = LudoBannerKind.EVENT, durationMs = 1_300L)
+            }
+            LudoTacticalCard.REVENGE_DEPLOY -> {
+                if (game.phase != LudoGamePhase.ROLL || game.usedCardThisTurn) return
+                val seatTokens = game.tokensForSeat(seat)
+                val yardIdx = seatTokens.indexOfFirst { it == LudoEngine.BASE_STEP }
+                if (yardIdx < 0) return
+                val updatedList = seatTokens.toMutableList().apply { set(yardIdx, LudoEngine.START_STEP) }
+                val nextPowers = (game.powersUsed[uid] ?: 0) + 1
+                val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
+                _boardState.update { cur ->
+                    cur.copy(
+                        game = cur.game.copy(
+                            seq = nextSeq,
+                            actionSeq = nextSeq,
+                            tokens = cur.game.tokens + (seat to updatedList),
+                            usedCardThisTurn = true,
+                            readyCard = cur.game.readyCard - uid,
+                            powersUsed = cur.game.powersUsed + (uid to nextPowers),
+                            matchStats = cur.game.matchStats.copy(powersUsed = cur.game.matchStats.powersUsed + (uid to nextPowers)),
+                            dramaBanner = "REVENGE DEPLOY! 🚀",
+                            dramaBannerSeq = cur.game.dramaBannerSeq + 1L
+                        )
+                    )
+                }
+                soundEffects?.playTokenHop()
+                showBanner("REVENGE DEPLOY! 🚀", kind = LudoBannerKind.HOME, durationMs = 1_300L)
+            }
+            LudoTacticalCard.TACTICAL_NUDGE -> {
+                showBanner("Tap -1 or +1 after rolling", kind = LudoBannerKind.EVENT, durationMs = 1_200L)
+            }
+        }
+    }
+
+    fun chooseTwinDie(die: Int) {
+        val state = _boardState.value
+        val cfg = _config.value
+        val game = state.game
+        val rules = state.meta?.effectiveRules ?: cfg.rules
+        val seat = game.turnSeat
+        if (game.phase != LudoGamePhase.ROLL || die !in game.pendingTwinDice) return
+        if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat != cfg.humanSeat) return
+        val isSix = state.isSixPlayerBoard
+        val goal = LudoEngine.homeStep(isSix)
+        val seatTokens = game.tokensForSeat(seat)
+        val valid = LudoEngine.getValidTokenIndices(game, seat, die, isSix, rules)
+        if (valid.isNotEmpty() && valid.all { !LudoDiceRng.canUseTwinDiceForFinish(seatTokens[it], die, goal) }) {
+            showBanner("Twin Dice cannot finish", kind = LudoBannerKind.ERROR, durationMs = 1_300L)
+            return
+        }
+        val uid = state.playerBySeat(seat)?.uid ?: "seat_$seat"
+        val nextBag = PlayerDiceBag(
+            remaining = game.rngState.bags[uid].orEmpty(),
+            recentRolls = (game.rngState.recentRolls[uid].orEmpty() + die).takeLast(LudoDiceRng.RECENT_HISTORY_LIMIT)
+        )
+        val nextRng = LudoDiceRng.updateRngStateAfterDraw(game.rngState, uid, die, nextBag)
+        commitRollImmediate(seat = seat, dice = die, ignoreTripleSix = false, nextRngState = nextRng, flavorTag = "TWIN")
+    }
+
+    fun applyNudge(delta: Int) {
+        val state = _boardState.value
+        val cfg = _config.value
+        val game = state.game
+        val rules = state.meta?.effectiveRules ?: cfg.rules
+        val seat = game.turnSeat
+        if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat != cfg.humanSeat) return
+        if (rules.ruleset != ArenaRuleset.DYNAMIC_ARENA || !rules.momentumCardsEnabled) return
+        if (game.phase != LudoGamePhase.MOVE || game.nudgeAppliedThisTurn) return
+        val uid = state.playerBySeat(seat)?.uid ?: return
+        if (game.readyCard[uid] != LudoTacticalCard.TACTICAL_NUDGE.wire) return
+        val isSix = state.isSixPlayerBoard
+        val goal = LudoEngine.homeStep(isSix)
+        if (LudoEngine.isInEndgame(game.tokens, seat, isSix)) return
+        val adjusted = game.diceValue + delta
+        val seatTokens = game.tokensForSeat(seat)
+        val validNonFinish = seatTokens.indices.filter { idx ->
+            val from = seatTokens[idx]
+            LudoDiceRng.validateTacticalNudgeTarget(from, game.diceValue, delta, goal) != null &&
+                LudoEngine.canTokenMove(from, adjusted, isSix, rules.exitOnOneOrSix)
+        }
+        if (validNonFinish.isEmpty() || seatTokens.any { it != LudoEngine.BASE_STEP && it + adjusted == goal }) {
+            showBanner("Can't nudge onto Home", kind = LudoBannerKind.ERROR, durationMs = 1_300L)
+            return
+        }
+        autoActionJob?.cancel()
+        val nextPowers = (game.powersUsed[uid] ?: 0) + 1
+        val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
+        val banner = if (delta > 0) "NUDGE +1! ⚡" else "NUDGE -1! ⚡"
+        _boardState.update { cur ->
+            cur.copy(
+                game = cur.game.copy(
+                    seq = nextSeq,
+                    actionSeq = nextSeq,
+                    diceValue = adjusted,
+                    nudgeAppliedThisTurn = true,
+                    usedCardThisTurn = true,
+                    readyCard = cur.game.readyCard - uid,
+                    powersUsed = cur.game.powersUsed + (uid to nextPowers),
+                    matchStats = cur.game.matchStats.copy(powersUsed = cur.game.matchStats.powersUsed + (uid to nextPowers)),
+                    dramaBanner = banner,
+                    dramaBannerSeq = cur.game.dramaBannerSeq + 1L
+                )
+            )
+        }
+        showBanner(banner, kind = LudoBannerKind.EVENT, durationMs = 1_300L)
+    }
+
     private fun resolveDiceForSeat(
         seat: Int,
         game: LudoGameState,
@@ -568,16 +728,38 @@ class LocalLudoController(
             }
         }
         val state = _boardState.value
+        val isSix = state.isSixPlayerBoard
+        val goal = LudoEngine.homeStep(isSix)
         val pityKey = state.playerBySeat(seat)?.uid ?: "seat_$seat"
         val rules = state.meta?.effectiveRules ?: cfg.rules
         val forcedBlockedSix = if (rules.tripleSixRule == TripleSixRule.BANNED && game.consecutiveSixes >= 2) 6 else null
-        val (rolled, nextRng) = LudoDiceRng.rollForRules(
-            rngState = game.rngState,
-            key = pityKey,
-            rules = rules,
-            forcedBlockedFace = forcedBlockedSix
-        )
-        return Triple(rolled, nextRng, if (rolled == 6) "SIX" else "")
+        return if (rules.ruleset == ArenaRuleset.DYNAMIC_ARENA) {
+            val bag = PlayerDiceBag(
+                remaining = game.rngState.bags[pityKey].orEmpty(),
+                recentRolls = game.rngState.recentRolls[pityKey].orEmpty().takeLast(LudoDiceRng.RECENT_HISTORY_LIMIT)
+            )
+            val seatTokens = game.tokensForSeat(seat)
+            val (rolled, nextBag, _) = LudoDiceRng.drawDynamicArenaRoll(
+                bag = bag,
+                activeOrFinishedCount = seatTokens.count { it >= LudoEngine.START_STEP },
+                unlockedNotFinishedCount = seatTokens.count { it in LudoEngine.START_STEP until goal },
+                playerRollsSoFar = game.rngState.playerRollCount[pityKey] ?: 0,
+                consecutiveNonSixTurns = game.consecutiveNonSixTurns[pityKey] ?: 0,
+                inEndgame = LudoEngine.isInEndgame(game.tokens, seat, isSix),
+                ruleset = rules.ruleset,
+                forcedBlockedFace = forcedBlockedSix
+            )
+            val updated = LudoDiceRng.updateRngStateAfterDraw(game.rngState, pityKey, rolled, nextBag)
+            Triple(rolled, updated, if (rolled == 6) "SIX" else "")
+        } else {
+            val (rolled, nextRng) = LudoDiceRng.rollForRules(
+                rngState = game.rngState,
+                key = pityKey,
+                rules = rules,
+                forcedBlockedFace = forcedBlockedSix
+            )
+            Triple(rolled, nextRng, if (rolled == 6) "SIX" else "")
+        }
     }
 
     private fun commitRollImmediate(
@@ -589,8 +771,10 @@ class LocalLudoController(
     ) {
         val state = _boardState.value
         val isSix = state.isSixPlayerBoard
+        val goal = LudoEngine.homeStep(isSix)
         val rules = state.meta?.effectiveRules ?: _config.value.rules
         val now = System.currentTimeMillis()
+        val dynamicTurnMs = LudoEngine.computeDynamicTurnMs(state.activeSeats.size)
         val outcome = LudoEngine.applyRoll(
             game = state.game,
             seat = seat,
@@ -599,7 +783,8 @@ class LocalLudoController(
             nowMs = now,
             ignoreTripleSixPenalty = ignoreTripleSix,
             isSixPlayer = isSix,
-            rules = rules
+            rules = rules,
+            turnDurationMs = dynamicTurnMs
         ) ?: return
 
         val seatToUid = state.activeSeats.associateWith { s -> state.playerBySeat(s)?.uid ?: "seat_$s" }
@@ -638,14 +823,35 @@ class LocalLudoController(
             value = dice,
             ts = now
         )).takeLast(LudoRollLogEntry.MAX_HISTORY_SIZE)
-        val nextGame = outcome.nextState.copy(
+        val nextNonSix = if (dice == 6) 0 else ((state.game.consecutiveNonSixTurns[pityKey] ?: 0) + 1)
+        val seatInEndgame = LudoEngine.isInEndgame(state.game.tokens, seat, isSix)
+        val preLeader = LudoEngine.leaderSeatByProgress(state.game.tokens, state.activeSeats, isSix)
+        val isTrailing = preLeader != null && preLeader != seat
+        var rollDrama = when {
+            dice == 6 && state.game.consecutiveSixes == 1 -> "DOUBLE 6! 🔥"
+            state.game.tokensForSeat(seat).any { it == goal - 1 } -> "NEED EXACT 1!"
+            else -> ""
+        }
+        var nextGame = outcome.nextState.copy(
             lastRoll = nextLastRoll,
             rngState = updatedRng,
             matchStats = updatedStats,
             pity = state.game.pity + (pityKey to LudoMathEngine.nextPityCount(prevPity, dice)),
             recentRolls = state.game.recentRolls + (pityKey to LudoMathEngine.nextRecentRolls(prevRecent, dice)),
-            rollHistory = nextRollHistory
+            rollHistory = nextRollHistory,
+            consecutiveNonSixTurns = state.game.consecutiveNonSixTurns + (pityKey to nextNonSix),
+            pendingTwinDice = emptyList()
         )
+        if (rules.ruleset == ArenaRuleset.DYNAMIC_ARENA && rules.momentumCardsEnabled && !seatInEndgame && (dice in 1..2 || isTrailing)) {
+            val gain = momentumGainLudo(rolledLow = dice in 1..2, isTrailing = isTrailing, inEndgame = false)
+            val (afterMom, dealt) = LudoEngine.applyMomentumAndCard(nextGame, pityKey, seat, gain, isSix, rules)
+            nextGame = afterMom
+            if (dealt != null && isTrailing && rollDrama.isBlank()) rollDrama = "COMEBACK SURGE ⚡"
+        }
+        if (rollDrama.isNotBlank()) {
+            nextGame = nextGame.copy(dramaBanner = rollDrama, dramaBannerSeq = state.game.dramaBannerSeq + 1L)
+            showBanner(rollDrama, kind = LudoBannerKind.EVENT, durationMs = 1_300L)
+        }
 
         _boardState.update {
             it.copy(
@@ -664,28 +870,73 @@ class LocalLudoController(
             return
         }
 
+        val holdsNudge = rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
+            rules.momentumCardsEnabled &&
+            !nextGame.nudgeAppliedThisTurn &&
+            !seatInEndgame &&
+            nextGame.readyCard[pityKey] == LudoTacticalCard.TACTICAL_NUDGE.wire
         if (outcome.validTokenIndices.isEmpty()) {
-            showBanner("No move", kind = LudoBannerKind.EVENT, durationMs = 950L)
+            if (holdsNudge && (_config.value.mode != LocalLudoMode.SOLO_VS_BOTS || seat == _config.value.humanSeat)) {
+                return
+            }
             val turnKey = buildTurnActionKey(nextGame, seat)
             autoActionJob?.cancel()
             autoActionJob = scope.launch {
-                if (botDelayMs > 0L) delay(450L)
+                if (botDelayMs > 0L) delay(380L)
                 val latest = _boardState.value
                 if (latest.game.seq != nextGame.seq || lastHandledTurnActionKey == turnKey) return@launch
                 lastHandledTurnActionKey = turnKey
-                val skipped = LudoEngine.applySkipNoMoves(
+                var skipped = LudoEngine.applySkipNoMoves(
                     game = latest.game,
                     activeSeats = latest.activeSeats,
                     nowMs = System.currentTimeMillis(),
                     isSixPlayer = latest.isSixPlayerBoard,
-                    rules = latest.meta?.effectiveRules ?: _config.value.rules
+                    rules = latest.meta?.effectiveRules ?: _config.value.rules,
+                    turnDurationMs = dynamicTurnMs
                 )
                 if (skipped != null) {
-                    _boardState.update { it.copy(game = skipped) }
+                    if (rules.ruleset == ArenaRuleset.DYNAMIC_ARENA && rules.momentumCardsEnabled) {
+                        val (afterMom, dealt) = LudoEngine.applyMomentumAndCard(
+                            game = skipped,
+                            uid = pityKey,
+                            seat = seat,
+                            gain = LudoEngine.computeMomentumForNoMove(seatInEndgame),
+                            isSixPlayer = latest.isSixPlayerBoard,
+                            rules = rules
+                        )
+                        skipped = afterMom
+                        if (dealt != null) {
+                            skipped = skipped.copy(dramaBanner = "COMEBACK SURGE ⚡", dramaBannerSeq = skipped.dramaBannerSeq + 1L)
+                        }
+                    }
+                    _boardState.update { it.copy(game = skipped!!) }
                     scheduleBotIfNeeded()
                 }
             }
             return
+        }
+
+        // Brisk 240ms auto-move for single legal choice (skipped when holding TACTICAL_NUDGE or Twin Dice active)
+        val isHumanTurn = _config.value.mode != LocalLudoMode.SOLO_VS_BOTS || seat == _config.value.humanSeat
+        val isManualSandbox = _config.value.mode == LocalLudoMode.FULL_SANDBOX
+        val autoIdx = LudoEngine.findAutoMoveTokenIndex(nextGame, seat, dice, isSix, rules)
+        if (isHumanTurn &&
+            !isManualSandbox &&
+            rules.autoMoveSingleLegal &&
+            !holdsNudge &&
+            nextGame.pendingTwinDice.isEmpty() &&
+            !nextGame.nudgeAppliedThisTurn &&
+            autoIdx != null
+        ) {
+            val turnKey = buildTurnActionKey(nextGame, seat)
+            autoActionJob?.cancel()
+            autoActionJob = scope.launch {
+                if (botDelayMs > 0L) delay(240L)
+                val latest = _boardState.value
+                if (latest.game.seq != nextGame.seq || lastHandledTurnActionKey == turnKey) return@launch
+                lastHandledTurnActionKey = turnKey
+                performMove(seat = seat, tokenIdx = autoIdx)
+            }
         }
     }
 
@@ -693,6 +944,7 @@ class LocalLudoController(
         val state = _boardState.value
         val isSix = state.isSixPlayerBoard
         val rules = state.meta?.effectiveRules ?: _config.value.rules
+        val dynamicTurnMs = LudoEngine.computeDynamicTurnMs(state.activeSeats.size)
         val outcome = LudoEngine.applyMove(
             game = state.game,
             seat = seat,
@@ -702,7 +954,8 @@ class LocalLudoController(
             shieldedSeats = _adminOverrides.value.shieldedSeats,
             tokensToWin = rules.tokensPerPlayer,
             isSixPlayer = isSix,
-            rules = rules
+            rules = rules,
+            turnDurationMs = dynamicTurnMs
         ) ?: return
 
         val moveAct = outcome.nextState.lastAction
@@ -740,12 +993,21 @@ class LocalLudoController(
             seatToUid = seatToUid,
             isSixPlayer = isSix
         )
+        val twisted = LudoEngine.enrichMoveOutcomeWithArenaTwists(
+            preGame = state.game,
+            outcome = outcome.copy(nextState = outcome.nextState.copy(matchStats = updatedStats)),
+            moverSeat = seat,
+            moverUid = moverUid,
+            victimUid = victimUid,
+            activeSeats = state.activeSeats,
+            isSixPlayer = isSix,
+            rules = rules
+        )
         applyMoveOutcome(
             outcome.copy(
-                nextState = outcome.nextState.copy(
+                nextState = twisted.copy(
                     lastRoll = state.game.lastRoll,
-                    rngState = updatedRng,
-                    matchStats = updatedStats
+                    rngState = updatedRng
                 )
             )
         )
@@ -779,11 +1041,15 @@ class LocalLudoController(
         val moverName = _boardState.value.playerBySeat(landedAction.seat)?.let {
             it.displayName.ifBlank { it.handle }
         } ?: LudoSeat.fromIndex(landedAction.seat).label
+        val drama = outcome.nextState.dramaBanner
         when {
             outcome.seatFinishedNow && nextGameWithWinners.finishOrder.firstOrNull() == landedAction.seat -> {
                 showBanner("🏆 $moverName TOPPED THE GAME!", kind = LudoBannerKind.HOME, durationMs = 2_400L)
             }
             outcome.matchFinished -> showBanner("Match Finished! 🏆", kind = LudoBannerKind.HOME, durationMs = 2_400L)
+            drama.isNotBlank() && outcome.nextState.dramaBannerSeq > 0L && outcome.captured -> {
+                showBanner(drama, kind = LudoBannerKind.CAPTURE, durationMs = 1_300L)
+            }
             outcome.captured -> {
                 val victimName = if (landedAction.capturedSeat in 0..5) {
                     _boardState.value.playerBySeat(landedAction.capturedSeat)?.let {
@@ -797,9 +1063,15 @@ class LocalLudoController(
                 } else {
                     "💥 $moverName KNOCKOUT! +1 Roll"
                 }
-                showBanner(cutMsg, kind = LudoBannerKind.CAPTURE, durationMs = 2_200L)
+                showBanner(cutMsg, kind = LudoBannerKind.CAPTURE, durationMs = 1_800L)
             }
-            outcome.reachedHome -> showBanner("✨ $moverName reached Home! +1 Roll", kind = LudoBannerKind.HOME, durationMs = 1_800L)
+            outcome.reachedHome -> showBanner("✨ $moverName reached Home! +1 Roll", kind = LudoBannerKind.HOME, durationMs = 1_500L)
+            drama.isNotBlank() && outcome.nextState.dramaBannerSeq > 0L -> {
+                showBanner(drama, kind = LudoBannerKind.EVENT, durationMs = 1_300L)
+            }
+            landedGlobal != null && landedGlobal in LudoEngine.starGlobalIndices(isSix) -> {
+                showBanner("⭐ SAFE STAR", kind = LudoBannerKind.EVENT, durationMs = 1_300L)
+            }
         }
 
         scheduleBotIfNeeded()
@@ -821,8 +1093,25 @@ class LocalLudoController(
             }
             val current = _boardState.value
             if (!_isActive.value || current.game.phase != LudoGamePhase.ROLL || current.game.turnSeat != seat) return@launch
+            val rules = current.meta?.effectiveRules ?: cfg.rules
+            val botUid = current.playerBySeat(seat)?.uid ?: "seat_$seat"
+            // Smart Solo Bot tactical card activation outside endgame
+            if (rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
+                rules.momentumCardsEnabled &&
+                !LudoEngine.isInEndgame(current.game.tokens, seat, current.isSixPlayerBoard)
+            ) {
+                val ready = LudoTacticalCard.fromWire(current.game.readyCard[botUid])
+                if (ready == LudoTacticalCard.REVENGE_DEPLOY && current.game.tokensForSeat(seat).any { it == LudoEngine.BASE_STEP }) {
+                    val idx = current.game.tokensForSeat(seat).indexOfFirst { it == LudoEngine.BASE_STEP }
+                    val updated = current.game.tokensForSeat(seat).toMutableList().apply { set(idx, LudoEngine.START_STEP) }
+                    _boardState.update { c ->
+                        c.copy(game = c.game.copy(tokens = c.game.tokens + (seat to updated), readyCard = c.game.readyCard - botUid, usedCardThisTurn = true, dramaBanner = "REVENGE DEPLOY! 🚀", dramaBannerSeq = c.game.dramaBannerSeq + 1L))
+                    }
+                }
+            }
 
-            val (dice, nextRngState, flavorTag) = resolveDiceForSeat(seat = seat, game = current.game, directOverride = null)
+            val latestPreRoll = _boardState.value
+            val (dice, nextRngState, flavorTag) = resolveDiceForSeat(seat = seat, game = latestPreRoll.game, directOverride = null)
             commitRollImmediate(
                 seat = seat,
                 dice = dice,
@@ -835,7 +1124,6 @@ class LocalLudoController(
             if (botDelayMs > 0L) delay(950L)
             val afterRoll = _boardState.value
             if (!_isActive.value || afterRoll.game.phase != LudoGamePhase.MOVE || afterRoll.game.turnSeat != seat) return@launch
-            val rules = afterRoll.meta?.effectiveRules ?: cfg.rules
             val validIndices = LudoEngine.getValidTokenIndices(
                 game = afterRoll.game,
                 seat = seat,

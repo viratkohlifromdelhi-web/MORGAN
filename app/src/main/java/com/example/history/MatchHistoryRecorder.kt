@@ -67,7 +67,7 @@ object MatchHistoryRecorder {
             action.type == LudoActionType.CAPTURE -> "CAPTURE"
             action.type == LudoActionType.TRIPLE_SIX -> "TRIPLE_SIX"
             action.type == LudoActionType.SKIP -> "SKIP"
-            action.toStep >= 57 -> "HOME_FINISH"
+            action.toStep >= 56 -> "HOME_FINISH"
             action.fromStep < 0 && action.toStep >= 0 -> "RELEASE"
             else -> "MOVE"
         }
@@ -102,6 +102,7 @@ object MatchHistoryRecorder {
         savedByUid: String
     ) {
         if (meta?.status != LudoRoomStatus.FINISHED && game.phase != LudoGamePhase.FINISHED) return
+        val arenaSnap = MatchTelemetryTracker.snapshotArenaStats(roomKey)
         val consumed = MatchTelemetryTracker.consumeAndMarkSaved(roomKey)
             ?: (MatchTelemetryTracker.getStartedAtMs(roomKey) to MatchTelemetryTracker.snapshotEvents(roomKey))
         val (startedAt, events) = consumed
@@ -110,6 +111,23 @@ object MatchHistoryRecorder {
         val winnerSeat = game.finishOrder.firstOrNull() ?: -1
         val winnerPlayer = players.values.firstOrNull { it.seat == winnerSeat }
             ?: game.winners.firstOrNull()?.let { players[it] }
+        val rulesetWire = meta?.effectiveRules?.ruleset?.wire ?: arenaSnap.ruleset
+        val mergedCuts = if (game.matchStats.cutsMade.isNotEmpty()) {
+            game.matchStats.cutsMade
+        } else {
+            val fromSeat = LinkedHashMap<String, Int>()
+            players.values.forEach { p ->
+                val c = game.captures[p.seat] ?: 0
+                if (c > 0) fromSeat[p.uid] = c
+            }
+            if (fromSeat.isNotEmpty()) fromSeat else arenaSnap.cutsMade
+        }
+        val mergedBounty = game.bountyCuts.ifEmpty { game.matchStats.bountyCuts }.ifEmpty { arenaSnap.bountyCuts }
+        val mergedPowers = game.powersUsed.ifEmpty { game.matchStats.powersUsed }.ifEmpty { arenaSnap.powersUsed }
+        val mergedComeback = game.biggestComebackTiles
+            .ifEmpty { game.matchStats.biggestComebackTiles }
+            .ifEmpty { arenaSnap.biggestComebackTiles }
+
         val entries = players.values.sortedBy { it.seat }.mapIndexed { _, p ->
             val rankIdx = game.finishOrder.indexOf(p.seat)
             val rank = if (rankIdx >= 0) rankIdx + 1 else game.finishOrder.size + 1
@@ -139,8 +157,13 @@ object MatchHistoryRecorder {
             winnerUid = winnerPlayer?.uid.orEmpty(),
             resultReason = "Finished",
             events = events,
-            configLabel = "${meta?.maxPlayers ?: players.size}P ${meta?.mode?.name ?: "CLASSIC"}",
-            savedByUid = savedByUid
+            configLabel = "${meta?.maxPlayers ?: players.size}P ${meta?.effectiveRules?.ruleset?.shortLabel ?: meta?.mode?.name ?: "ARENA"}",
+            savedByUid = savedByUid,
+            ruleset = rulesetWire,
+            cutsMadeOverride = mergedCuts,
+            bountyCutsByUid = mergedBounty,
+            powersUsedByUid = mergedPowers,
+            biggestComebackByUid = mergedComeback
         )
         scope.launch {
             MatchHistoryRepository.saveMatchOnce(record, events)
@@ -154,26 +177,39 @@ object MatchHistoryRecorder {
         val roomKey = "snakes_${room.meta.roomCode.ifBlank { "solo" }}"
         val p = room.players[roll.rollerUid]
         val actorName = p?.bestName ?: "Player"
+        val targetSquare = room.meta.gameMode.targetSquare
         val evType = when {
-            roll.finalPos >= 100 -> "WIN"
+            roll.finalPos >= targetSquare -> "WIN"
             roll.eventType == SnakesEventType.LADDER -> "LADDER"
             roll.eventType == SnakesEventType.SNAKE -> "SNAKE"
+            roll.eventType == SnakesEventType.SHIELD_BLOCK -> "SHIELD_BLOCK"
             roll.eventType == SnakesEventType.OVERSHOOT -> "OVERSHOOT"
+            roll.eventType == SnakesEventType.BOUNCE -> "BOUNCE"
             roll.eventType == SnakesEventType.TRIPLE_SIX -> "TRIPLE_SIX"
             roll.eventType == SnakesEventType.TRIPLE_ONE -> "TRIPLE_ONE"
             roll.eventType == SnakesEventType.BUMP -> "BUMP"
+            roll.eventType == SnakesEventType.SPRINT_3 -> "SPRINT_3"
+            roll.eventType == SnakesEventType.EXTRA_ROLL -> "EXTRA_ROLL"
+            roll.eventType == SnakesEventType.WILDCARD -> "WILDCARD"
             else -> "ROLL"
         }
-        val isKey = evType in setOf("LADDER", "SNAKE", "OVERSHOOT", "WIN", "BUMP", "TRIPLE_SIX", "TRIPLE_ONE")
+        val isKey = evType in setOf("LADDER", "SNAKE", "SHIELD_BLOCK", "OVERSHOOT", "BOUNCE", "WIN", "BUMP", "TRIPLE_SIX", "TRIPLE_ONE", "WILDCARD")
         val summary = when (evType) {
             "LADDER" -> "$actorName climbed ladder ${roll.walkEndPos} → ${roll.finalPos}"
             "SNAKE" -> "$actorName bitten by snake ${roll.walkEndPos} → ${roll.finalPos}"
-            "OVERSHOOT" -> "$actorName overshot 100 (rolled ${roll.value})"
-            "WIN" -> "$actorName reached 100!"
+            "SHIELD_BLOCK" -> "$actorName blocked a snake at Sq ${roll.walkEndPos}!"
+            "OVERSHOOT" -> "$actorName overshot $targetSquare (rolled ${roll.value})"
+            "BOUNCE" -> "$actorName bounced back to Sq ${roll.finalPos}"
+            "WIN" -> "$actorName reached $targetSquare!"
             "BUMP" -> "$actorName bumped an opponent!"
+            "WILDCARD" -> "$actorName spun a Wildcard!"
             else -> "$actorName rolled ${roll.value} (${roll.fromPos} → ${roll.finalPos})"
         }
         MatchTelemetryTracker.startSession(roomKey, room.meta.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis())
+        MatchTelemetryTracker.setRuleset(roomKey, room.meta.ruleset.wire)
+        if (roll.eventType == SnakesEventType.SHIELD_BLOCK) {
+            MatchTelemetryTracker.recordSnakeBlocked(roomKey, roll.rollerUid)
+        }
         MatchTelemetryTracker.recordEvent(
             roomId = roomKey,
             actorUid = roll.rollerUid,
@@ -193,12 +229,14 @@ object MatchHistoryRecorder {
         savedByUid: String
     ) {
         val roomKey = "snakes_${room.meta.roomCode.ifBlank { "solo" }}"
+        val arenaSnap = MatchTelemetryTracker.snapshotArenaStats(roomKey)
         val consumed = MatchTelemetryTracker.consumeAndMarkSaved(roomKey)
             ?: (MatchTelemetryTracker.getStartedAtMs(roomKey) to MatchTelemetryTracker.snapshotEvents(roomKey))
         val (_, events) = consumed
         val nowMs = System.currentTimeMillis()
         val startedAt = room.meta.createdAt.takeIf { it > 0L } ?: nowMs
         val winnerUid = room.game.winnerUid.ifBlank { room.game.finishOrder.firstOrNull().orEmpty() }
+        val targetSq = room.meta.gameMode.targetSquare
         val entries = room.players.values.sortedBy { it.seat }.map { p ->
             val rankIdx = room.game.finishOrder.indexOf(p.uid)
             val rank = if (rankIdx >= 0) rankIdx + 1 else if (p.uid == winnerUid) 1 else room.players.size
@@ -223,10 +261,15 @@ object MatchHistoryRecorder {
             endedAtMs = nowMs,
             players = entries,
             winnerUid = winnerUid,
-            resultReason = "Reached 100",
+            resultReason = "Reached $targetSq",
             events = events,
-            configLabel = "${room.meta.maxPlayers}P ${room.meta.mode.name}",
-            savedByUid = savedByUid
+            configLabel = "${room.meta.maxPlayers}P ${room.meta.ruleset.shortLabel}",
+            savedByUid = savedByUid,
+            ruleset = room.meta.ruleset.wire.ifBlank { arenaSnap.ruleset },
+            snakesBlockedByUid = room.game.snakesBlocked.ifEmpty { arenaSnap.snakesBlocked },
+            powersUsedByUid = room.game.powersUsed.ifEmpty { arenaSnap.powersUsed },
+            bumpsMadeByUid = room.game.bumpsMade.ifEmpty { arenaSnap.cutsMade },
+            biggestComebackByUid = room.game.biggestComebackTiles.ifEmpty { arenaSnap.biggestComebackTiles }
         )
         scope.launch {
             MatchHistoryRepository.saveMatchOnce(record, events)

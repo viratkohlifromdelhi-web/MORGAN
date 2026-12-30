@@ -32,7 +32,7 @@ import kotlin.random.Random
 data class LudoLobbyUiState(
     val selectedMaxPlayers: Int = 4,
     val selectedMode: LudoGameMode = LudoGameMode.CLASSIC,
-    val selectedRules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
+    val selectedRules: LudoRulesConfig = LudoRulesConfig.DYNAMIC_ARENA,
     val allowCustomDiceForAll: Boolean = false,
     val joinCodeInput: String = "",
     val isBusy: Boolean = false,
@@ -418,6 +418,144 @@ class LudoViewModel(
                 .onFailure { err ->
                     _toastEvents.tryEmit(err.localizedMessage ?: "Failed to save room rules")
                 }
+        }
+    }
+
+    fun updateRoomRules(rules: LudoRulesConfig) {
+        if (_boardState.value.activeRoomCode != null && _boardState.value.meta?.status == LudoRoomStatus.WAITING) {
+            updateWaitingRoomRules(rules)
+        } else {
+            selectRules(rules)
+        }
+    }
+
+    fun activateReadyCard() {
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val activeUid = effectiveUserId()
+        val myPlayer = state.playerByUid(activeUid) ?: return
+        val game = state.game
+        val rules = state.meta?.effectiveRules ?: return
+        if (state.meta?.status != LudoRoomStatus.PLAYING) return
+        if (rules.ruleset != ArenaRuleset.DYNAMIC_ARENA || !rules.momentumCardsEnabled) return
+        if (game.turnSeat != myPlayer.seat) return
+        val card = LudoTacticalCard.fromWire(game.readyCard[activeUid]) ?: return
+        if (LudoEngine.isInEndgame(game.tokens, myPlayer.seat, state.isSixPlayerBoard)) {
+            showBanner("Cards locked in endgame", kind = LudoBannerKind.ERROR, durationMs = 1_300L)
+            return
+        }
+        val snap = currentSnapshotForCommit()
+        when (card) {
+            LudoTacticalCard.TWIN_DICE -> {
+                if (game.phase != LudoGamePhase.ROLL || game.usedCardThisTurn || game.pendingTwinDice.isNotEmpty()) return
+                setSubmittingLocked(locked = true)
+                viewModelScope.launch {
+                    try {
+                        repository.activateTwinDice(code, myPlayer.seat, activeUid, snap, serverNowMs())
+                            .onSuccess { offered ->
+                                if (!offered.isNullOrEmpty()) {
+                                    showBanner("TWIN DICE! 🎲", kind = LudoBannerKind.EVENT, durationMs = 1_300L)
+                                }
+                            }
+                            .onFailure { err ->
+                                reportDebugError(
+                                    "TwinDice",
+                                    err.localizedMessage ?: DiagnosticErrorFormatter.format(err),
+                                    emitToast = true
+                                )
+                            }
+                    } finally {
+                        setSubmittingLocked(locked = false)
+                    }
+                }
+            }
+            LudoTacticalCard.REVENGE_DEPLOY -> {
+                if (game.phase != LudoGamePhase.ROLL || game.usedCardThisTurn) return
+                setSubmittingLocked(locked = true)
+                viewModelScope.launch {
+                    try {
+                        repository.activateRevengeDeploy(code, myPlayer.seat, activeUid, snap)
+                            .onSuccess { unlocked ->
+                                if (unlocked != null) {
+                                    showBanner("REVENGE DEPLOY! 🚀", kind = LudoBannerKind.HOME, durationMs = 1_300L)
+                                }
+                            }
+                            .onFailure { err ->
+                                reportDebugError(
+                                    "RevengeDeploy",
+                                    err.localizedMessage ?: DiagnosticErrorFormatter.format(err),
+                                    emitToast = true
+                                )
+                            }
+                    } finally {
+                        setSubmittingLocked(locked = false)
+                    }
+                }
+            }
+            LudoTacticalCard.TACTICAL_NUDGE -> {
+                showBanner("Tap -1 or +1 after rolling", kind = LudoBannerKind.EVENT, durationMs = 1_200L)
+            }
+        }
+    }
+
+    fun chooseTwinDie(die: Int) {
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val activeUid = effectiveUserId()
+        val myPlayer = state.playerByUid(activeUid) ?: return
+        if (state.game.phase != LudoGamePhase.ROLL || state.game.turnSeat != myPlayer.seat) return
+        if (die !in state.game.pendingTwinDice) return
+        val snap = currentSnapshotForCommit()
+        setSubmittingLocked(locked = true, diceRolling = true)
+        viewModelScope.launch {
+            try {
+                repository.chooseTwinDie(code, myPlayer.seat, die, activeUid, snap, serverNowMs())
+                    .onSuccess { committed ->
+                        if (committed != null) {
+                            lastProcessedSeq = maxOf(lastProcessedSeq, canonicalActionSeq(committed.nextState))
+                            _boardState.update { cur ->
+                                cur.copy(
+                                    game = committed.nextState,
+                                    optimisticDiceFace = die,
+                                    isDiceRollingOptimistic = false
+                                )
+                            }
+                            lastMoveLockKey = null
+                            handleGameActionEffects(code, committed.nextState)
+                        }
+                    }
+                    .onFailure { err ->
+                        showBanner(err.localizedMessage ?: "Twin Dice blocked", kind = LudoBannerKind.ERROR, durationMs = 1_400L)
+                    }
+            } finally {
+                setSubmittingLocked(locked = false, diceRolling = false)
+            }
+        }
+    }
+
+    fun applyNudge(delta: Int) {
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val activeUid = effectiveUserId()
+        val myPlayer = state.playerByUid(activeUid) ?: return
+        if (state.game.phase != LudoGamePhase.MOVE || state.game.turnSeat != myPlayer.seat) return
+        autoActionJob?.cancel()
+        val snap = currentSnapshotForCommit()
+        setSubmittingLocked(locked = true)
+        viewModelScope.launch {
+            try {
+                repository.applyTacticalNudge(code, myPlayer.seat, delta, activeUid, snap)
+                    .onSuccess { adjusted ->
+                        if (adjusted != null) {
+                            showBanner(if (delta > 0) "NUDGE +1! ⚡" else "NUDGE -1! ⚡", kind = LudoBannerKind.EVENT, durationMs = 1_300L)
+                        }
+                    }
+                    .onFailure { err ->
+                        showBanner(err.localizedMessage ?: "Can't nudge onto Home", kind = LudoBannerKind.ERROR, durationMs = 1_300L)
+                    }
+            } finally {
+                setSubmittingLocked(locked = false)
+            }
         }
     }
 
@@ -2125,11 +2263,15 @@ class LudoViewModel(
         val moverName = state.playerBySeat(action.seat)?.let {
             it.displayName.ifBlank { it.handle }
         } ?: LudoSeat.fromIndex(action.seat).label
-        when (action.type) {
-            LudoActionType.TRIPLE_SIX -> {
+        val drama = game.dramaBanner
+        when {
+            drama.isNotBlank() && game.dramaBannerSeq > 0L && action.type == LudoActionType.CAPTURE -> {
+                showBanner(drama, kind = LudoBannerKind.CAPTURE, durationMs = 1_300L)
+            }
+            action.type == LudoActionType.TRIPLE_SIX -> {
                 showBanner("💀 $moverName burned 3 SIXES!", kind = LudoBannerKind.ERROR, durationMs = 1_800L)
             }
-            LudoActionType.CAPTURE -> {
+            action.type == LudoActionType.CAPTURE -> {
                 val victimName = if (action.capturedSeat in 0..5) {
                     state.playerBySeat(action.capturedSeat)?.let {
                         it.displayName.ifBlank { it.handle }
@@ -2142,16 +2284,26 @@ class LudoViewModel(
                 } else {
                     "💥 $moverName KNOCKOUT! +1 Roll"
                 }
-                showBanner(cutMsg, kind = LudoBannerKind.CAPTURE, durationMs = 2_200L)
+                showBanner(cutMsg, kind = LudoBannerKind.CAPTURE, durationMs = 1_800L)
             }
-            LudoActionType.MOVE -> {
+            action.type == LudoActionType.MOVE -> {
                 val isSixPlayer = state.isSixPlayerBoard
                 if (action.toStep == LudoEngine.homeStep(isSixPlayer)) {
-                    showBanner("✨ $moverName reached Home! +1 Roll", kind = LudoBannerKind.HOME, durationMs = 1_800L)
+                    showBanner("✨ $moverName reached Home! +1 Roll", kind = LudoBannerKind.HOME, durationMs = 1_500L)
+                } else if (drama.isNotBlank() && game.dramaBannerSeq > 0L) {
+                    showBanner(drama, kind = LudoBannerKind.EVENT, durationMs = 1_300L)
+                } else {
+                    val landedGlobal = LudoEngine.toGlobalOuterIndex(action.seat, action.toStep, isSixPlayer)
+                    if (landedGlobal != null && landedGlobal in LudoEngine.starGlobalIndices(isSixPlayer)) {
+                        showBanner("⭐ SAFE STAR", kind = LudoBannerKind.EVENT, durationMs = 1_300L)
+                    }
                 }
             }
-            LudoActionType.SKIP -> {
-                showBanner("No valid moves • Turn passed", kind = LudoBannerKind.EVENT, durationMs = 1_800L)
+            action.type == LudoActionType.SKIP -> {
+                showBanner(if (drama.isNotBlank()) drama else "No move • Turn passed", kind = LudoBannerKind.EVENT, durationMs = 1_300L)
+            }
+            drama.isNotBlank() && game.dramaBannerSeq > 0L && action.type == LudoActionType.ROLL -> {
+                showBanner(drama, kind = LudoBannerKind.EVENT, durationMs = 1_300L)
             }
             else -> Unit
         }
@@ -2260,9 +2412,9 @@ class LudoViewModel(
     }
 
     /**
-     * Single-owner Auto-Pass (1_050ms ONLY when valid.isEmpty(), with 1 automatic retry on failure).
-     * Manual-only piece movement: whenever >= 1 legal move exists (including a single legal move),
-     * pieces NEVER auto-move and always wait for the player's explicit tap (or AFK timer expiry).
+     * Single-owner Auto-Pass (`380ms` when valid.isEmpty() and not holding TACTICAL_NUDGE)
+     * plus brisk `240ms` Auto-Move for a single legal distinct choice when `rules.autoMoveSingleLegal`
+     * is enabled (strictly skipped when holding `TACTICAL_NUDGE`, `pendingTwinDice` non-empty, or nudged).
      */
     private fun scheduleAutoActionIfNeeded(roomCode: String, game: LudoGameState) {
         val state = _boardState.value
@@ -2285,25 +2437,30 @@ class LudoViewModel(
         if (lastHandledTurnActionKey == turnActionKey) return
 
         autoActionJob?.cancel()
-        val animWaitMs = (estimatedAnimEndAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-        val rules = state.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC
+        val rules = state.meta?.effectiveRules ?: LudoRulesConfig.DYNAMIC_ARENA
+        val isSixPlayer = state.isSixPlayerBoard
+        val inEndgame = LudoEngine.isInEndgame(game.tokens, myPlayer.seat, isSixPlayer)
+        val holdsNudge = rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
+            rules.momentumCardsEnabled &&
+            !inEndgame &&
+            !game.nudgeAppliedThisTurn &&
+            game.readyCard[activeUid] == LudoTacticalCard.TACTICAL_NUDGE.wire
         val valid = LudoEngine.getValidTokenIndices(
             game = game,
             seat = myPlayer.seat,
             dice = game.diceValue,
-            isSixPlayer = state.isSixPlayerBoard,
+            isSixPlayer = isSixPlayer,
             rules = rules,
             excludedSeats = state.leftSeats
         )
 
         if (valid.isEmpty()) {
-            showBanner("No move", kind = LudoBannerKind.EVENT, durationMs = 950L)
+            if (holdsNudge) return
             autoActionJob = viewModelScope.launch {
-                // Wait until dice landing settle finishes cleanly, then auto-skip after brief 450ms beat
-                withTimeoutOrNull(750L) {
+                withTimeoutOrNull(700L) {
                     _isUiTurnAnimating.first { !it }
                 }
-                delay(450L)
+                delay(380L)
                 var waited = 0
                 while (_boardState.value.isSubmitting && waited < 30) {
                     delay(40L)
@@ -2321,7 +2478,6 @@ class LudoViewModel(
 
                 val firstOk = passTurnSuspend(roomCode, expectedSeq = actionSeq)
                 if (!firstOk) {
-                    // Self-healing retry once after 1_000ms if first pass dropped
                     delay(1_000L)
                     val retryCur = _boardState.value
                     if (canonicalActionSeq(retryCur.game) == actionSeq &&
@@ -2333,6 +2489,35 @@ class LudoViewModel(
                     }
                 }
             }
+            return
+        }
+
+        val autoIdx = LudoEngine.findAutoMoveTokenIndex(game, myPlayer.seat, game.diceValue, isSixPlayer, rules)
+        if (rules.autoMoveSingleLegal &&
+            !holdsNudge &&
+            game.pendingTwinDice.isEmpty() &&
+            !game.nudgeAppliedThisTurn &&
+            autoIdx != null
+        ) {
+            autoActionJob = viewModelScope.launch {
+                withTimeoutOrNull(650L) {
+                    _isUiTurnAnimating.first { !it }
+                }
+                delay(240L)
+                var waited = 0
+                while (_boardState.value.isSubmitting && waited < 30) {
+                    delay(40L)
+                    waited++
+                }
+                val cur = _boardState.value
+                if (canonicalActionSeq(cur.game) != actionSeq ||
+                    cur.game.phase != LudoGamePhase.MOVE ||
+                    cur.game.turnSeat != myPlayer.seat
+                ) {
+                    return@launch
+                }
+                onTokenTapped(autoIdx)
+            }
         }
     }
 
@@ -2340,12 +2525,18 @@ class LudoViewModel(
         val state = _boardState.value
         val meta = state.meta ?: return
         val game = state.game
+        val effectiveDurationMs = if (game.turnDurationMs > 0L) {
+            game.turnDurationMs
+        } else {
+            LudoEngine.computeDynamicTurnMs(state.activeSeats.size.coerceAtLeast(2))
+        }
+        val effectiveDurationSec = ((effectiveDurationMs + 999L) / 1000L).toInt().coerceAtLeast(1)
         if (meta.status != LudoRoomStatus.PLAYING || game.phase == LudoGamePhase.FINISHED) {
             if (state.turnRemainingFraction != 1f) {
                 _boardState.update {
                     it.copy(
                         turnRemainingFraction = 1f,
-                        turnRemainingSeconds = LudoEngine.TURN_DURATION_SECONDS
+                        turnRemainingSeconds = effectiveDurationSec
                     )
                 }
             }
@@ -2364,11 +2555,11 @@ class LudoViewModel(
         val effectiveExpiresAt = if (game.turnExpiresAt > 0L) {
             game.turnExpiresAt
         } else {
-            startedAt + LudoEngine.TURN_DURATION_MS
+            startedAt + effectiveDurationMs
         }
         val remainingMs = (effectiveExpiresAt - nowServerMs).coerceAtLeast(0L)
         val turnKey = "${game.matchId}_${game.turnSeat}_${game.turnStartedAt}"
-        val rawSeconds = ((remainingMs + 999L) / 1000L).toInt().coerceIn(0, LudoEngine.TURN_DURATION_SECONDS)
+        val rawSeconds = ((remainingMs + 999L) / 1000L).toInt().coerceIn(0, effectiveDurationSec)
         val seconds = if (lastTimerTurnKey == turnKey) {
             minOf(rawSeconds, lastShownTurnSeconds)
         } else {
@@ -2378,11 +2569,11 @@ class LudoViewModel(
         lastShownTurnSeconds = seconds
         val fraction = if (lastTimerTurnKey == turnKey) {
             minOf(
-                (remainingMs.toFloat() / LudoEngine.TURN_DURATION_MS.toFloat()).coerceIn(0f, 1f),
-                (seconds.toFloat() / LudoEngine.TURN_DURATION_SECONDS.toFloat()).coerceIn(0f, 1f)
+                (remainingMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f),
+                (seconds.toFloat() / effectiveDurationSec.toFloat()).coerceIn(0f, 1f)
             )
         } else {
-            (remainingMs.toFloat() / LudoEngine.TURN_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+            (remainingMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
         }
 
         _boardState.update {

@@ -490,13 +490,161 @@ private fun KeyAnalysisTabContent(
             }
         }
 
-        // Native Compose Canvas Charts
+        // Native Compose Canvas Charts + v2.38 Dynamic Arena Metrics
         if (!match.isLegacyRecord) {
+            if (match.gameEnum == MatchGameType.LUDO || match.gameEnum == MatchGameType.SNAKES) {
+                val isSnakes = match.gameEnum == MatchGameType.SNAKES
+                val totalCuts = match.cutsMade.values.sum()
+                val totalBounties = match.bountyCuts.values.sum()
+                val totalPowers = match.powersUsed.values.sum()
+                val totalBlocked = match.snakesBlocked.values.sum()
+                val maxComeback = match.biggestComebackTiles.values.maxOrNull() ?: 0
+                val rulesetLabel = match.ruleset.takeIf { it.isNotBlank() }?.let {
+                    com.example.ludo.ArenaRuleset.fromWire(it).shortLabel
+                }
+                if (rulesetLabel != null || totalCuts > 0 || totalBounties > 0 || totalPowers > 0 || totalBlocked > 0 || maxComeback > 0) {
+                    item {
+                        val tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (rulesetLabel != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (rulesetLabel.contains("Arena", ignoreCase = true)) tokens.nothingRed else tokens.surfaceCard,
+                                    border = BorderStroke(1.dp, if (rulesetLabel.contains("Arena", ignoreCase = true)) tokens.nothingRed else tokens.hairline)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                        Text(
+                                            text = "RULESET",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = GeistMonoFontFamily,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = if (rulesetLabel.contains("Arena", ignoreCase = true)) Color.White.copy(alpha = 0.85f) else tokens.inkSecondary
+                                        )
+                                        Text(
+                                            text = rulesetLabel.uppercase(),
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontFamily = GeistMonoFontFamily,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = if (rulesetLabel.contains("Arena", ignoreCase = true)) Color.White else tokens.inkPrimary
+                                        )
+                                    }
+                                }
+                            }
+                            val kpis = if (isSnakes) {
+                                listOf(
+                                    "SNAKES BLOCKED" to totalBlocked.toString(),
+                                    "BUMPS" to totalCuts.toString(),
+                                    "POWERS USED" to totalPowers.toString(),
+                                    "BIGGEST COMEBACK" to if (maxComeback > 0) "+$maxComeback" else "—"
+                                )
+                            } else {
+                                listOf(
+                                    "CUTS" to totalCuts.toString(),
+                                    "BOUNTY CUTS" to totalBounties.toString(),
+                                    "POWERS USED" to totalPowers.toString(),
+                                    "BIGGEST COMEBACK" to if (maxComeback > 0) "+$maxComeback" else "—"
+                                )
+                            }
+                            kpis.forEach { (kLabel, kVal) ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = tokens.surfaceCard,
+                                    border = BorderStroke(1.dp, tokens.hairline)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                        Text(
+                                            text = kLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = GeistMonoFontFamily,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = tokens.inkSecondary,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = kVal,
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontFamily = GeistMonoFontFamily,
+                                                fontWeight = FontWeight.Black,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = if (kLabel.contains("BOUNTY") || kLabel.contains("BLOCKED")) tokens.nothingRedText else tokens.inkPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if ((match.gameEnum == MatchGameType.LUDO || match.gameEnum == MatchGameType.SNAKES) &&
                 match.diceHistogram.totalRolls > 0
             ) {
                 item {
-                    DiceHistogramChart(stats = match.diceHistogram)
+                    var selectedHistUid by remember(match.matchId) { mutableStateOf<String?>(null) }
+                    val activeHist = selectedHistUid?.let { match.playerDiceHistograms[it] } ?: match.diceHistogram
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (match.playerDiceHistograms.isNotEmpty()) {
+                            val tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    onClick = { selectedHistUid = null },
+                                    shape = CircleShape,
+                                    color = if (selectedHistUid == null) tokens.inkPrimary else tokens.surfaceElevated,
+                                    border = BorderStroke(1.dp, if (selectedHistUid == null) tokens.inkPrimary else tokens.hairline)
+                                ) {
+                                    Text(
+                                        text = "ALL (${match.diceHistogram.totalRolls})",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = GeistMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = if (selectedHistUid == null) tokens.surfaceCard else tokens.inkPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                                match.players.forEach { p ->
+                                    val pHist = match.playerDiceHistograms[p.uid] ?: return@forEach
+                                    val sel = selectedHistUid == p.uid
+                                    Surface(
+                                        onClick = { selectedHistUid = p.uid },
+                                        shape = CircleShape,
+                                        color = if (sel) tokens.inkPrimary else tokens.surfaceElevated,
+                                        border = BorderStroke(1.dp, if (sel) tokens.inkPrimary else tokens.hairline)
+                                    ) {
+                                        Text(
+                                            text = "${p.labelName.take(10).uppercase()} (${pHist.totalRolls})",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = GeistMonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = if (sel) tokens.surfaceCard else tokens.inkPrimary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        DiceHistogramChart(stats = activeHist)
+                    }
                 }
             }
             if (match.gameEnum == MatchGameType.CHESS && match.materialCurve.size >= 2) {

@@ -270,15 +270,24 @@ fun ModernRoomChatSheet(
     var hasPerformedInitialScroll by remember { mutableStateOf(false) }
     val latestMessageKey = messages.lastOrNull()?.id
     var previousLatestKey by remember { mutableStateOf<String?>(null) }
+    val isFeedFingerDownRef = remember(sheetTestTag) { booleanArrayOf(false) }
+    val lastFeedTouchMsRef = remember(sheetTestTag) { longArrayOf(0L) }
+    val isUserInteractingWithFeed: () -> Boolean = remember(sheetTestTag, listState) {
+        {
+            isFeedFingerDownRef[0] ||
+                listState.isScrollInProgress ||
+                (android.os.SystemClock.elapsedRealtime() - lastFeedTouchMsRef[0]) < 900L
+        }
+    }
 
     LaunchedEffect(isImeVisible) {
         if (isImeVisible) {
             showQuickTray = false
-            if (hasPerformedInitialScroll && messages.isNotEmpty() && !listState.isScrollInProgress && (isNearBottom || wasNearBottom)) {
+            if (hasPerformedInitialScroll && messages.isNotEmpty() && !isUserInteractingWithFeed() && (isNearBottom || wasNearBottom)) {
                 unseenWhileScrolledCount = 0
                 latestUnreadPreview = null
                 wasNearBottom = true
-                listState.scrollToTrueBottomReversed(animated = true)
+                listState.scrollToTrueBottomReversed(animated = true, shouldAbort = isUserInteractingWithFeed)
             }
         }
     }
@@ -331,12 +340,12 @@ fun ModernRoomChatSheet(
                 val imeChanged = imeBottom != prevIme
                 val viewportResizedMeaningfully = kotlin.math.abs(viewportEnd - prevViewport) >= minViewportDeltaPx
                 if (!imeChanged && !viewportResizedMeaningfully) return@collect
-                if (hasPerformedInitialScroll && !listState.isScrollInProgress && messages.isNotEmpty() &&
+                if (hasPerformedInitialScroll && !isUserInteractingWithFeed() && messages.isNotEmpty() &&
                     listState.distanceFromBottomPxReversed() <= strictBottomPx
                 ) {
                     unseenWhileScrolledCount = 0
                     latestUnreadPreview = null
-                    listState.scrollToTrueBottomReversed(animated = false)
+                    listState.scrollToTrueBottomReversed(animated = false, shouldAbort = isUserInteractingWithFeed)
                 }
             }
     }
@@ -352,12 +361,12 @@ fun ModernRoomChatSheet(
             unseenWhileScrolledCount = 0
             latestUnreadPreview = null
             wasNearBottom = true
-            listState.scrollToTrueBottomReversed(animated = true)
-        } else if (!listState.isScrollInProgress && (isNearBottom || wasNearBottom)) {
+            listState.scrollToTrueBottomReversed(animated = true, cancelOngoing = true)
+        } else if (!isUserInteractingWithFeed() && (isNearBottom || wasNearBottom)) {
             unseenWhileScrolledCount = 0
             latestUnreadPreview = null
             wasNearBottom = true
-            listState.scrollToTrueBottomReversed(animated = true)
+            listState.scrollToTrueBottomReversed(animated = true, shouldAbort = isUserInteractingWithFeed)
         } else {
             val prevIdx = if (prevKey != null) messages.indexOfLast { it.id == prevKey } else -1
             unseenWhileScrolledCount += if (prevIdx < 0) 1 else (messages.size - prevIdx - 1).coerceAtLeast(1)
@@ -764,8 +773,25 @@ fun ModernRoomChatSheet(
                             reverseLayout = true,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { alpha = feedAlpha },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                .graphicsLayer { alpha = feedAlpha }
+                                .pointerInput(sheetTestTag) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                            val anyPressed = event.changes.any { it.pressed }
+                                            isFeedFingerDownRef[0] = anyPressed
+                                            if (anyPressed) {
+                                                lastFeedTouchMsRef[0] = android.os.SystemClock.elapsedRealtime()
+                                            }
+                                        }
+                                    }
+                                },
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 10.dp,
+                                bottom = if (typingDockedMembers.isNotEmpty()) 30.dp else 10.dp
+                            ),
                             verticalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
                             itemsIndexed(
@@ -832,6 +858,19 @@ fun ModernRoomChatSheet(
                         }
                     }
 
+                    DockedTypingIndicatorPill(
+                        visible = typingDockedMembers.isNotEmpty(),
+                        members = typingDockedMembers,
+                        onClick = {
+                            wasNearBottom = true
+                            scope.launch { listState.scrollToTrueBottomReversed(animated = true, cancelOngoing = true) }
+                        },
+                        testTag = "${sheetTestTag}_typing_pill",
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 12.dp, bottom = 6.dp)
+                    )
+
                     ScrollToBottomActionCluster(
                         visible = showJumpButton,
                         unreadCount = unseenWhileScrolledCount,
@@ -844,29 +883,12 @@ fun ModernRoomChatSheet(
                             unseenWhileScrolledCount = 0
                             latestUnreadPreview = null
                             wasNearBottom = true
-                            scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
+                            scope.launch { listState.scrollToTrueBottomReversed(animated = true, cancelOngoing = true) }
                         },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 12.dp, bottom = 10.dp),
                         fabTestTag = "${sheetTestTag}_scroll_bottom_fab"
-                    )
-                }
-
-                // Docked animated 3-dot typing pill above composer (visible even when scrolled up!)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = if (typingDockedMembers.isNotEmpty()) 4.dp else 0.dp)
-                ) {
-                    DockedTypingIndicatorPill(
-                        visible = typingDockedMembers.isNotEmpty(),
-                        members = typingDockedMembers,
-                        onClick = {
-                            wasNearBottom = true
-                            scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
-                        },
-                        testTag = "${sheetTestTag}_typing_pill"
                     )
                 }
 
@@ -1239,7 +1261,7 @@ private fun ModernRoomBubbleRow(
     val colors = MorganTheme.colors
     val senderAccent = parseAccentColor(message.accentColorHex, colors.primary)
     val timeLabel = remember(message.timestampMs) { formatShortClock(message.timestampMs) }
-    var bubbleBounds by remember(message.id) { mutableStateOf<Rect?>(null) }
+    var bubbleBoundsRef = remember(message.id) { arrayOfNulls<Rect>(1) }
     val selectionScale by animateFloatAsState(
         targetValue = if (isSelectedForMenu) 1.02f else 1f,
         animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
@@ -1323,7 +1345,7 @@ private fun ModernRoomBubbleRow(
             modifier = Modifier
                 .widthIn(max = 280.dp)
                 .onGloballyPositioned { coords ->
-                    bubbleBounds = coords.boundsInRoot()
+                    bubbleBoundsRef[0] = coords.boundsInRoot()
                 }
         ) {
             if (!isMine && showHeaderAndAvatar) {
@@ -1380,7 +1402,7 @@ private fun ModernRoomBubbleRow(
                 onLongClick = {
                     if (onLongPress != null) {
                         FeedbackManager.playUiTap()
-                        onLongPress(message, bubbleBounds)
+                        onLongPress(message, bubbleBoundsRef[0])
                     }
                 }
             )

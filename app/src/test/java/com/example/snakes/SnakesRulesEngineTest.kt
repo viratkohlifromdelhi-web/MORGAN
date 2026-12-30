@@ -99,6 +99,7 @@ class SnakesRulesEngineTest {
                 hostUid = "host",
                 maxPlayers = 2,
                 mode = SnakesMode.CLASSIC,
+                ruleset = com.example.ludo.ArenaRuleset.PURE_CLASSIC,
                 boardTheme = SnakesBoardTheme.CLASSIC_MINT,
                 status = SnakesRoomStatus.PLAYING
             ),

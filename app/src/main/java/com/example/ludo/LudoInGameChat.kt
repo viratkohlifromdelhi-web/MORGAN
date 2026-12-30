@@ -104,6 +104,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -497,8 +498,14 @@ fun LudoInGameChatModalSheet(
     val isNearBottom by remember(listState, nearBottomPx) {
         derivedStateOf { distanceFromBottomPx <= nearBottomPx }
     }
-    val isInlineTypingVisible by remember(listState, showTypingBubble) {
-        derivedStateOf { showTypingBubble && listState.isItemHalfVisible("typing_indicator_bubble") }
+    val isFeedFingerDownRef = remember { booleanArrayOf(false) }
+    val lastFeedTouchMsRef = remember { longArrayOf(0L) }
+    val isUserInteractingWithFeed: () -> Boolean = remember(listState) {
+        {
+            isFeedFingerDownRef[0] ||
+                listState.isScrollInProgress ||
+                (android.os.SystemClock.elapsedRealtime() - lastFeedTouchMsRef[0]) < 900L
+        }
     }
 
     var unseenWhileScrolledCount by remember { mutableIntStateOf(0) }
@@ -535,12 +542,12 @@ fun LudoInGameChatModalSheet(
         if (chatMessages.isEmpty() || hasPerformedInitialScroll) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
         val alreadyAtBottom = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-        if (!alreadyAtBottom && !listState.isScrollInProgress) {
+        if (!alreadyAtBottom && !isUserInteractingWithFeed()) {
             listState.scrollToItem(0, 0)
         }
         unseenWhileScrolledCount = 0
         latestUnreadPreview = null
-        wasNearBottom = true
+        wasNearBottom = !isUserInteractingWithFeed() || isNearBottom
         previousLatestKey = chatMessages.lastOrNull()?.id
         hasPerformedInitialScroll = true
     }
@@ -562,12 +569,12 @@ fun LudoInGameChatModalSheet(
                 val imeChanged = imeBottom != prevIme
                 val viewportResizedMeaningfully = kotlin.math.abs(viewportEnd - prevViewport) >= minViewportDeltaPx
                 if (!imeChanged && !viewportResizedMeaningfully) return@collect
-                if (hasPerformedInitialScroll && !listState.isScrollInProgress && chatMessages.isNotEmpty() &&
+                if (hasPerformedInitialScroll && !isUserInteractingWithFeed() && chatMessages.isNotEmpty() &&
                     listState.distanceFromBottomPxReversed() <= strictBottomPx
                 ) {
                     unseenWhileScrolledCount = 0
                     latestUnreadPreview = null
-                    listState.scrollToTrueBottomReversed(animated = false)
+                    listState.scrollToTrueBottomReversed(animated = false, shouldAbort = isUserInteractingWithFeed)
                 }
             }
     }
@@ -584,12 +591,12 @@ fun LudoInGameChatModalSheet(
             unseenWhileScrolledCount = 0
             latestUnreadPreview = null
             wasNearBottom = true
-            listState.scrollToTrueBottomReversed(animated = true)
-        } else if (!listState.isScrollInProgress && (isNearBottom || wasNearBottom)) {
+            listState.scrollToTrueBottomReversed(animated = true, cancelOngoing = true)
+        } else if (!isUserInteractingWithFeed() && (isNearBottom || wasNearBottom)) {
             unseenWhileScrolledCount = 0
             latestUnreadPreview = null
             wasNearBottom = true
-            listState.scrollToTrueBottomReversed(animated = true)
+            listState.scrollToTrueBottomReversed(animated = true, shouldAbort = isUserInteractingWithFeed)
         } else {
             val prevIdx = if (prevKey != null) chatMessages.indexOfLast { it.id == prevKey } else -1
             unseenWhileScrolledCount += if (prevIdx < 0) 1 else (chatMessages.size - prevIdx - 1).coerceAtLeast(1)
@@ -810,46 +817,29 @@ fun LudoInGameChatModalSheet(
                     LazyColumn(
                         state = listState,
                         reverseLayout = true,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = 10.dp,
+                            bottom = if (showTypingBubble) 30.dp else 10.dp
+                        ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = feedAlpha }
-                    ) {
-                        if (showTypingBubble) {
-                            item(key = "typing_indicator_bubble", contentType = "typing_indicator") {
-                                val label = com.example.ui.components.formatDockedTypingLabel(typingMembers)
-                                if (colors.isNothing) {
-                                    val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier
-                                            .padding(top = 4.dp, start = 6.dp, bottom = 2.dp)
-                                            .testTag("typing_indicator_bubble")
-                                    ) {
-                                        com.example.ui.components.NothingTypingWaveBubble(tokens = tokens, compact = true)
-                                        Text(
-                                            text = label.uppercase(),
-                                            style = com.example.ui.theme.NothingTextStyles.MonoPill,
-                                            color = tokens.inkSecondary
-                                        )
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                        val anyPressed = event.changes.any { it.pressed }
+                                        isFeedFingerDownRef[0] = anyPressed
+                                        if (anyPressed) {
+                                            lastFeedTouchMsRef[0] = android.os.SystemClock.elapsedRealtime()
+                                        }
                                     }
-                                } else {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 11.5.sp
-                                        ),
-                                        color = colors.primary,
-                                        modifier = Modifier
-                                            .padding(top = 4.dp, start = 4.dp)
-                                            .testTag("typing_indicator_bubble")
-                                    )
                                 }
                             }
-                        }
+                    ) {
                         items(
                             items = reversedMessages,
                             key = { it.id },
@@ -863,6 +853,22 @@ fun LudoInGameChatModalSheet(
                         }
                     }
                 }
+
+                DockedTypingIndicatorPill(
+                    visible = showTypingBubble,
+                    members = typingMembers,
+                    testTag = "typing_indicator_bubble",
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        unseenWhileScrolledCount = 0
+                        latestUnreadPreview = null
+                        wasNearBottom = true
+                        scope.launch { listState.scrollToTrueBottomReversed(animated = true, cancelOngoing = true) }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 12.dp, bottom = 6.dp)
+                )
 
                 // Floating Scroll-to-Bottom Arrow Button + unread badge + clickable preview pill
                 ScrollToBottomActionCluster(
@@ -878,7 +884,7 @@ fun LudoInGameChatModalSheet(
                         unseenWhileScrolledCount = 0
                         latestUnreadPreview = null
                         wasNearBottom = true
-                        scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
+                        scope.launch { listState.scrollToTrueBottomReversed(animated = true, cancelOngoing = true) }
                     },
                     fabTestTag = "ludo_chat_jump_bottom_pill",
                     badgeTestTag = "ludo_chat_unread_badge",
@@ -888,21 +894,6 @@ fun LudoInGameChatModalSheet(
                         .padding(end = 12.dp, bottom = 8.dp)
                 )
             }
-
-            DockedTypingIndicatorPill(
-                visible = showTypingBubble && !isInlineTypingVisible,
-                members = typingMembers,
-                onClick = {
-                    FeedbackManager.playUiTap()
-                    unseenWhileScrolledCount = 0
-                    latestUnreadPreview = null
-                    wasNearBottom = true
-                    scope.launch { listState.scrollToTrueBottomReversed(animated = true) }
-                },
-                modifier = Modifier
-                    .align(Alignment.Start)
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            )
 
             // 3. Auto-Collapsing Single 36.dp Quick Bar (Emojis + Refined Tonal Quick Taunts)
             AnimatedVisibility(
@@ -1497,7 +1488,7 @@ fun LudoDockedChatPanel(
     val latestMsgId = chatMessages.lastOrNull()?.id
 
     LaunchedEffect(imeBottom, latestMsgId) {
-        if (chatMessages.isNotEmpty()) {
+        if (chatMessages.isNotEmpty() && !listState.isScrollInProgress) {
             listState.animateScrollToItem(chatMessages.lastIndex)
         }
     }

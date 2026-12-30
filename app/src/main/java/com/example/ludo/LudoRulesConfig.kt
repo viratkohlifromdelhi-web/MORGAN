@@ -131,6 +131,266 @@ enum class FinishMode(
 }
 
 /**
+ * High-level gameplay ruleset for both Ludo and Snakes & Ladders.
+ * - [DYNAMIC_ARENA] is the default Morgan v2.38 fast-action, comeback-ready ruleset.
+ * - [PURE_CLASSIC] preserves traditional board-blind play with zero power cards or special tiles.
+ */
+@Immutable
+enum class ArenaRuleset(
+    val wire: String,
+    val label: String,
+    val shortLabel: String,
+    val subtitle: String
+) {
+    /** Fast opening (starter piece + 12-die warmup + drought guard), balanced endgame, Momentum cards, Bounty cuts, Hot Tiles & Snakes twists. */
+    DYNAMIC_ARENA(
+        wire = "DYNAMIC_ARENA",
+        label = "Dynamic Arena",
+        shortLabel = "Arena",
+        subtitle = "Starter piece • 12-die warmup • Momentum cards • Hot tiles"
+    ),
+
+    /** Pure board-blind 18-die shoe, triple-six ban, zero starter piece, zero cards, zero Hot Tiles, zero Snakes special tiles. */
+    PURE_CLASSIC(
+        wire = "PURE_CLASSIC",
+        label = "Pure Classic",
+        shortLabel = "Classic",
+        subtitle = "Board-blind 18-die shoe • No cards • No special tiles"
+    );
+
+    companion object {
+        fun fromWire(raw: String?): ArenaRuleset =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) } ?: DYNAMIC_ARENA
+    }
+}
+
+/**
+ * Tactical Momentum cards earned at 100% Momentum in Ludo `DYNAMIC_ARENA`.
+ * Never usable to force an instant finish onto `HOME_STEP` / `SIX_HOME_STEP`.
+ */
+@Immutable
+enum class LudoTacticalCard(
+    val wire: String,
+    val label: String,
+    val shortPill: String
+) {
+    TWIN_DICE(
+        wire = "TWIN_DICE",
+        label = "Twin Dice",
+        shortPill = "TWIN"
+    ),
+    TACTICAL_NUDGE(
+        wire = "TACTICAL_NUDGE",
+        label = "Tactical Nudge",
+        shortPill = "±1 NUDGE"
+    ),
+    REVENGE_DEPLOY(
+        wire = "REVENGE_DEPLOY",
+        label = "Revenge Deploy",
+        shortPill = "DEPLOY"
+    );
+
+    companion object {
+        fun fromWire(raw: String?): LudoTacticalCard? =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+/**
+ * Tactical Momentum cards earned at 100% Momentum in Snakes & Ladders `DYNAMIC_ARENA`.
+ * Restricted strictly outside the endgame lock zone (`pos < targetSquare - 10`).
+ */
+@Immutable
+enum class SnakesTacticalCard(
+    val wire: String,
+    val label: String,
+    val shortPill: String
+) {
+    TWIN_DICE(
+        wire = "TWIN_DICE",
+        label = "Twin Dice",
+        shortPill = "TWIN"
+    ),
+    SNAKE_SHIELD(
+        wire = "SNAKE_SHIELD",
+        label = "Snake Shield",
+        shortPill = "SHIELD"
+    ),
+    STEP_NUDGE(
+        wire = "STEP_NUDGE",
+        label = "Step Nudge",
+        shortPill = "±1 NUDGE"
+    );
+
+    companion object {
+        fun fromWire(raw: String?): SnakesTacticalCard? =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+/**
+ * Deterministic special event tiles placed symmetrically in Snakes & Ladders `DYNAMIC_ARENA`.
+ */
+@Immutable
+enum class SnakesSpecialTileType(
+    val wire: String,
+    val symbol: String,
+    val label: String
+) {
+    SPRINT_3(
+        wire = "SPRINT_3",
+        symbol = "⚡+3",
+        label = "Sprint +3"
+    ),
+    FREE_SHIELD(
+        wire = "FREE_SHIELD",
+        symbol = "🛡️",
+        label = "Free Shield"
+    ),
+    EXTRA_ROLL(
+        wire = "EXTRA_ROLL",
+        symbol = "🎲+1",
+        label = "Extra Roll"
+    ),
+    WILDCARD(
+        wire = "WILDCARD",
+        symbol = "❓",
+        label = "Wildcard"
+    );
+
+    companion object {
+        fun fromWire(raw: String?): SnakesSpecialTileType? =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+/**
+ * Deterministic outcomes of landing on a Snakes & Ladders `WILDCARD` tile.
+ */
+@Immutable
+enum class SnakesWildcardOutcome(
+    val wire: String,
+    val label: String,
+    val shortBanner: String
+) {
+    SWAP_NEAREST_AHEAD(
+        wire = "SWAP_NEAREST_AHEAD",
+        label = "Swap Ahead",
+        shortBanner = "SWAP AHEAD! 🔄"
+    ),
+    ROCKET_5(
+        wire = "ROCKET_5",
+        label = "Rocket +5",
+        shortBanner = "ROCKET +5! 🚀"
+    ),
+    SHIELD_UP(
+        wire = "SHIELD_UP",
+        label = "Shield Up",
+        shortBanner = "SHIELD UP! 🛡️"
+    ),
+    ALL_BACK_2(
+        wire = "ALL_BACK_2",
+        label = "All Rivals -2",
+        shortBanner = "RIVALS -2! ⚡"
+    );
+
+    companion object {
+        fun fromWire(raw: String?): SnakesWildcardOutcome? =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+/** Shared Dynamic Arena balance constants referenced by Engine, RNG, and UI layers. */
+object ArenaBalanceConstants {
+    const val MOMENTUM_MAX = 100
+    const val MOMENTUM_CARD_THRESHOLD = 100
+    const val LUDO_HOT_TILE_INTERVAL_ROUNDS = 6
+    const val LUDO_SAFE_STAR_OVERSTAY_TURNS = 4
+    const val SNAKES_BUMP_PENALTY = 4
+    const val SNAKES_BIG_DROP_THRESHOLD = 15
+    const val SNAKES_ENDGAME_LOCK_OFFSET = 10
+}
+
+/**
+ * Returns the seat-count-scaled turn timer duration in milliseconds.
+ * - Ludo: 2P=18s, 3..4P=15s, 5..6P=12s
+ * - Snakes: 2P=16s, 3..4P=13s, 5..6P=10s
+ */
+fun turnDurationMsForPlayers(playerCount: Int, isSnakes: Boolean = false): Long =
+    if (isSnakes) {
+        when {
+            playerCount <= 2 -> 16_000L
+            playerCount <= 4 -> 13_000L
+            else -> 10_000L
+        }
+    } else {
+        when {
+            playerCount <= 2 -> 18_000L
+            playerCount <= 4 -> 15_000L
+            else -> 12_000L
+        }
+    }
+
+/**
+ * Single source of truth for Ludo Momentum delta (`0..MOMENTUM_MAX`).
+ * Always returns `0` in pure endgame (`inEndgame == true`).
+ */
+fun momentumGainLudo(
+    wasCutByEnemy: Boolean = false,
+    noLegalMove: Boolean = false,
+    bountyCutMade: Boolean = false,
+    cutMade: Boolean = false,
+    landedHotTile: Boolean = false,
+    isTrailing: Boolean = false,
+    rolledLow: Boolean = false,
+    leftOverstayedSafeStar: Boolean = false,
+    cutStreakBonus: Boolean = false,
+    inEndgame: Boolean = false
+): Int {
+    if (inEndgame) return 0
+    var gain = 0
+    if (wasCutByEnemy) gain += 40
+    if (noLegalMove) gain += 20
+    if (bountyCutMade) gain += 30 else if (cutMade) gain += 12
+    if (cutStreakBonus) gain += 10
+    if (landedHotTile) gain += 35
+    if (leftOverstayedSafeStar) gain += 8
+    if (isTrailing) gain += 10
+    if (rolledLow) gain += 6
+    return gain.coerceIn(0, ArenaBalanceConstants.MOMENTUM_MAX)
+}
+
+/**
+ * Single source of truth for Snakes & Ladders Momentum delta (`0..MOMENTUM_MAX`).
+ * Always returns `0` in pure endgame (`inEndgame == true`).
+ */
+fun momentumGainSnakes(
+    snakeDropTiles: Int = 0,
+    wasBumpedByEnemy: Boolean = false,
+    rolledLow: Boolean = false,
+    isTrailing: Boolean = false,
+    inEndgame: Boolean = false
+): Int {
+    if (inEndgame) return 0
+    var gain = 0
+    if (snakeDropTiles >= ArenaBalanceConstants.SNAKES_BIG_DROP_THRESHOLD) {
+        gain += 60
+    } else if (snakeDropTiles > 0) {
+        gain += 35
+    }
+    if (wasBumpedByEnemy) gain += 25
+    if (isTrailing) gain += 10
+    if (rolledLow) gain += 6
+    return gain.coerceIn(0, ArenaBalanceConstants.MOMENTUM_MAX)
+}
+
+/**
+ * Clamps a cumulative Momentum total safely into `0..MOMENTUM_MAX`.
+ */
+fun applyMomentumGain(current: Int, gain: Int): Int =
+    (current + gain.coerceAtLeast(0)).coerceIn(0, ArenaBalanceConstants.MOMENTUM_MAX)
+
+/**
  * One-tap Ludo House Rules presets exposed in Lobby & Solo setup.
  */
 @Immutable
@@ -139,12 +399,14 @@ enum class LudoRulesPreset(
     val label: String,
     val subtitle: String
 ) {
-    CLASSIC("CLASSIC", "Classic", "4 tokens • 6 exit • Balanced shoe"),
+    DYNAMIC_ARENA("DYNAMIC_ARENA", "Dynamic Arena", "Starter piece • Warmup • Cards • Hot tiles"),
+    CLASSIC("CLASSIC", "Classic", "Pure Classic • 4 tokens • 6 exit • 18-die shoe"),
     FAST_BLITZ("FAST_BLITZ", "Fast Blitz", "2 tokens • 1 or 6 exit • 1st Wins"),
     CHAOS_PARTY("CHAOS_PARTY", "Chaos Party", "Pure RNG • Blockades • 3×6 Skip"),
     TEAM_2V2("TEAM_2V2", "Team 2v2", "Opposite partners • Shared win");
 
     fun toConfig(maxPlayers: Int = 4): LudoRulesConfig = when (this) {
+        DYNAMIC_ARENA -> LudoRulesConfig.DYNAMIC_ARENA
         CLASSIC -> LudoRulesConfig.CLASSIC
         FAST_BLITZ -> LudoRulesConfig.FAST_BLITZ
         CHAOS_PARTY -> LudoRulesConfig.CHAOS_PARTY
@@ -172,15 +434,26 @@ data class LudoRulesConfig(
     val safeBlocks: SafeBlockMode = SafeBlockMode.PASSABLE,
     val finishMode: FinishMode = FinishMode.ALL_RANKS,
     val teamMode2v2: Boolean = false,
-    val colorblindShapes: Boolean = false
+    val colorblindShapes: Boolean = false,
+    val ruleset: ArenaRuleset = ArenaRuleset.DYNAMIC_ARENA,
+    val instantStarterPiece: Boolean = true,
+    val hotTilesEnabled: Boolean = true,
+    val bountyCutEnabled: Boolean = true,
+    val momentumCardsEnabled: Boolean = true,
+    val autoMoveSingleLegal: Boolean = true
 ) {
     /** Returns a clamped/sanitized copy safe for a room with [maxPlayers] seats. */
     fun normalized(maxPlayers: Int = 4): LudoRulesConfig {
         val safeTokens = if (tokensPerPlayer <= 2) 2 else 4
         val allowTeam = teamMode2v2 && maxPlayers == 4
+        val isPure = ruleset == ArenaRuleset.PURE_CLASSIC
         return copy(
             tokensPerPlayer = safeTokens,
-            teamMode2v2 = allowTeam
+            teamMode2v2 = allowTeam,
+            instantStarterPiece = if (isPure) false else instantStarterPiece,
+            hotTilesEnabled = if (isPure) false else hotTilesEnabled,
+            bountyCutEnabled = if (isPure) false else bountyCutEnabled,
+            momentumCardsEnabled = if (isPure) false else momentumCardsEnabled
         )
     }
 
@@ -198,6 +471,7 @@ data class LudoRulesConfig(
 
     /** Matching named preset, or null if customized. */
     fun matchingPreset(): LudoRulesPreset? = when (normalized(if (teamMode2v2) 4 else 4)) {
+        DYNAMIC_ARENA -> LudoRulesPreset.DYNAMIC_ARENA
         CLASSIC -> LudoRulesPreset.CLASSIC
         FAST_BLITZ -> LudoRulesPreset.FAST_BLITZ
         CHAOS_PARTY -> LudoRulesPreset.CHAOS_PARTY
@@ -210,9 +484,16 @@ data class LudoRulesConfig(
      * lobby cards, and in-game top bars.
      */
     fun summaryBadges(): List<String> = buildList {
+        add(ruleset.shortLabel)
         add(diceMode.shortLabel)
         add(if (tokensPerPlayer <= 2) "2 Tokens" else "4 Tokens")
         if (exitOnOneOrSix) add("1 or 6 Exit") else add("6 Exit")
+        if (ruleset == ArenaRuleset.DYNAMIC_ARENA) {
+            if (instantStarterPiece) add("Starter")
+            if (hotTilesEnabled) add("Hot Tiles")
+            if (bountyCutEnabled) add("Bounty")
+            if (momentumCardsEnabled) add("Cards")
+        }
         if (safeBlocks == SafeBlockMode.BLOCKADE) add("Blockades")
         if (tripleSixRule == TripleSixRule.FORFEIT_TURN) add("3×6 Skip")
         if (teamMode2v2) add("2v2 Team")
@@ -233,10 +514,34 @@ data class LudoRulesConfig(
         "safeBlocks" to safeBlocks.wire,
         "finishMode" to finishMode.wire,
         "teamMode2v2" to teamMode2v2,
-        "colorblindShapes" to colorblindShapes
+        "colorblindShapes" to colorblindShapes,
+        "ruleset" to ruleset.wire,
+        "instantStarterPiece" to instantStarterPiece,
+        "hotTilesEnabled" to hotTilesEnabled,
+        "bountyCutEnabled" to bountyCutEnabled,
+        "momentumCardsEnabled" to momentumCardsEnabled,
+        "autoMoveSingleLegal" to autoMoveSingleLegal
     )
 
     companion object {
+        val DYNAMIC_ARENA = LudoRulesConfig(
+            diceMode = DiceMode.BALANCED_SHOE,
+            tokensPerPlayer = 4,
+            exitOnOneOrSix = false,
+            bonusOnCapture = true,
+            bonusOnHome = true,
+            tripleSixRule = TripleSixRule.BANNED,
+            safeBlocks = SafeBlockMode.PASSABLE,
+            finishMode = FinishMode.ALL_RANKS,
+            teamMode2v2 = false,
+            ruleset = ArenaRuleset.DYNAMIC_ARENA,
+            instantStarterPiece = true,
+            hotTilesEnabled = true,
+            bountyCutEnabled = true,
+            momentumCardsEnabled = true,
+            autoMoveSingleLegal = true
+        )
+
         val CLASSIC = LudoRulesConfig(
             diceMode = DiceMode.BALANCED_SHOE,
             tokensPerPlayer = 4,
@@ -246,7 +551,13 @@ data class LudoRulesConfig(
             tripleSixRule = TripleSixRule.BANNED,
             safeBlocks = SafeBlockMode.PASSABLE,
             finishMode = FinishMode.ALL_RANKS,
-            teamMode2v2 = false
+            teamMode2v2 = false,
+            ruleset = ArenaRuleset.PURE_CLASSIC,
+            instantStarterPiece = false,
+            hotTilesEnabled = false,
+            bountyCutEnabled = false,
+            momentumCardsEnabled = false,
+            autoMoveSingleLegal = false
         )
 
         val FAST_BLITZ = LudoRulesConfig(
@@ -258,7 +569,13 @@ data class LudoRulesConfig(
             tripleSixRule = TripleSixRule.BANNED,
             safeBlocks = SafeBlockMode.PASSABLE,
             finishMode = FinishMode.FIRST_ONLY,
-            teamMode2v2 = false
+            teamMode2v2 = false,
+            ruleset = ArenaRuleset.DYNAMIC_ARENA,
+            instantStarterPiece = true,
+            hotTilesEnabled = true,
+            bountyCutEnabled = true,
+            momentumCardsEnabled = true,
+            autoMoveSingleLegal = true
         )
 
         val CHAOS_PARTY = LudoRulesConfig(
@@ -270,7 +587,13 @@ data class LudoRulesConfig(
             tripleSixRule = TripleSixRule.FORFEIT_TURN,
             safeBlocks = SafeBlockMode.BLOCKADE,
             finishMode = FinishMode.ALL_RANKS,
-            teamMode2v2 = false
+            teamMode2v2 = false,
+            ruleset = ArenaRuleset.DYNAMIC_ARENA,
+            instantStarterPiece = true,
+            hotTilesEnabled = true,
+            bountyCutEnabled = true,
+            momentumCardsEnabled = true,
+            autoMoveSingleLegal = true
         )
 
         val TEAM_2V2 = LudoRulesConfig(
@@ -282,8 +605,20 @@ data class LudoRulesConfig(
             tripleSixRule = TripleSixRule.BANNED,
             safeBlocks = SafeBlockMode.BLOCKADE,
             finishMode = FinishMode.FIRST_ONLY,
-            teamMode2v2 = true
+            teamMode2v2 = true,
+            ruleset = ArenaRuleset.DYNAMIC_ARENA,
+            instantStarterPiece = true,
+            hotTilesEnabled = true,
+            bountyCutEnabled = true,
+            momentumCardsEnabled = true,
+            autoMoveSingleLegal = true
         )
+
+        fun dynamicArenaDefault(tokensPerPlayer: Int = 4): LudoRulesConfig =
+            DYNAMIC_ARENA.copy(tokensPerPlayer = if (tokensPerPlayer <= 2) 2 else 4)
+
+        fun pureClassic(tokensPerPlayer: Int = 4): LudoRulesConfig =
+            CLASSIC.copy(tokensPerPlayer = if (tokensPerPlayer <= 2) 2 else 4)
 
         fun fromRtdbMap(raw: Map<*, *>?, fallbackTokens: Int = 4): LudoRulesConfig {
             if (raw == null || raw.isEmpty()) {
@@ -298,6 +633,8 @@ data class LudoRulesConfig(
             val rawTokens = (raw["tokensPerPlayer"] as? Number)?.toInt()
                 ?: raw["tokensPerPlayer"]?.toString()?.toIntOrNull()
                 ?: fallbackTokens
+            val ruleset = ArenaRuleset.fromWire(raw["ruleset"]?.toString())
+            val arenaDefault = ruleset == ArenaRuleset.DYNAMIC_ARENA
             return LudoRulesConfig(
                 diceMode = DiceMode.fromWire(raw["diceMode"]?.toString()),
                 tokensPerPlayer = if (rawTokens <= 2) 2 else 4,
@@ -308,11 +645,35 @@ data class LudoRulesConfig(
                 safeBlocks = SafeBlockMode.fromWire(raw["safeBlocks"]?.toString()),
                 finishMode = FinishMode.fromWire(raw["finishMode"]?.toString()),
                 teamMode2v2 = boolOf("teamMode2v2", false),
-                colorblindShapes = boolOf("colorblindShapes", false)
+                colorblindShapes = boolOf("colorblindShapes", false),
+                ruleset = ruleset,
+                instantStarterPiece = if (arenaDefault) boolOf("instantStarterPiece", true) else false,
+                hotTilesEnabled = if (arenaDefault) boolOf("hotTilesEnabled", true) else false,
+                bountyCutEnabled = if (arenaDefault) boolOf("bountyCutEnabled", true) else false,
+                momentumCardsEnabled = if (arenaDefault) boolOf("momentumCardsEnabled", true) else false,
+                autoMoveSingleLegal = boolOf("autoMoveSingleLegal", true)
             )
         }
     }
 }
+
+/** Switches this config cleanly to `DYNAMIC_ARENA` defaults while keeping room/accessibility options. */
+fun LudoRulesConfig.dynamicArenaDefault(): LudoRulesConfig = copy(
+    ruleset = ArenaRuleset.DYNAMIC_ARENA,
+    instantStarterPiece = true,
+    hotTilesEnabled = true,
+    bountyCutEnabled = true,
+    momentumCardsEnabled = true
+)
+
+/** Switches this config cleanly to `PURE_CLASSIC` while keeping room/accessibility options. */
+fun LudoRulesConfig.pureClassic(): LudoRulesConfig = copy(
+    ruleset = ArenaRuleset.PURE_CLASSIC,
+    instantStarterPiece = false,
+    hotTilesEnabled = false,
+    bountyCutEnabled = false,
+    momentumCardsEnabled = false
+)
 
 /**
  * Rolling dice-log entry stored in RTDB & memory (last 50 rolls).

@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -175,11 +177,8 @@ fun NothingCompactTypingDots(
 }
 
 /**
- * Variant C — `GLYPH_FLOATING_PILL` (Docked above composer in `ConversationPane`,
- * `RoomChatSheet`, & game HUD cards).
- *
- * Translucent frosted hardware capsule (`height = 30.dp`) with ringed avatar, miniature
- * LED dot-matrix wave, and tracked uppercase `MonoMeta` label (`"@ADITYA • TYPING"`).
+ * Variant C — `GLYPH_FLOATING_PILL` (Minimal bare typing indicator floating transparently inside
+ * chat feeds with zero card, zero slab, zero border, and zero layout jump).
  */
 @Composable
 fun NothingGlyphTypingPill(
@@ -191,39 +190,48 @@ fun NothingGlyphTypingPill(
     testTag: String = "docked_typing_indicator_pill"
 ) {
     val tokens = nothingTokensFor(MorganTheme.colors.isDark)
-    val displayLabel = remember(members, labelOverride) {
+    val rawLabel = remember(members, labelOverride) {
         formatNothingTypingLabel(members, labelOverride)
     }
+    val retainedLabel = remember { androidx.compose.runtime.mutableStateOf(rawLabel) }
+    if (rawLabel.isNotBlank()) {
+        retainedLabel.value = rawLabel
+    }
+    val displayLabel = if (rawLabel.isNotBlank()) rawLabel else retainedLabel.value
+    val isShown = visible && displayLabel.isNotBlank()
+    val alphaAnim by animateFloatAsState(
+        targetValue = if (isShown) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isShown) 140 else 110),
+        label = "nothing_typing_alpha"
+    )
+    if (!isShown && alphaAnim <= 0.01f) return
 
-    AnimatedVisibility(
-        visible = visible && displayLabel.isNotBlank(),
-        enter = fadeIn(tween(140)),
-        exit = fadeOut(tween(110)),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
+            .graphicsLayer {
+                alpha = alphaAnim
+                translationY = (1f - alphaAnim) * 4.dp.toPx()
+            }
+            .clip(CircleShape)
+            .then(if (isShown) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .testTag(testTag)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .clip(CircleShape)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-                .testTag(testTag)
-        ) {
-            NothingCompactTypingDots(tokens = tokens)
-            Text(
-                text = displayLabel.uppercase(),
-                style = NothingTextStyles.MonoPill.copy(
-                    fontSize = 9.5.sp,
-                    letterSpacing = 0.6.sp
-                ),
-                color = tokens.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 175.dp)
-            )
-        }
+        NothingCompactTypingDots(tokens = tokens)
+        Text(
+            text = displayLabel.uppercase(),
+            style = NothingTextStyles.MonoPill.copy(
+                fontSize = 9.5.sp,
+                lineHeight = 12.sp,
+                letterSpacing = 0.6.sp
+            ),
+            color = tokens.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 175.dp)
+        )
     }
 }
 

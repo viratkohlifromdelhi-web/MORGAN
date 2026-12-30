@@ -123,7 +123,10 @@ enum class SnakesEventType(val wire: String) {
     BUMP("BUMP"),
     BOOST("BOOST"),
     SHIELD_PICKUP("SHIELD_PICKUP"),
-    SHIELD_BLOCK("SHIELD_BLOCK");
+    SHIELD_BLOCK("SHIELD_BLOCK"),
+    SPRINT_3("SPRINT_3"),
+    EXTRA_ROLL("EXTRA_ROLL"),
+    WILDCARD("WILDCARD");
 
     companion object {
         fun fromWire(raw: String?): SnakesEventType =
@@ -359,7 +362,26 @@ data class SnakesGameState(
     val turnStartedAt: Long = 0L,
     val turnNumber: Int = 0,
     val moveSeq: Int = 0,
-    val lastRoll: SnakesLastRoll? = null
+    val lastRoll: SnakesLastRoll? = null,
+    val roomSeed: Long = 0L,
+    val specialTiles: Map<Int, String> = emptyMap(),
+    val momentum: Map<String, Int> = emptyMap(),
+    val readyCard: Map<String, String> = emptyMap(),
+    val pendingTwinDice: List<Int> = emptyList(),
+    val pendingWildcard: String = "",
+    val ladderBonusUsedThisTurn: Boolean = false,
+    val diceBags: Map<String, SnakesDiceBag> = emptyMap(),
+    val recentRollsByUid: Map<String, List<Int>> = emptyMap(),
+    val rollHistory: List<com.example.ludo.LudoRollLogEntry> = emptyList(),
+    val snakesBlocked: Map<String, Int> = emptyMap(),
+    val powersUsed: Map<String, Int> = emptyMap(),
+    val bumpsMade: Map<String, Int> = emptyMap(),
+    val biggestComebackTiles: Map<String, Int> = emptyMap(),
+    val dramaBanner: String = "",
+    val dramaBannerSeq: Long = 0L,
+    val turnDurationMs: Long = 13_000L,
+    val nudgeAppliedThisTurn: Boolean = false,
+    val nudgeBaseDice: Int = 0
 )
 
 @Immutable
@@ -379,7 +401,10 @@ data class SnakesRoomMeta(
     val isLocalPassAndPlay: Boolean = false,
     val hasCustomSeatOrder: Boolean = false,
     val firstTurnMode: String = "RANDOM",
-    val lastSeatChange: com.example.games.RoomSeatChangeEvent? = null
+    val lastSeatChange: com.example.games.RoomSeatChangeEvent? = null,
+    val ruleset: com.example.ludo.ArenaRuleset = com.example.ludo.ArenaRuleset.DYNAMIC_ARENA,
+    val roomSeed: Long = 0L,
+    val specialTiles: Map<Int, String> = emptyMap()
 ) {
     val firstTurnModeEnum: com.example.games.FirstTurnMode
         get() = com.example.games.FirstTurnMode.fromWire(firstTurnMode)
@@ -453,6 +478,7 @@ data class SnakesLobbyUiState(
     val selectedMode: SnakesMode = SnakesMode.CLASSIC,
     val selectedGameMode: com.example.ludo.SnakesGameMode = com.example.ludo.SnakesGameMode.CLASSIC_100,
     val selectedTheme: SnakesBoardTheme = SnakesBoardTheme.CLASSIC_MINT,
+    val ruleset: com.example.ludo.ArenaRuleset = com.example.ludo.ArenaRuleset.DYNAMIC_ARENA,
     val joinCodeInput: String = "",
     val isBusy: Boolean = false,
     val errorMessage: String? = null,
@@ -473,7 +499,11 @@ data class SnakesUiState(
     val unreadChatCount: Int = 0,
     val localThemeOverride: SnakesBoardTheme? = null,
     val toastMessage: String? = null,
-    val serverTimeOffsetMs: Long = 0L
+    val serverTimeOffsetMs: Long = 0L,
+    val turnRemainingFraction: Float = 1f,
+    val turnRemainingSeconds: Int = 13,
+    val isWildcardSpinning: Boolean = false,
+    val activeWildcardOutcome: com.example.ludo.SnakesWildcardOutcome? = null
 ) {
     val effectiveTheme: SnakesBoardTheme
         get() = localThemeOverride ?: room?.meta?.boardTheme ?: SnakesBoardTheme.CLASSIC_MINT
