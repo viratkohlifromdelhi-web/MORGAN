@@ -78,7 +78,7 @@ jobs:
           set -euo pipefail
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --console=plain --no-daemon
+          ./gradlew :app:testDebugUnitTest --console=plain --no-daemon --no-configuration-cache
 
       - name: Build signed release APK
         env:
@@ -140,7 +140,7 @@ jobs:
           chmod +x gradlew
           mkdir -p dist-apks
           if [[ -s app/release.keystore ]]; then
-            ./gradlew :app:assembleRelease -PenableAbiSplits=true --console=plain --no-daemon
+            ./gradlew :app:assembleRelease -PenableAbiSplits=true --console=plain --no-daemon --no-configuration-cache
             REL_DIR="app/build/outputs/apk/release"
             ARM64_SRC="$REL_DIR/app-arm64-v8a-release.apk"
             ARMV7_SRC="$REL_DIR/app-armeabi-v7a-release.apk"
@@ -160,7 +160,7 @@ jobs:
               cp "$ARMV7_SRC" "dist-apks/Morgan-v${VERSION_NAME}-b${VERSION_CODE}-armeabi-v7a.apk"
             fi
           else
-            ./gradlew :app:assembleDebug --console=plain --no-daemon
+            ./gradlew :app:assembleDebug --console=plain --no-daemon --no-configuration-cache
             APK="Morgan-v${VERSION_NAME}-b${VERSION_CODE}.apk"
             cp app/build/outputs/apk/debug/app-debug.apk "$APK"
             cp "$APK" "dist-apks/$APK"
