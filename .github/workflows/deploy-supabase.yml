@@ -45,15 +45,15 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         run: |
           set -euo pipefail
-          supabase functions deploy smart-notifications --project-ref tjzgdzsasqrqukgmacho --no-verify-jwt
-          supabase functions deploy send-push --project-ref tjzgdzsasqrqukgmacho --no-verify-jwt
+          supabase functions deploy smart-notifications --remote=tjzgdzsasqrqukgmacho --no-verify-jwt --yes
+          supabase functions deploy send-push --remote=tjzgdzsasqrqukgmacho --no-verify-jwt --yes
 
       - name: Verify deployed functions
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         run: |
           set -euo pipefail
-          FUNCTIONS_TABLE="$(supabase functions list --project-ref tjzgdzsasqrqukgmacho)"
+          FUNCTIONS_TABLE="$(supabase functions list --remote=tjzgdzsasqrqukgmacho)"
           echo "$FUNCTIONS_TABLE"
           SMART_HTTP="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 \
             -X POST 'https://tjzgdzsasqrqukgmacho.supabase.co/functions/v1/smart-notifications' \
