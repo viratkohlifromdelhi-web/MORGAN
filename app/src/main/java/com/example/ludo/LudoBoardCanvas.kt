@@ -1,5 +1,6 @@
 package com.example.ludo
 
+import android.util.Log
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -15,16 +16,21 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -56,6 +63,7 @@ import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -73,6 +81,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.example.BuildConfig
 import com.example.data.FeedbackManager
 import com.example.data.feedback.FeedbackEvent
 import com.example.data.feedback.FeedbackEventKind
@@ -85,8 +94,9 @@ import com.example.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
 import kotlin.math.abs
@@ -96,11 +106,11 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-internal const val LUDO_HOP_DURATION_MS: Int = 210
-internal const val LUDO_HOP_CADENCE_MS: Long = 22L
+internal const val LUDO_HOP_DURATION_MS: Int = 275
+internal const val LUDO_HOP_CADENCE_MS: Long = 45L
 internal const val LUDO_AI_HOP_DURATION_MS: Int = 145
 internal const val LUDO_AI_HOP_CADENCE_MS: Long = 15L
-internal const val LUDO_UNLOCK_HOP_MS: Int = 270
+internal const val LUDO_UNLOCK_HOP_MS: Int = 275
 internal const val LUDO_AI_UNLOCK_HOP_MS: Int = 175
 internal const val LUDO_HOME_HOP_MS: Int = 280
 internal const val LUDO_AI_HOME_HOP_MS: Int = 190
@@ -181,8 +191,13 @@ private fun transformGridRect(
 }
 
 private fun transformGridOffset(u: Float, v: Float, rotationSteps: Int, cell: Float): Offset {
-    val (tu, tv) = LudoEngine.transformBoardPoint(u, v, rotationSteps)
-    return Offset(tu * cell, tv * cell)
+    val (tx, ty) = LudoEngine.boardPointToScreenCenter(
+        colF = u,
+        rowF = v,
+        boardSizePx = cell * 15f,
+        seatRotationDeg = rotationSteps.mod(4) * 90
+    )
+    return Offset(tx, ty)
 }
 
 private fun snapshotTokensMap(game: LudoGameState): Map<Int, List<Int>> =
@@ -242,6 +257,103 @@ private fun evaluateNestBounceScales(p: Float): Pair<Float, Float> {
     return (1.0f + 0.20f * wave) to (1.0f - 0.18f * wave)
 }
 
+private class LudoDynamicDrawScratch {
+    val previewArcPath = Path()
+    val cornerRadiusSmall = CornerRadius(12f, 12f)
+    private var cachedCornerCell = -1f
+    private var cachedStrokeCell = -1f
+    private var cachedCornerRadius = CornerRadius(12f, 12f)
+    private var impactOuterStroke = Stroke(width = 3f)
+    private var impactInnerStroke = Stroke(width = 2f)
+    private var homeOuterStroke = Stroke(width = 3f)
+    private var homeInnerStroke = Stroke(width = 2f)
+    private var nearHomeStroke = Stroke(width = 2f)
+    private var previewArcStroke = Stroke(
+        width = 4f,
+        cap = StrokeCap.Round,
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+    )
+    private var previewRingStroke = Stroke(width = 3f)
+
+    fun leftYardCornerRadius(cell: Float): CornerRadius {
+        if (abs(cachedCornerCell - cell) > 0.25f) {
+            cachedCornerCell = cell
+            cachedCornerRadius = CornerRadius(cell * 0.25f, cell * 0.25f)
+        }
+        return cachedCornerRadius
+    }
+
+    fun impactOuterStroke(width: Float): Stroke {
+        val q = (width * 2f).roundToInt() * 0.5f
+        if (abs(impactOuterStroke.width - q) >= 0.5f) {
+            impactOuterStroke = Stroke(width = q.coerceAtLeast(1f))
+        }
+        return impactOuterStroke
+    }
+
+    fun impactInnerStroke(width: Float): Stroke {
+        val q = (width * 2f).roundToInt() * 0.5f
+        if (abs(impactInnerStroke.width - q) >= 0.5f) {
+            impactInnerStroke = Stroke(width = q.coerceAtLeast(1f))
+        }
+        return impactInnerStroke
+    }
+
+    fun homeOuterStroke(width: Float): Stroke {
+        val q = (width * 2f).roundToInt() * 0.5f
+        if (abs(homeOuterStroke.width - q) >= 0.5f) {
+            homeOuterStroke = Stroke(width = q.coerceAtLeast(1f))
+        }
+        return homeOuterStroke
+    }
+
+    fun homeInnerStroke(width: Float): Stroke {
+        val q = (width * 2f).roundToInt() * 0.5f
+        if (abs(homeInnerStroke.width - q) >= 0.5f) {
+            homeInnerStroke = Stroke(width = q.coerceAtLeast(1f))
+        }
+        return homeInnerStroke
+    }
+
+    fun ensureCellStrokes(cell: Float) {
+        if (abs(cachedStrokeCell - cell) > 0.5f) {
+            cachedStrokeCell = cell
+            nearHomeStroke = Stroke(width = (cell * 0.055f).coerceAtLeast(1f))
+            previewArcStroke = Stroke(
+                width = (cell * 0.11f).coerceAtLeast(2.5f),
+                cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(cell * 0.26f, cell * 0.16f), 0f)
+            )
+            previewRingStroke = Stroke(width = (cell * 0.09f).coerceAtLeast(2f))
+        }
+    }
+
+    fun nearHomeStroke(cell: Float): Stroke {
+        ensureCellStrokes(cell)
+        return nearHomeStroke
+    }
+
+    fun previewArcStroke(cell: Float): Stroke {
+        ensureCellStrokes(cell)
+        return previewArcStroke
+    }
+
+    fun previewRingStroke(cell: Float): Stroke {
+        ensureCellStrokes(cell)
+        return previewRingStroke
+    }
+}
+
+private val cbStrokeCache = mutableMapOf<Int, Stroke>()
+
+private fun cachedCbStroke(width: Float): Stroke {
+    val key = (width.coerceAtLeast(0.75f) * 4f).roundToInt()
+    return cbStrokeCache.getOrPut(key) {
+        if (cbStrokeCache.size > 24) cbStrokeCache.clear()
+        Stroke(width = key / 4f)
+    }
+}
+
 /**
  * High-performance offscreen-cached 15x15 Ludo board with per-player local perspective,
  * decoupled tile-by-tile hop animation, dramatic 3-stage capture ("cut") choreography,
@@ -267,7 +379,8 @@ fun LudoBoardCanvas(
     onMotionChanged: (Boolean) -> Unit = {},
     pauseIdleAnimations: Boolean = false,
     rules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
-    instantTapMove: Boolean = false,
+    instantTapMove: Boolean = true,
+    twoTapConfirm: Boolean = false,
     showColorblindShapes: Boolean = rules.colorblindShapes,
     modifier: Modifier = Modifier
 ) {
@@ -281,8 +394,11 @@ fun LudoBoardCanvas(
     val effectiveMoveSeat = if (mySeat != null) {
         LudoEngine.effectiveControllableSeat(game.tokens, mySeat, game.finishOrder, rules, isSixPlayer = false)
     } else null
-    var previewTokenIdx by remember(game.seq, game.diceValue, effectiveMoveSeat, isMyMovePhase) {
+    var previewTokenIdx by remember(game.seq, game.diceValue, effectiveMoveSeat, isMyMovePhase, twoTapConfirm) {
         mutableStateOf<Int?>(null)
+    }
+    var ambiguousTokens by remember(game.seq, game.diceValue, effectiveMoveSeat, isMyMovePhase) {
+        mutableStateOf<List<LudoTapCandidate>>(emptyList())
     }
 
     LaunchedEffect(context) {
@@ -951,8 +1067,16 @@ fun LudoBoardCanvas(
             val boardSizeInt = boardWidthPx.roundToInt().coerceAtLeast(0)
             val cellPx = boardWidthPx / 15f
 
-            // 1. Offscreen-Cached HD Static 15x15 Board ImageBitmap (rebuilt ONLY on size/theme/rotation change!)
-            val cachedBoardBitmap = remember(boardSizeInt, boardTheme, rotationSteps, density, layoutDirection) {
+            // 1. Offscreen-Cached HD Static 15x15 Board ImageBitmap (rebuilt ONLY on size/theme/style/rotation/colorblind change!)
+            val cachedBoardBitmap = remember(
+                boardSizeInt,
+                boardTheme,
+                isClassicArena,
+                rotationSteps,
+                showColorblindShapes,
+                density,
+                layoutDirection
+            ) {
                 if (boardSizeInt >= 60) {
                     renderStaticLudoBoardBitmap(
                         sizePx = boardSizeInt,
@@ -985,6 +1109,8 @@ fun LudoBoardCanvas(
 
             val hopArcHeightPx = with(density) { 10.dp.toPx() }
             val unlockArcHeightPx = with(density) { 14.dp.toPx() }
+            val minTapRadiusPx = maxOf(cellPx * 0.68f, with(density) { 26.dp.toPx() })
+            val drawScratch = remember { LudoDynamicDrawScratch() }
             val stationaryPlacements = remember(
                 displayedTokens,
                 seatsToRender,
@@ -1023,78 +1149,271 @@ fun LudoBoardCanvas(
                 }
             }
 
-            // 2. Landing Preview Reticles, Capture Shockwaves/Sparks/Ghost Trail, Home Starburst + Board-Level Tap Fallback
+            // 2. Unified Single-Source-of-Truth Gesture Handler + Zero-GC Dynamic Effects Canvas
+            val hasRolled = game.diceValue in 1..6
             val latestCanSelect by rememberUpdatedState(canSelectToken)
+            val latestIsInputLocked by rememberUpdatedState(isInputLocked)
+            val latestIsAnimating by rememberUpdatedState(activeHop != null || activeCaptureReturn != null)
             val latestMySeat by rememberUpdatedState(mySeat)
-            val latestMySeatCorner by rememberUpdatedState(mySeatCorner)
-            val latestValidIndices by rememberUpdatedState(validTokenIndices)
+            val latestEffectiveMoveSeat by rememberUpdatedState(effectiveMoveSeat ?: mySeat)
+            val latestValidSet by rememberUpdatedState(validSet)
             val latestDisplayedTokens by rememberUpdatedState(displayedTokens)
+            val latestGameTokens by rememberUpdatedState(game.tokens)
             val latestDiceValue by rememberUpdatedState(game.diceValue)
+            val latestRules by rememberUpdatedState(rules)
+            val latestShieldedSeats by rememberUpdatedState(shieldedSeats)
+            val latestPlacements by rememberUpdatedState(stationaryPlacements)
+            val latestTwoTapConfirm by rememberUpdatedState(twoTapConfirm)
+            val latestPreviewTokenIdx by rememberUpdatedState(previewTokenIdx)
+            val latestMinTapRadiusPx by rememberUpdatedState(minTapRadiusPx)
+            val latestRotationSteps by rememberUpdatedState(rotationSteps)
+            val latestBoardWidthPx by rememberUpdatedState(boardWidthPx)
 
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(boardWidthPx) {
+                    .zIndex(50f)
+                    .pointerInput(rotationSteps, hasRolled, isMyMovePhase, validSet, twoTapConfirm, boardWidthPx) {
                         if (boardWidthPx <= 0f) return@pointerInput
                         val tapCellPx = boardWidthPx / 15f
-                        val hitRadiusPx = tapCellPx * 1.6f
-                        detectTapGestures { tapOffset ->
-                            val seat = latestMySeat ?: return@detectTapGestures
-                            val valid = latestValidIndices
-                            if (!latestCanSelect || valid.isEmpty()) return@detectTapGestures
-                            val seatSteps = latestDisplayedTokens[seat]
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                            val downPos = down.position
+                            val slopPx = viewConfiguration.touchSlop
+                            val longPressMs = viewConfiguration.longPressTimeoutMillis
+
+                            // Wait for release OR drag beyond slop OR long-press timeout (ZERO double-tap delay!)
+                            var cancelledByDrag = false
+                            var released = false
+                            val waitResult = withTimeoutOrNull(longPressMs) {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                        ?: break
+                                    if (!change.pressed) {
+                                        released = true
+                                        change.consume()
+                                        break
+                                    }
+                                    val distMoved = hypot(
+                                        change.position.x - downPos.x,
+                                        change.position.y - downPos.y
+                                    )
+                                    if (distMoved > slopPx) {
+                                        cancelledByDrag = true
+                                        break
+                                    }
+                                }
+                                true
+                            }
+
+                            if (cancelledByDrag) return@awaitEachGesture
+
+                            val controlSeat = latestEffectiveMoveSeat
+                            val valid = latestValidSet
+                            val isSubmitting = latestIsInputLocked
+                            val isAnim = latestIsAnimating
+                            val seatSteps = controlSeat?.let { latestDisplayedTokens[it] }
                                 ?: List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
+                            val diceVal = latestDiceValue
+                            val candidates = if (controlSeat != null) {
+                                latestPlacements
+                                    .filter { it.seat == controlSeat }
+                                    .map { p ->
+                                        val curPos = seatSteps.getOrElse(p.tokenIdx) { LudoEngine.BASE_STEP }
+                                        val destPos = if (curPos == LudoEngine.BASE_STEP) LudoEngine.START_STEP else curPos + diceVal
+                                        LudoTapCandidate(
+                                            tokenId = p.tokenIdx,
+                                            screenX = p.center.x,
+                                            screenY = p.center.y,
+                                            pos = curPos,
+                                            isMovable = latestCanSelect && p.tokenIdx in valid,
+                                            destinationPos = destPos
+                                        )
+                                    }
+                            } else {
+                                emptyList()
+                            }
 
-                            var bestTokenIdx: Int? = null
-                            var bestDist = Float.MAX_VALUE
-                            for (idx in valid) {
-                                val progress = seatSteps.getOrElse(idx) { LudoEngine.BASE_STEP }
-                                val (tu, tv) = LudoEngine.getTokenBoardGridPosition(
-                                    seat = seat,
-                                    tokenIndex = idx,
-                                    progress = progress,
-                                    mySeatCorner = latestMySeatCorner
+                            val resolution = if (controlSeat == null || !isMyMovePhase) {
+                                LudoTapResolution.Ignored(if (controlSeat == null) "no_seat" else "not_move_phase")
+                            } else {
+                                LudoEngine.resolveLudoTokenTap(
+                                    tapX = downPos.x,
+                                    tapY = downPos.y,
+                                    candidates = candidates,
+                                    cellSizePx = tapCellPx,
+                                    minTapRadiusPx = latestMinTapRadiusPx,
+                                    isSubmittingMove = isSubmitting
                                 )
-                                val cx = tu * tapCellPx
-                                val cy = tv * tapCellPx
-                                val dist = hypot(tapOffset.x - cx, tapOffset.y - cy)
-                                if (dist <= hitRadiusPx && dist < bestDist) {
-                                    bestDist = dist
-                                    bestTokenIdx = idx
-                                }
-                            }
-                            if (bestTokenIdx != null) {
-                                GameHaptics.onLineOrMove(latestView)
-                                latestOnTokenTapped(bestTokenIdx)
-                                return@detectTapGestures
                             }
 
-                            // Home-Yard Region Fallback: own 6x6 yard is ALWAYS rotated to bottom-left (0..6, 9..15)
-                            if (tapOffset.x in 0f..(6f * tapCellPx) &&
-                                tapOffset.y in (9f * tapCellPx)..(15f * tapCellPx)
-                            ) {
-                                if (latestDiceValue == 6) {
-                                    val firstBaseIdx = valid.firstOrNull { idx ->
-                                        seatSteps.getOrElse(idx) { LudoEngine.BASE_STEP } == LudoEngine.BASE_STEP
-                                    }
-                                    if (firstBaseIdx != null) {
+                            if (waitResult == null && !released) {
+                                // Long-press: show glowing destination preview arc without committing!
+                                when (resolution) {
+                                    is LudoTapResolution.Move -> {
                                         GameHaptics.onLineOrMove(latestView)
-                                        latestOnTokenTapped(firstBaseIdx)
+                                        ambiguousTokens = emptyList()
+                                        previewTokenIdx = resolution.tokenId
+                                        if (BuildConfig.DEBUG) {
+                                            Log.d(
+                                                "MorganLudoAudit",
+                                                "longPress tap=(${downPos.x.roundToInt()},${downPos.y.roundToInt()}) matchedTokenId=${resolution.tokenId} distancePx=${resolution.distancePx.roundToInt()} movableCount=${valid.size} isAnimating=$isAnim isSubmitting=$isSubmitting dispatched=false reason=long_press_preview"
+                                            )
+                                        }
                                     }
-                                } else if (latestDiceValue in 1..5) {
-                                    val anyBase = seatSteps.any { it == LudoEngine.BASE_STEP }
-                                    if (anyBase) {
-                                        FeedbackManager.playInvalidAction()
+                                    is LudoTapResolution.Ambiguous -> {
+                                        GameHaptics.onLineOrMove(latestView)
+                                        previewTokenIdx = null
+                                        ambiguousTokens = resolution.matchingTokens
+                                    }
+                                    is LudoTapResolution.Ignored -> {
+                                        if (BuildConfig.DEBUG) {
+                                            Log.d(
+                                                "MorganLudoAudit",
+                                                "longPress tap=(${downPos.x.roundToInt()},${downPos.y.roundToInt()}) matchedTokenId=null distancePx=-1 movableCount=${valid.size} isAnimating=$isAnim isSubmitting=$isSubmitting dispatched=false reason=${resolution.reason}"
+                                            )
+                                        }
                                     }
                                 }
+                                // Drain until finger lifts so release never triggers an accidental tap commit
+                                do {
+                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                    ev.changes.forEach { it.consume() }
+                                } while (ev.changes.any { it.pressed })
+                                return@awaitEachGesture
+                            }
+
+                            // Instant Short Tap (0ms double-tap wait!)
+                            var dispatched = false
+                            var matchedId: Int? = null
+                            var matchedDist = -1f
+                            var ignoreReason = ""
+                            when (resolution) {
+                                is LudoTapResolution.Move -> {
+                                    matchedId = resolution.tokenId
+                                    matchedDist = resolution.distancePx
+                                    if (latestTwoTapConfirm && latestPreviewTokenIdx != resolution.tokenId) {
+                                        GameHaptics.onLineOrMove(latestView)
+                                        ambiguousTokens = emptyList()
+                                        previewTokenIdx = resolution.tokenId
+                                        ignoreReason = "two_tap_preview"
+                                    } else {
+                                        previewTokenIdx = null
+                                        ambiguousTokens = emptyList()
+                                        GameHaptics.onLineOrMove(latestView)
+                                        latestOnTokenTapped(resolution.tokenId)
+                                        dispatched = true
+                                    }
+                                }
+                                is LudoTapResolution.Ambiguous -> {
+                                    previewTokenIdx = null
+                                    ambiguousTokens = resolution.matchingTokens
+                                    GameHaptics.onLineOrMove(latestView)
+                                    ignoreReason = "ambiguous_distinct_outcomes(${resolution.matchingTokens.size})"
+                                }
+                                is LudoTapResolution.Ignored -> {
+                                    ignoreReason = resolution.reason
+                                    if (previewTokenIdx != null || ambiguousTokens.isNotEmpty()) {
+                                        previewTokenIdx = null
+                                        ambiguousTokens = emptyList()
+                                    }
+                                    // Home-Yard Region Fallback: own 6x6 yard is rotated to bottom-left (0..6, 9..15)
+                                    if (!isSubmitting &&
+                                        controlSeat != null &&
+                                        isMyMovePhase &&
+                                        valid.isNotEmpty() &&
+                                        resolution.reason == "out_of_radius" &&
+                                        downPos.x in 0f..(6f * tapCellPx) &&
+                                        downPos.y in (9f * tapCellPx)..(15f * tapCellPx)
+                                    ) {
+                                        if (LudoEngine.isExitRoll(diceVal, latestRules.exitOnOneOrSix)) {
+                                            val firstBaseIdx = valid.firstOrNull { idx ->
+                                                seatSteps.getOrElse(idx) { LudoEngine.BASE_STEP } == LudoEngine.BASE_STEP
+                                            }
+                                            if (firstBaseIdx != null) {
+                                                matchedId = firstBaseIdx
+                                                GameHaptics.onLineOrMove(latestView)
+                                                latestOnTokenTapped(firstBaseIdx)
+                                                dispatched = true
+                                                ignoreReason = ""
+                                            }
+                                        } else if (seatSteps.any { it == LudoEngine.BASE_STEP }) {
+                                            FeedbackManager.playInvalidAction()
+                                            ignoreReason = "yard_needs_exit_roll"
+                                        }
+                                    }
+                                }
+                            }
+                            if (BuildConfig.DEBUG) {
+                                Log.d(
+                                    "MorganLudoAudit",
+                                    "tap=(${downPos.x.roundToInt()},${downPos.y.roundToInt()}) matchedTokenId=$matchedId distancePx=${matchedDist.roundToInt()} movableCount=${valid.size} isAnimating=$isAnim isSubmitting=$isSubmitting dispatched=$dispatched" +
+                                        if (!dispatched && ignoreReason.isNotEmpty()) " reason=$ignoreReason" else ""
+                                )
                             }
                         }
                     }
             ) {
                 val cell = size.width / 15f
+                val rotDeg = latestRotationSteps * 90
 
-                // Clean board surface while moving pieces (guide arcs, safe-star shimmer, danger pips,
-                // dashed boxes, and ghost silhouettes removed; selectable pawns still pulse directly).
+                // Long-press / two-tap glowing destination preview arc (ONLY shown when previewTokenIdx != null; NEVER idle!)
+                val pIdx = previewTokenIdx
+                val moveSeat = effectiveMoveSeat ?: mySeat
+                if (pIdx != null && canSelectToken && moveSeat != null && pIdx in validSet && game.diceValue in 1..6) {
+                    val seatStepsNow = displayedTokens[moveSeat] ?: game.tokensForSeat(moveSeat)
+                    val pFrom = seatStepsNow.getOrElse(pIdx) { LudoEngine.BASE_STEP }
+                    val pTarget = if (pFrom == LudoEngine.BASE_STEP) LudoEngine.START_STEP else pFrom + game.diceValue
+                    val startPlacement = stationaryPlacements.firstOrNull { it.seat == moveSeat && it.tokenIdx == pIdx }
+                    val (destX, destY) = LudoEngine.tokenBoardCenter(moveSeat, pIdx, pTarget).let { pt ->
+                        LudoEngine.boardPointToScreenCenter(pt.colF, pt.rowF, size.width, rotDeg)
+                    }
+                    val startX = startPlacement?.center?.x ?: destX
+                    val startY = startPlacement?.center?.y ?: destY
+                    val midX = (startX + destX) * 0.5f
+                    val midY = (startY + destY) * 0.5f - cell * 1.15f
+                    val pCapture = LudoEngine.findCapturableOpponent(
+                        tokens = game.tokens,
+                        movingSeat = moveSeat,
+                        targetStep = pTarget,
+                        shieldedSeats = shieldedSeats,
+                        rules = rules
+                    ) != null
+                    val pHome = pTarget == LudoEngine.HOME_STEP
+                    val pGlobal = LudoEngine.toGlobalOuterIndex(moveSeat, pTarget)
+                    val pSafe = pGlobal != null && pGlobal in LudoEngine.SAFE_GLOBAL_INDICES
+                    val pHunted = !pHome && !pSafe && pTarget in LudoEngine.START_STEP..LudoEngine.OUTER_LAST_STEP &&
+                        LudoEngine.isTokenInDanger(game.tokens, moveSeat, pTarget, isSixPlayer = false, excludedSeats = leftSeats)
+                    val arcColor = when {
+                        pCapture -> Color(0xFFFF3B4E)
+                        pHome -> Color(0xFFF59E0B)
+                        pSafe -> Color(0xFF14B8A6)
+                        pHunted -> Color(0xFFF97316)
+                        else -> boardTheme.seatPalette(moveSeat).highlight
+                    }
+                    val pulseNow = pulseProgress.value
+                    drawScratch.previewArcPath.reset()
+                    drawScratch.previewArcPath.moveTo(startX, startY)
+                    drawScratch.previewArcPath.quadraticTo(midX, midY, destX, destY)
+                    drawPath(
+                        path = drawScratch.previewArcPath,
+                        color = arcColor.copy(alpha = 0.85f),
+                        style = drawScratch.previewArcStroke(cell)
+                    )
+                    drawCircle(
+                        color = arcColor.copy(alpha = 0.24f + 0.14f * pulseNow),
+                        radius = cell * (0.48f + 0.08f * pulseNow),
+                        center = Offset(destX, destY)
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.92f),
+                        radius = cell * (0.42f + 0.06f * pulseNow),
+                        center = Offset(destX, destY),
+                        style = drawScratch.previewRingStroke(cell)
+                    )
+                }
 
                 // Stage C: 4-dot faded ghost trail behind retreating captured victim
                 activeCaptureReturn?.let { ret ->
@@ -1161,14 +1480,14 @@ fun LudoBoardCanvas(
                             color = crimson.copy(alpha = 0.96f * flashFade),
                             radius = cell * (0.36f + 1.38f * burstP),
                             center = impactCenter,
-                            style = Stroke(width = cell * (0.16f * (1f - burstP * 0.65f)))
+                            style = drawScratch.impactOuterStroke(cell * (0.16f * (1f - burstP * 0.65f)))
                         )
                         // Inner warm gold shockwave ring (#FFD166)
                         drawCircle(
                             color = warmGold.copy(alpha = 0.94f * flashFade),
                             radius = cell * (0.24f + 0.94f * burstP),
                             center = impactCenter,
-                            style = Stroke(width = cell * (0.115f * (1f - burstP * 0.55f)))
+                            style = drawScratch.impactInnerStroke(cell * (0.115f * (1f - burstP * 0.55f)))
                         )
 
                         // 14 radial sparks/shards bursting outward with gravity drop and smooth fade
@@ -1225,13 +1544,13 @@ fun LudoBoardCanvas(
                         color = goldPrimary.copy(alpha = 0.95f * fade),
                         radius = cell * (0.45f + 1.85f * p),
                         center = homeCenter,
-                        style = Stroke(width = cell * (0.16f * (1f - p * 0.55f)))
+                        style = drawScratch.homeOuterStroke(cell * (0.16f * (1f - p * 0.55f)))
                     )
                     drawCircle(
                         color = homeBurstAccent.copy(alpha = 0.78f * fade),
                         radius = cell * (0.30f + 1.25f * p),
                         center = homeCenter,
-                        style = Stroke(width = cell * (0.10f * (1f - p * 0.45f)))
+                        style = drawScratch.homeInnerStroke(cell * (0.10f * (1f - p * 0.45f)))
                     )
                     val rayCount = 12
                     val innerR = cell * (0.42f + 0.55f * p)
@@ -1275,12 +1594,13 @@ fun LudoBoardCanvas(
                             color = Color(0xFFFFE58F).copy(alpha = 0.24f + 0.26f * p),
                             radius = finishR * 0.90f,
                             center = homeCenter,
-                            style = Stroke(width = cell * 0.055f)
+                            style = drawScratch.nearHomeStroke(cell)
                         )
                     }
                 }
 
                 // Upright muted "Left" stamp + subtle yard dim veil for any seat removed by host
+                val leftCornerRadius = drawScratch.leftYardCornerRadius(cell)
                 for (leftSeat in leftSeats) {
                     if (leftSeat !in 0..3) continue
                     val vCorner = LudoEngine.canonicalSeatToVisualCorner(leftSeat, mySeatCorner)
@@ -1294,7 +1614,7 @@ fun LudoBoardCanvas(
                         color = Color(0x990F172A),
                         topLeft = Offset(yLeft * cell, yTop * cell),
                         size = Size(6f * cell, 6f * cell),
-                        cornerRadius = CornerRadius(cell * 0.25f, cell * 0.25f)
+                        cornerRadius = leftCornerRadius
                     )
                     drawUprightLeftStamp(
                         center = Offset((yLeft + 3f) * cell, (yTop + 3f) * cell),
@@ -1304,7 +1624,7 @@ fun LudoBoardCanvas(
                 }
             }
 
-            // 3. Real Clickable Compose Token Layers positioned at exact getTokenBoardGridPosition coordinates
+            // 3. Visual Pawn Layers + Long-press preview pill + Distinct-overlap micro-picker
             if (boardWidthPx > 0f) {
                 val cellDp = maxWidth / 15f
                 val tokenTouchDp = maxOf(46.dp, cellDp * 1.55f)
@@ -1313,57 +1633,17 @@ fun LudoBoardCanvas(
                 val hoverBobMaxPx = with(density) { 2.5.dp.toPx() }
                 val classicHoverBobMaxPx = with(density) { 3.5.dp.toPx() }
 
-                // Optional clickable landing dot targets (zIndex 5f — below selectable tokens at zIndex 20f)
-                if (canSelectToken && mySeat != null && game.diceValue in 1..6) {
-                    val seatTokens = game.tokensForSeat(mySeat)
-                    val seenLandingSteps = HashSet<Int>()
-                    validSet.forEach { tokenIdx ->
-                        val fromStep = seatTokens.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
-                        val targetStep = if (fromStep == LudoEngine.BASE_STEP) LudoEngine.START_STEP else fromStep + game.diceValue
-                        if (!seenLandingSteps.add(targetStep)) return@forEach
-                        val targetPt = LudoEngine.tokenBoardCenter(mySeat, tokenIdx, targetStep)
-                        val targetCenter = transformGridOffset(targetPt.colF, targetPt.rowF, rotationSteps, cellPx)
-                        val dotHitDp = maxOf(44.dp, cellDp * 1.15f)
-                        val dotHalfPx = with(density) { dotHitDp.toPx() } / 2f
-                        key("landing_dot_${mySeat}_$tokenIdx") {
-                            val dotInteraction = remember { MutableInteractionSource() }
-                            Box(
-                                modifier = Modifier
-                                    .offset {
-                                        IntOffset(
-                                            (targetCenter.x - dotHalfPx).roundToInt(),
-                                            (targetCenter.y - dotHalfPx).roundToInt()
-                                        )
-                                    }
-                                    .size(dotHitDp)
-                                    .zIndex(5f)
-                                    .clickable(
-                                        interactionSource = dotInteraction,
-                                        indication = null
-                                    ) {
-                                        GameHaptics.onLineOrMove(latestView)
-                                        previewTokenIdx = null
-                                        latestOnTokenTapped(tokenIdx)
-                                    }
-                                    .semantics {
-                                        contentDescription = "Move token ${tokenIdx + 1} to destination"
-                                    }
-                            )
-                        }
-                    }
-
-                    // Floating tap-to-preview destination pill badge ("CAPTURE!", "SAFE ★", "HOME!")
+                // Long-press / two-tap floating destination pill badge ("CUT!", "SAFE ★", "HOME!", "HUNTED", "MOVE")
+                val moveSeat = effectiveMoveSeat ?: mySeat
+                if (canSelectToken && moveSeat != null && game.diceValue in 1..6) {
+                    val seatTokens = displayedTokens[moveSeat] ?: game.tokensForSeat(moveSeat)
                     val pIdx = previewTokenIdx
                     if (pIdx != null && pIdx in validSet) {
-                        val moveSeat = effectiveMoveSeat ?: mySeat
                         val pFrom = seatTokens.getOrElse(pIdx) { LudoEngine.BASE_STEP }
                         val pTarget = if (pFrom == LudoEngine.BASE_STEP) LudoEngine.START_STEP else pFrom + game.diceValue
-                        val pCenter = transformGridOffset(
-                            LudoEngine.tokenBoardCenter(moveSeat, pIdx, pTarget).colF,
-                            LudoEngine.tokenBoardCenter(moveSeat, pIdx, pTarget).rowF,
-                            rotationSteps,
-                            cellPx
-                        )
+                        val (px, py) = LudoEngine.tokenBoardCenter(moveSeat, pIdx, pTarget).let { pt ->
+                            LudoEngine.boardPointToScreenCenter(pt.colF, pt.rowF, boardWidthPx, rotationSteps * 90)
+                        }
                         val pCapture = LudoEngine.findCapturableOpponent(
                             tokens = game.tokens,
                             movingSeat = moveSeat,
@@ -1373,45 +1653,105 @@ fun LudoBoardCanvas(
                         ) != null
                         val pHome = pTarget == LudoEngine.HOME_STEP
                         val pGlobal = LudoEngine.toGlobalOuterIndex(moveSeat, pTarget)
-                        val pSafe = pGlobal != null && pGlobal in LudoEngine.STAR_GLOBAL_INDICES
+                        val pSafe = pGlobal != null && pGlobal in LudoEngine.SAFE_GLOBAL_INDICES
+                        val pHunted = !pHome && !pSafe && pTarget in LudoEngine.START_STEP..LudoEngine.OUTER_LAST_STEP &&
+                            LudoEngine.isTokenInDanger(game.tokens, moveSeat, pTarget, isSixPlayer = false, excludedSeats = leftSeats)
                         val (badgeText, badgeBg) = when {
-                            pCapture -> "CAPTURE!" to Color(0xFFD71921)
+                            pCapture -> "CUT!" to Color(0xFFD71921)
                             pHome -> "HOME!" to Color(0xFFB45309)
                             pSafe -> "SAFE ★" to Color(0xFF0F766E)
-                            else -> "TAP TO MOVE" to Color(0xFF18181D)
+                            pHunted -> "HUNTED" to Color(0xFFC2410C)
+                            else -> "MOVE" to Color(0xFF18181D)
                         }
-                        val pillHalfW = with(density) { 44.dp.toPx() }
+                        val pillHalfW = with(density) { 36.dp.toPx() }
                         val pillLift = with(density) { 30.dp.toPx() }
                         val dotConfirm = remember { MutableInteractionSource() }
-                        androidx.compose.material3.Surface(
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                        Surface(
+                            shape = RoundedCornerShape(50),
                             color = badgeBg,
                             border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.85f)),
-                            shadowElevation = 6.dp,
                             modifier = Modifier
                                 .offset {
                                     IntOffset(
-                                        (pCenter.x - pillHalfW).roundToInt().coerceAtLeast(4),
-                                        (pCenter.y - pillLift).roundToInt().coerceAtLeast(4)
+                                        (px - pillHalfW).roundToInt().coerceIn(4, (boardWidthPx - pillHalfW * 2f - 4f).roundToInt().coerceAtLeast(4)),
+                                        (py - pillLift).roundToInt().coerceIn(4, (boardWidthPx - 48f).roundToInt().coerceAtLeast(4))
                                     )
                                 }
-                                .zIndex(40f)
+                                .zIndex(65f)
                                 .clickable(interactionSource = dotConfirm, indication = null) {
                                     GameHaptics.onLineOrMove(latestView)
                                     previewTokenIdx = null
+                                    ambiguousTokens = emptyList()
                                     latestOnTokenTapped(pIdx)
                                 }
                         ) {
-                            androidx.compose.material3.Text(
+                            Text(
                                 text = badgeText,
                                 style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = com.example.ui.theme.GeistMonoFontFamily,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
+                                    fontWeight = FontWeight.ExtraBold,
                                     fontFeatureSettings = "tnum"
                                 ),
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
+                        }
+                    }
+
+                    // Compact floating micro-picker ONLY when 2+ distinct-outcome movable tokens overlap awkwardly
+                    if (ambiguousTokens.size > 1) {
+                        val anchorX = ambiguousTokens.map { it.screenX }.average().toFloat()
+                        val anchorY = ambiguousTokens.map { it.screenY }.average().toFloat()
+                        val pickerHalfW = with(density) { 56.dp.toPx() }
+                        val pickerLift = with(density) { 40.dp.toPx() }
+                        val seatColor = boardTheme.seatPalette(moveSeat).primary
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xEE18181D),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.72f)),
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        (anchorX - pickerHalfW).roundToInt().coerceIn(4, (boardWidthPx - pickerHalfW * 2f - 4f).roundToInt().coerceAtLeast(4)),
+                                        (anchorY - pickerLift).roundToInt().coerceIn(4, (boardWidthPx - 56f).roundToInt().coerceAtLeast(4))
+                                    )
+                                }
+                                .zIndex(70f)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                ambiguousTokens.forEach { candidate ->
+                                    val destLabel = when {
+                                        candidate.destinationPos == LudoEngine.HOME_STEP -> "H"
+                                        candidate.pos == LudoEngine.BASE_STEP -> "OUT"
+                                        else -> "#${candidate.tokenId + 1}"
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(seatColor)
+                                            .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                                            .clickable {
+                                                GameHaptics.onLineOrMove(latestView)
+                                                ambiguousTokens = emptyList()
+                                                previewTokenIdx = null
+                                                latestOnTokenTapped(candidate.tokenId)
+                                            }
+                                    ) {
+                                        Text(
+                                            text = destLabel,
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1420,7 +1760,7 @@ fun LudoBoardCanvas(
                     key(placement.seat, placement.tokenIdx) {
                         val pal = boardTheme.seatPalette(placement.seat)
                         val isSelectable = canSelectToken &&
-                            placement.seat == mySeat &&
+                            placement.seat == (effectiveMoveSeat ?: mySeat) &&
                             placement.tokenIdx in validSet
                         val isSquashTarget = contactSquashToken?.seat == placement.seat &&
                             contactSquashToken?.tokenIdx == placement.tokenIdx
@@ -1436,7 +1776,6 @@ fun LudoBoardCanvas(
                             isSquashTarget || isVictimFlashTarget -> 18f + yDepthBias * 0.3f
                             else -> 10f + yDepthBias + placement.stackOrder * 0.1f
                         }
-                        val tokenInteraction = remember { MutableInteractionSource() }
                         val tokenModifier = Modifier
                             .offset {
                                 IntOffset(
@@ -1454,22 +1793,6 @@ fun LudoBoardCanvas(
                                 } else {
                                     "$seatName piece ${placement.tokenIdx + 1}"
                                 }
-                            }
-                            .clickable(
-                                enabled = isSelectable || placement.seat == mySeat,
-                                interactionSource = tokenInteraction,
-                                indication = null
-                            ) {
-                                if (isSelectable) {
-                                    if (!instantTapMove && validSet.size > 1 && previewTokenIdx != placement.tokenIdx) {
-                                        GameHaptics.onLineOrMove(latestView)
-                                        previewTokenIdx = placement.tokenIdx
-                                        return@clickable
-                                    }
-                                    previewTokenIdx = null
-                                    GameHaptics.onLineOrMove(latestView)
-                                }
-                                latestOnTokenTapped(placement.tokenIdx)
                             }
 
                         val scaleProv: (() -> Float)? = if (isVictimFlashTarget) {
@@ -2922,39 +3245,15 @@ private fun computeTokenVisualPlacements(
             else -> 0.68f
         }
         bucket.forEachIndexed { idx, ref ->
-            val (tu, tv) = LudoEngine.getTokenBoardGridPosition(
-                seat = ref.seat,
-                tokenIndex = ref.tokenIdx,
-                progress = ref.step,
-                mySeatCorner = rotationSteps
+            val (stackDx, stackDy) = LudoEngine.tokenStackOffset(idx, count, cellPx)
+            val (sxCenter, syCenter) = LudoEngine.boardPointToScreenCenter(
+                colF = ref.basePoint.colF,
+                rowF = ref.basePoint.rowF,
+                boardSizePx = cellPx * 15f,
+                seatRotationDeg = rotationSteps.mod(4) * 90,
+                stackOffsetX = stackDx,
+                stackOffsetY = stackDy
             )
-            val tileCenter = Offset(tu * cellPx, tv * cellPx)
-            val offset = when {
-                count <= 1 -> Offset.Zero
-                count == 2 -> {
-                    if (idx == 0) Offset(-cellPx * 0.20f, -cellPx * 0.09f)
-                    else Offset(cellPx * 0.20f, cellPx * 0.09f)
-                }
-                count == 3 -> when (idx) {
-                    0 -> Offset(0f, -cellPx * 0.20f)
-                    1 -> Offset(-cellPx * 0.21f, cellPx * 0.16f)
-                    else -> Offset(cellPx * 0.21f, cellPx * 0.16f)
-                }
-                count == 4 -> {
-                    val dx = if (idx % 2 == 0) -cellPx * 0.20f else cellPx * 0.20f
-                    val dy = if (idx < 2) -cellPx * 0.20f else cellPx * 0.20f
-                    Offset(dx, dy)
-                }
-                else -> {
-                    val clusterRadius = cellPx * 0.25f
-                    val angle = (2.0 * PI * idx / count) - PI / 4.0
-                    Offset(
-                        x = (cos(angle) * clusterRadius).toFloat(),
-                        y = (sin(angle) * clusterRadius).toFloat()
-                    )
-                }
-            }
-
             var sx = 1f
             var sy = 1f
             var shadowMul = 1f
@@ -2981,7 +3280,7 @@ private fun computeTokenVisualPlacements(
                 TokenVisualPlacement(
                     seat = ref.seat,
                     tokenIdx = ref.tokenIdx,
-                    center = Offset(tileCenter.x + offset.x, tileCenter.y + offset.y),
+                    center = Offset(sxCenter, syCenter),
                     scale = tokenScale,
                     liftPx = 0f,
                     liftFraction = 0f,
@@ -3208,7 +3507,7 @@ internal fun DrawScope.drawLudoColorblindMicroShape(
             cbMicroPath.lineTo(center.x - r * 0.92f, center.y + r * 0.75f)
             cbMicroPath.close()
             drawPath(cbMicroPath, color = color)
-            drawPath(cbMicroPath, color = outlineColor, style = Stroke(width = (r * 0.25f).coerceAtLeast(0.8f)))
+            drawPath(cbMicroPath, color = outlineColor, style = cachedCbStroke(r * 0.25f))
         }
         2 -> {
             cbMicroPath.reset()
@@ -3218,13 +3517,13 @@ internal fun DrawScope.drawLudoColorblindMicroShape(
             cbMicroPath.lineTo(center.x - r * 0.95f, center.y)
             cbMicroPath.close()
             drawPath(cbMicroPath, color = color)
-            drawPath(cbMicroPath, color = outlineColor, style = Stroke(width = (r * 0.25f).coerceAtLeast(0.8f)))
+            drawPath(cbMicroPath, color = outlineColor, style = cachedCbStroke(r * 0.25f))
         }
         3 -> {
             val s = r * 1.5f
             val tl = Offset(center.x - s * 0.5f, center.y - s * 0.5f)
             drawRect(color = color, topLeft = tl, size = Size(s, s))
-            drawRect(color = outlineColor, topLeft = tl, size = Size(s, s), style = Stroke(width = (r * 0.25f).coerceAtLeast(0.8f)))
+            drawRect(color = outlineColor, topLeft = tl, size = Size(s, s), style = cachedCbStroke(r * 0.25f))
         }
         4 -> {
             cbMicroPath.reset()
@@ -3237,11 +3536,11 @@ internal fun DrawScope.drawLudoColorblindMicroShape(
             }
             cbMicroPath.close()
             drawPath(cbMicroPath, color = color)
-            drawPath(cbMicroPath, color = outlineColor, style = Stroke(width = (r * 0.22f).coerceAtLeast(0.75f)))
+            drawPath(cbMicroPath, color = outlineColor, style = cachedCbStroke(r * 0.22f))
         }
         else -> {
-            drawCircle(color = outlineColor, radius = r * 1.02f, center = center, style = Stroke(width = (r * 0.55f).coerceAtLeast(1.2f)))
-            drawCircle(color = color, radius = r * 0.92f, center = center, style = Stroke(width = (r * 0.34f).coerceAtLeast(0.9f)))
+            drawCircle(color = outlineColor, radius = r * 1.02f, center = center, style = cachedCbStroke((r * 0.55f).coerceAtLeast(1.2f)))
+            drawCircle(color = color, radius = r * 0.92f, center = center, style = cachedCbStroke((r * 0.34f).coerceAtLeast(0.9f)))
         }
     }
 }

@@ -135,6 +135,61 @@ data class GlyphUploadSnapshot(
 )
 
 /**
+ * Dot-matrix emblem presets mirrored from non-locked smart notifications.
+ * Strictly visual — zero clock, time, or date display.
+ */
+enum class GlyphHighlightEmblem(val wire: String) {
+    SUN("SUN"),
+    JOKE("JOKE"),
+    PARTY("PARTY"),
+    FIREWORK("FIREWORK"),
+    TROPHY("TROPHY"),
+    DICE("DICE"),
+    CHAT("CHAT"),
+    SNOW("SNOW"),
+    ICE_CREAM("ICE_CREAM");
+
+    companion object {
+        fun fromWire(raw: String?): GlyphHighlightEmblem? {
+            val normalized = raw?.trim()?.uppercase()?.replace('-', '_').orEmpty()
+            if (normalized.isEmpty()) return null
+            return entries.firstOrNull { it.wire == normalized || it.name == normalized }
+        }
+    }
+}
+
+/**
+ * Immutable smart-notification echo displayed inside the fixed 58.dp greeting slot.
+ * Strictly free of clock, time, or date fields.
+ */
+@Immutable
+data class GlyphSmartHighlight(
+    val title: String,
+    val body: String = "",
+    val subtext: String = "",
+    val emblem: GlyphHighlightEmblem = GlyphHighlightEmblem.SUN,
+    val deepLink: String = "open_app"
+)
+
+/**
+ * In-memory reactive bridge carrying the latest non-locked smart notification highlight
+ * from [com.example.notifications.SmartHighlightStore] to the Home Glyph Matrix strip.
+ */
+object GlyphSmartHighlightBridge {
+    private val _latestHighlight = MutableStateFlow<GlyphSmartHighlight?>(null)
+    val latestHighlight: StateFlow<GlyphSmartHighlight?> = _latestHighlight.asStateFlow()
+
+    fun update(highlight: GlyphSmartHighlight?) {
+        val cleaned = highlight?.takeIf { it.title.isNotBlank() || it.subtext.isNotBlank() }
+        _latestHighlight.value = cleaned
+    }
+
+    fun clear() {
+        _latestHighlight.value = null
+    }
+}
+
+/**
  * Immutable display item for a single slide in the 58.dp Nothing OS Glyph Matrix Strip.
  */
 @Immutable
@@ -153,7 +208,8 @@ data class GlyphNotificationItem(
     val chatId: String? = null,
     val roomCode: String? = null,
     val gameKind: GlyphGameKind? = null,
-    val actionTarget: GlyphActionTarget = GlyphActionTarget.NONE
+    val actionTarget: GlyphActionTarget = GlyphActionTarget.NONE,
+    val highlightEmblem: GlyphHighlightEmblem? = null
 )
 
 /**
@@ -209,11 +265,39 @@ fun greetingPhrasesFor(firstName: String): List<String> {
 
 /**
  * Builds the transient greeting item displayed on cold launch / return after 30s away.
+ * When [latestHighlight] is supplied from a non-locked smart push, the strip echoes its
+ * matching dot-matrix emblem and headline while preserving existing fallback phrases.
  */
-fun buildGreetingGlyphItem(rawName: String?, phraseIndex: Int = 0): GlyphNotificationItem {
+fun buildGreetingGlyphItem(
+    rawName: String?,
+    phraseIndex: Int = 0,
+    latestHighlight: GlyphSmartHighlight? = null
+): GlyphNotificationItem {
     val firstName = extractGreetingFirstName(rawName)
     val phrases = greetingPhrasesFor(firstName)
     val safeIdx = phraseIndex.mod(phrases.size)
+    val cleanHighlight = latestHighlight?.takeIf {
+        it.title.isNotBlank() || it.subtext.isNotBlank()
+    }
+    if (cleanHighlight != null) {
+        val eyebrow = cleanHighlight.subtext.trim().uppercase().ifBlank { "MORGAN • ONLINE" }
+        val primaryLine = cleanHighlight.title.trim().replace('\n', ' ').ifBlank { phrases[safeIdx] }
+        val headline = if (safeIdx % 2 == 0) primaryLine else phrases[0]
+        val fullBody = cleanHighlight.body.trim().ifBlank { primaryLine }
+        return GlyphNotificationItem(
+            key = "greeting:$firstName",
+            pattern = GlyphPattern.GREETING,
+            eyebrow = eyebrow,
+            headline = headline,
+            fullBody = fullBody,
+            isLiveRed = true,
+            isLocked = false,
+            canMarkRead = false,
+            priorityRank = 0,
+            actionTarget = GlyphActionTarget.NONE,
+            highlightEmblem = cleanHighlight.emblem
+        )
+    }
     return GlyphNotificationItem(
         key = "greeting:$firstName",
         pattern = GlyphPattern.GREETING,

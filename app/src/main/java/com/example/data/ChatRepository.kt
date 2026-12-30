@@ -3164,6 +3164,12 @@ class ChatRepository(
                             )
                         }
                     }
+                    if (type != MessageType.SYSTEM && type != MessageType.CALL_EVENT) {
+                        com.example.notifications.UserActivityTracker.recordChatSent(
+                            uid = senderId,
+                            displayName = senderName.takeIf { it.isNotBlank() }
+                        )
+                    }
                     runCatching {
                         val statUpdates = mutableMapOf<String, Any>(
                             "totalMessagesSent" to FieldValue.increment(1L),

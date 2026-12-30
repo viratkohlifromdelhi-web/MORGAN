@@ -1,6 +1,32 @@
 package com.example.ludo
 
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.sin
 import kotlin.random.Random
+
+/**
+ * Pure JVM-testable representation of a token candidate for single-tap hit resolution.
+ */
+data class LudoTapCandidate(
+    val tokenId: Int,
+    val screenX: Float,
+    val screenY: Float,
+    val pos: Int,
+    val isMovable: Boolean,
+    val destinationPos: Int = pos
+)
+
+/**
+ * Pure JVM-testable outcome of resolving a player tap on the Ludo board.
+ */
+sealed class LudoTapResolution {
+    data class Move(val tokenId: Int, val distancePx: Float) : LudoTapResolution()
+    data class Ambiguous(val matchingTokens: List<LudoTapCandidate>) : LudoTapResolution()
+    data class Ignored(val reason: String) : LudoTapResolution()
+}
 
 /**
  * Pure Kotlin, unit-testable Ludo rules engine and exact 15x15 coordinate geometry.
@@ -253,6 +279,146 @@ object LudoEngine {
     ): Pair<Float, Float> {
         val canonical = tokenBoardCenter(seat, tokenIndex, progress)
         return transformBoardPoint(canonical.colF, canonical.rowF, mySeatCorner.mod(4))
+    }
+
+    /**
+     * Inverse of [transformBoardPoint], mapping rotated 15x15 grid coordinates back to canonical (u, v).
+     */
+    fun inverseTransformBoardPoint(u: Float, v: Float, steps: Int): Pair<Float, Float> =
+        transformBoardPoint(u, v, (-steps).mod(4))
+
+    /**
+     * Single-source-of-truth transform from fractional canonical 15x15 grid coordinates
+     * (`colF` = u in 0..15, `rowF` = v in 0..15) to screen pixel coordinates.
+     * Used identically by both rendering and hit-testing across all 4 rotations (0°/90°/180°/270°).
+     */
+    fun boardPointToScreenCenter(
+        colF: Float,
+        rowF: Float,
+        boardSizePx: Float,
+        seatRotationDeg: Int,
+        stackOffsetX: Float = 0f,
+        stackOffsetY: Float = 0f
+    ): Pair<Float, Float> {
+        val cell = boardSizePx / 15f
+        val rotationSteps = (seatRotationDeg / 90).mod(4)
+        val (tu, tv) = transformBoardPoint(colF, rowF, rotationSteps)
+        return (tu * cell + stackOffsetX) to (tv * cell + stackOffsetY)
+    }
+
+    /**
+     * Single-source-of-truth transform from integer 15x15 tile coordinates `(col, row)` in `0..14`
+     * (including `(14, 7)`) to exact tile screen pixel center across all 4 rotations (0°/90°/180°/270°).
+     */
+    fun boardTileToScreenCenter(
+        col: Int,
+        row: Int,
+        boardSizePx: Float,
+        seatRotationDeg: Int,
+        stackOffsetX: Float = 0f,
+        stackOffsetY: Float = 0f
+    ): Pair<Float, Float> = boardPointToScreenCenter(
+        colF = col + 0.5f,
+        rowF = row + 0.5f,
+        boardSizePx = boardSizePx,
+        seatRotationDeg = seatRotationDeg,
+        stackOffsetX = stackOffsetX,
+        stackOffsetY = stackOffsetY
+    )
+
+    /**
+     * Inverse of [boardTileToScreenCenter]: converts screen pixel `(x, y)` back to canonical
+     * `(col, row)` tile coordinates in `0..14`.
+     */
+    fun screenCenterToBoardTile(
+        x: Float,
+        y: Float,
+        boardSizePx: Float,
+        seatRotationDeg: Int
+    ): Pair<Int, Int> {
+        if (boardSizePx <= 0f) return 0 to 0
+        val cell = boardSizePx / 15f
+        val rotationSteps = (seatRotationDeg / 90).mod(4)
+        val (cu, cv) = inverseTransformBoardPoint(x / cell, y / cell, rotationSteps)
+        return floor(cu).toInt().coerceIn(0, 14) to floor(cv).toInt().coerceIn(0, 14)
+    }
+
+    /**
+     * Single-source-of-truth fan-out pixel offset for stacked tokens sharing one 15x15 tile.
+     */
+    fun tokenStackOffset(index: Int, count: Int, cellSizePx: Float): Pair<Float, Float> = when {
+        count <= 1 -> 0f to 0f
+        count == 2 -> if (index == 0) (-cellSizePx * 0.20f) to (-cellSizePx * 0.09f)
+        else (cellSizePx * 0.20f) to (cellSizePx * 0.09f)
+        count == 3 -> when (index) {
+            0 -> 0f to (-cellSizePx * 0.20f)
+            1 -> (-cellSizePx * 0.21f) to (cellSizePx * 0.16f)
+            else -> (cellSizePx * 0.21f) to (cellSizePx * 0.16f)
+        }
+        count == 4 -> {
+            val dx = if (index % 2 == 0) -cellSizePx * 0.20f else cellSizePx * 0.20f
+            val dy = if (index < 2) -cellSizePx * 0.20f else cellSizePx * 0.20f
+            dx to dy
+        }
+        else -> {
+            val clusterRadius = cellSizePx * 0.25f
+            val angle = (2.0 * PI * index / count) - PI / 4.0
+            (cos(angle) * clusterRadius).toFloat() to (sin(angle) * clusterRadius).toFloat()
+        }
+    }
+
+    /**
+     * Pure rotation angle (degrees, screen coordinates where +90° is 6 o'clock bottom) for arm [arm]
+     * on the 6-player hexagonal board relative to viewer [anchorSeat].
+     */
+    fun hexArmAngleDeg(arm: Int, anchorSeat: Int): Double =
+        90.0 + ((arm - anchorSeat.mod(6)).mod(6)) * 60.0
+
+    /**
+     * Pure JVM-testable token tap resolver enforcing generous hitboxes, instant 1-tap play
+     * for identical-outcome twins, and ambiguity resolution strictly for distinct overlapping moves.
+     */
+    fun resolveLudoTokenTap(
+        tapX: Float,
+        tapY: Float,
+        candidates: List<LudoTapCandidate>,
+        cellSizePx: Float,
+        minTapRadiusPx: Float,
+        isSubmittingMove: Boolean = false
+    ): LudoTapResolution {
+        if (isSubmittingMove) {
+            return LudoTapResolution.Ignored("isSubmittingMove")
+        }
+        val hitRadiusPx = maxOf(cellSizePx * 0.68f, minTapRadiusPx)
+        val movable = candidates.filter { it.isMovable }
+        if (movable.isEmpty()) {
+            return LudoTapResolution.Ignored("no_movable_tokens")
+        }
+
+        val inRange = movable
+            .map { candidate ->
+                candidate to hypot(tapX - candidate.screenX, tapY - candidate.screenY)
+            }
+            .filter { (_, dist) -> dist <= hitRadiusPx }
+            .sortedWith(compareBy<Pair<LudoTapCandidate, Float>> { it.second }.thenBy { it.first.tokenId })
+
+        if (inRange.isEmpty()) {
+            return LudoTapResolution.Ignored("out_of_radius")
+        }
+
+        val closest = inRange.first()
+        val ambiguousBandPx = maxOf(cellSizePx * 0.28f, 1f)
+        val closeCompetitors = inRange.filter { (_, dist) ->
+            dist <= closest.second + ambiguousBandPx
+        }
+        val distinctOutcomes = closeCompetitors.map { (c, _) -> c.pos to c.destinationPos }.toSet()
+        if (distinctOutcomes.size > 1) {
+            val representatives = closeCompetitors
+                .distinctBy { (c, _) -> c.pos to c.destinationPos }
+                .map { it.first }
+            return LudoTapResolution.Ambiguous(representatives)
+        }
+        return LudoTapResolution.Move(tokenId = closest.first.tokenId, distancePx = closest.second)
     }
 
     /**

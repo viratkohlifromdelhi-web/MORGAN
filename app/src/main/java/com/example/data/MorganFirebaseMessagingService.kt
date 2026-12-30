@@ -34,6 +34,13 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
             kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
                 kotlinx.coroutines.withTimeoutOrNull(8_000L) {
                     PushDispatcher.saveFcmTokenBlocking(appCtx, uid, cleanToken)
+                    runCatching {
+                        com.example.session.DeviceSessionManager.updateFcmToken(
+                            context = appCtx,
+                            uid = uid,
+                            token = cleanToken
+                        )
+                    }
                 }
             }
         }
@@ -72,9 +79,47 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
             FirebaseProvider.ensureInitialized(appCtx)
             PushDispatcher.bindContext(appCtx)
             AppNotificationManager.init(appCtx)
+            com.example.notifications.RichNotificationRenderer.createSmartChannels(appCtx)
+
+            val myUid = PushDiagnosticsStore.resolveCurrentUid(appCtx)
+
+            // Fast inline rendering for smart notifications: ZERO Firestore fetches before notify(),
+            // and works for admin self-tests even if senderId matches myUid.
+            if (com.example.notifications.RichNotificationRenderer.isSmartNotificationPayload(data)) {
+                com.example.notifications.RichNotificationRenderer.showSmartNotification(
+                    context = appCtx,
+                    data = data,
+                    fallbackTitle = notif?.title,
+                    fallbackBody = notif?.body,
+                    currentUid = myUid
+                )
+                return
+            }
 
             if (type == "app_update" && (data["versionCode"]?.toIntOrNull() ?: 0) <= com.example.BuildConfig.VERSION_CODE) return
-            val myUid = PushDiagnosticsStore.resolveCurrentUid(appCtx)
+
+            // Silent remote logout push: check BEFORE self-sender filter because it originates from the same UID on another device.
+            if (type == "session_revoked") {
+                val targetSessionId = data["targetSessionId"]?.trim().orEmpty()
+                    .ifBlank { data["sessionId"]?.trim().orEmpty() }
+                val localSessionId = com.example.session.DeviceSessionManager.getOrCreateSessionId(appCtx)
+                if (targetSessionId.isNotBlank() && targetSessionId == localSessionId) {
+                    val revokedBy = data["revokedByDeviceName"]?.trim().orEmpty()
+                        .ifBlank { data["deviceName"]?.trim().orEmpty() }
+                    runCatching {
+                        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                            kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                                com.example.session.DeviceSessionManager.performLocalRemoteLogoutCleanup(
+                                    context = appCtx,
+                                    reasonDeviceName = revokedBy
+                                )
+                            }
+                        }
+                    }
+                }
+                return
+            }
+
             if (myUid.isNullOrBlank()) {
                 if (type == "app_update" && data["versionCode"]?.toIntOrNull()?.let { it > 0 } == true) {
                     AppNotificationManager.showAppUpdateNotification(appCtx, data["versionName"].orEmpty())

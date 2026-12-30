@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.ui.theme.GeistSansFontFamily
 import com.example.ui.theme.MorganTheme
@@ -275,10 +276,93 @@ private val MASK_QUICK_ACTIONS: Array<IntArray> = arrayOf(
     intArrayOf(0, 1, 0, 1, 0, 1, 0)
 )
 
+private val MASK_EMBLEM_SUN: Array<IntArray> = arrayOf(
+    intArrayOf(0, 0, 0, 2, 0, 0, 0),
+    intArrayOf(0, 1, 0, 0, 0, 1, 0),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(2, 0, 1, 2, 1, 0, 2),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(0, 1, 0, 0, 0, 1, 0),
+    intArrayOf(0, 0, 0, 2, 0, 0, 0)
+)
+
+private val MASK_EMBLEM_JOKE: Array<IntArray> = arrayOf(
+    intArrayOf(0, 0, 1, 1, 1, 0, 2),
+    intArrayOf(0, 1, 0, 0, 0, 1, 0),
+    intArrayOf(1, 0, 1, 0, 1, 0, 1),
+    intArrayOf(1, 0, 0, 0, 0, 0, 1),
+    intArrayOf(1, 0, 2, 2, 2, 0, 1),
+    intArrayOf(0, 1, 0, 1, 0, 1, 0),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0)
+)
+
+private val MASK_EMBLEM_PARTY: Array<IntArray> = arrayOf(
+    intArrayOf(0, 0, 0, 2, 0, 1, 0),
+    intArrayOf(0, 0, 1, 0, 2, 0, 2),
+    intArrayOf(0, 2, 0, 1, 0, 1, 0),
+    intArrayOf(0, 0, 1, 0, 2, 0, 0),
+    intArrayOf(0, 1, 1, 1, 0, 0, 0),
+    intArrayOf(1, 1, 1, 0, 0, 0, 0),
+    intArrayOf(1, 1, 0, 0, 0, 0, 0)
+)
+
+private val MASK_EMBLEM_FIREWORK: Array<IntArray> = arrayOf(
+    intArrayOf(2, 0, 0, 1, 0, 0, 2),
+    intArrayOf(0, 1, 0, 2, 0, 1, 0),
+    intArrayOf(0, 0, 2, 0, 2, 0, 0),
+    intArrayOf(1, 2, 0, 2, 0, 2, 1),
+    intArrayOf(0, 0, 2, 0, 2, 0, 0),
+    intArrayOf(0, 1, 0, 2, 0, 1, 0),
+    intArrayOf(2, 0, 0, 1, 0, 0, 2)
+)
+
+private val MASK_EMBLEM_TROPHY: Array<IntArray> = arrayOf(
+    intArrayOf(0, 1, 1, 1, 1, 1, 0),
+    intArrayOf(1, 0, 1, 2, 1, 0, 1),
+    intArrayOf(1, 0, 1, 1, 1, 0, 1),
+    intArrayOf(0, 1, 1, 1, 1, 1, 0),
+    intArrayOf(0, 0, 0, 1, 0, 0, 0),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(0, 1, 1, 2, 1, 1, 0)
+)
+
+private val MASK_EMBLEM_SNOW: Array<IntArray> = arrayOf(
+    intArrayOf(0, 0, 0, 1, 0, 0, 0),
+    intArrayOf(0, 1, 0, 1, 0, 1, 0),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(1, 1, 1, 2, 1, 1, 1),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(0, 1, 0, 1, 0, 1, 0),
+    intArrayOf(0, 0, 0, 1, 0, 0, 0)
+)
+
+private val MASK_EMBLEM_ICE_CREAM: Array<IntArray> = arrayOf(
+    intArrayOf(0, 0, 0, 2, 0, 0, 0),
+    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+    intArrayOf(0, 1, 1, 1, 1, 1, 0),
+    intArrayOf(0, 1, 1, 1, 1, 1, 0),
+    intArrayOf(0, 0, 1, 0, 1, 0, 0),
+    intArrayOf(0, 0, 0, 1, 0, 0, 0),
+    intArrayOf(0, 0, 0, 1, 0, 0, 0)
+)
+
+private fun highlightEmblemBitmask(emblem: GlyphHighlightEmblem): Array<IntArray> = when (emblem) {
+    GlyphHighlightEmblem.SUN -> MASK_EMBLEM_SUN
+    GlyphHighlightEmblem.JOKE -> MASK_EMBLEM_JOKE
+    GlyphHighlightEmblem.PARTY -> MASK_EMBLEM_PARTY
+    GlyphHighlightEmblem.FIREWORK -> MASK_EMBLEM_FIREWORK
+    GlyphHighlightEmblem.TROPHY -> MASK_EMBLEM_TROPHY
+    GlyphHighlightEmblem.DICE -> MASK_LUDO
+    GlyphHighlightEmblem.CHAT -> MASK_MESSAGE
+    GlyphHighlightEmblem.SNOW -> MASK_EMBLEM_SNOW
+    GlyphHighlightEmblem.ICE_CREAM -> MASK_EMBLEM_ICE_CREAM
+}
+
 private fun glyphBitmaskFor(
     pattern: GlyphPattern,
     gameKind: GlyphGameKind?,
-    phase: Float
+    phase: Float,
+    highlightEmblem: GlyphHighlightEmblem? = null
 ): Array<IntArray> = when (pattern) {
     GlyphPattern.MESSAGE -> MASK_MESSAGE
     GlyphPattern.LOCKED_MESSAGE -> MASK_LOCKED_MESSAGE
@@ -288,6 +372,8 @@ private fun glyphBitmaskFor(
     GlyphPattern.TICTACTOE -> MASK_TICTACTOE
     GlyphPattern.QUICK_ACTIONS -> MASK_QUICK_ACTIONS
     GlyphPattern.GREETING -> when {
+        highlightEmblem != null && phase < 0.68f -> highlightEmblemBitmask(highlightEmblem)
+        highlightEmblem != null -> MASK_GREET_LOGO_M
         phase < 0.17f -> MASK_GREET_WAVE_A
         phase < 0.34f -> MASK_GREET_WAVE_B
         phase < 0.56f -> MASK_GREET_EYES_OPEN
@@ -318,7 +404,8 @@ fun GlyphMatrixIcon(
     sizeDp: Dp = 36.dp,
     cornerRadius: Dp = 10.dp,
     tokens: NothingPaletteTokens = nothingTokensFor(MorganTheme.colors.isDark),
-    uploadProgress: Float = -1f
+    uploadProgress: Float = -1f,
+    highlightEmblem: GlyphHighlightEmblem? = null
 ) {
     val transition = rememberInfiniteTransition(label = "glyph_matrix_icon")
     val phase by transition.animateFloat(
@@ -358,7 +445,7 @@ fun GlyphMatrixIcon(
             val cellW = size.width / grid
             val cellH = size.height / grid
             val baseR = (minOf(cellW, cellH) * 0.34f).coerceAtLeast(1.1.dp.toPx())
-            val frame = glyphBitmaskFor(pattern, gameKind, phase)
+            val frame = glyphBitmaskFor(pattern, gameKind, phase, highlightEmblem)
             val pocketColor = tokens.dotMatrixInactive.copy(alpha = if (tokens.isDark) 0.55f else 0.78f)
             val pocketR = baseR * 0.86f
 
@@ -573,8 +660,11 @@ fun GlyphMatrixPreviewStrip(
     onNewChat: () -> Unit = {},
     onJoinCode: () -> Unit = {},
     onToggleTheme: () -> Unit = {},
-    onOpenQuickHub: ((GlyphMode, GlyphNotificationItem) -> Unit)? = null
+    onOpenQuickHub: ((GlyphMode, GlyphNotificationItem) -> Unit)? = null,
+    latestHighlight: GlyphSmartHighlight? = null
 ) {
+    val bridgedHighlight by GlyphSmartHighlightBridge.latestHighlight.collectAsStateWithLifecycle()
+    val effectiveHighlight = latestHighlight ?: bridgedHighlight
     val safeItems = if (items.isEmpty()) listOf(idleGlyphItem()) else items
     var currentIndex by remember { mutableIntStateOf(0) }
     var lastUserAlertSwipeMs by remember { mutableLongStateOf(0L) }
@@ -759,6 +849,7 @@ fun GlyphMatrixPreviewStrip(
         greetingActive,
         userDisplayName,
         greetingPhraseIndex,
+        effectiveHighlight,
         activeMode,
         activeAlertItem,
         mediaSnapshot,
@@ -767,7 +858,7 @@ fun GlyphMatrixPreviewStrip(
         uploadSnapshot
     ) {
         if (greetingActive) {
-            buildGreetingGlyphItem(userDisplayName, greetingPhraseIndex)
+            buildGreetingGlyphItem(userDisplayName, greetingPhraseIndex, effectiveHighlight)
         } else {
             buildGlyphItemForMode(
                 mode = activeMode,
@@ -988,7 +1079,8 @@ fun GlyphMatrixPreviewStrip(
                     uploadSnapshot.progress
                 } else {
                     -1f
-                }
+                },
+                highlightEmblem = displayItem.highlightEmblem
             )
             Spacer(modifier = Modifier.width(8.dp))
             AnimatedContent(

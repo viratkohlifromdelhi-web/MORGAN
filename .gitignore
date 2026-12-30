@@ -24,3 +24,5 @@ public/assets/aistudio/
 /app/release.keystore
 /app/build/
 /node_modules/
+.agents/
+PROJECT.md

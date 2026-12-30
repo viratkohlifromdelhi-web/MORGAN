@@ -1,6 +1,8 @@
 package com.example.ludo
 
 import android.os.SystemClock
+import android.util.Log
+import com.example.BuildConfig
 import com.example.admin.AdminSettings
 import com.example.data.FeedbackManager
 import kotlinx.coroutines.CoroutineScope
@@ -100,6 +102,7 @@ class LocalLudoController(
     private var rollJob: Job? = null
     private var autoActionJob: Job? = null
     private var bannerJob: Job? = null
+    private var moveSafetyJob: Job? = null
     private var soundboardPillJob: Job? = null
     private var lastSoundboardSentAtMs: Long = 0L
     private var lastHandledTurnActionKey: String? = null
@@ -161,6 +164,8 @@ class LocalLudoController(
         rollJob?.cancel()
         autoActionJob?.cancel()
         bannerJob?.cancel()
+        moveSafetyJob?.cancel()
+        moveSafetyJob = null
         estimatedAnimEndAtMs = 0L
         lastHandledTurnActionKey = null
 
@@ -295,6 +300,8 @@ class LocalLudoController(
         rollJob?.cancel()
         autoActionJob?.cancel()
         bannerJob?.cancel()
+        moveSafetyJob?.cancel()
+        moveSafetyJob = null
         lastHandledTurnActionKey = null
         estimatedAnimEndAtMs = 0L
         _isActive.value = false
@@ -443,11 +450,48 @@ class LocalLudoController(
         )
     }
 
+    private fun setMoveSubmittingLocked(locked: Boolean, tokenId: Int? = null) {
+        moveSafetyJob?.cancel()
+        moveSafetyJob = null
+        _boardState.update {
+            it.copy(
+                isSubmitting = locked,
+                isSubmittingMove = locked,
+                pendingMoveTokenId = if (locked) tokenId else null,
+                isAnimatingOrSubmitting = locked
+            )
+        }
+        if (locked) {
+            moveSafetyJob = scope.launch {
+                delay(MOVE_SUBMIT_SAFETY_TIMEOUT_MS)
+                val cur = _boardState.value
+                if (cur.isSubmittingMove || cur.pendingMoveTokenId != null) {
+                    lastHandledTurnActionKey = null
+                    _boardState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            isSubmittingMove = false,
+                            pendingMoveTokenId = null,
+                            isAnimatingOrSubmitting = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun onTokenTapped(tokenIdx: Int) {
         val state = _boardState.value
         val cfg = _config.value
         val game = state.game
-        if (state.isDiceRollingOptimistic || state.isAnimatingOrSubmitting) return
+        if (state.isSubmittingMove) {
+            if (BuildConfig.DEBUG) {
+                runCatching {
+                    Log.d("MorganLudoAudit", "local.onTokenTapped tokenId=$tokenIdx ignored reason=isSubmittingMove")
+                }
+            }
+            return
+        }
 
         val seat = game.turnSeat
         if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat != cfg.humanSeat) {
@@ -487,7 +531,20 @@ class LocalLudoController(
         lastHandledTurnActionKey = key
         autoActionJob?.cancel()
 
-        performMove(seat = seat, tokenIdx = tokenIdx)
+        setMoveSubmittingLocked(locked = true, tokenId = tokenIdx)
+        val moved = try {
+            performMove(seat = seat, tokenIdx = tokenIdx)
+        } finally {
+            setMoveSubmittingLocked(locked = false)
+        }
+        if (!moved) {
+            lastHandledTurnActionKey = null
+        }
+        if (BuildConfig.DEBUG) {
+            runCatching {
+                Log.d("MorganLudoAudit", "local.onTokenTapped tokenId=$tokenIdx movableCount=${valid.size} dispatched=$moved")
+            }
+        }
     }
 
     fun forceUnlockAdminToken() {
@@ -689,7 +746,7 @@ class LocalLudoController(
         }
     }
 
-    private fun performMove(seat: Int, tokenIdx: Int) {
+    private fun performMove(seat: Int, tokenIdx: Int): Boolean {
         val state = _boardState.value
         val isSix = state.isSixPlayerBoard
         val rules = state.meta?.effectiveRules ?: _config.value.rules
@@ -703,7 +760,7 @@ class LocalLudoController(
             tokensToWin = rules.tokensPerPlayer,
             isSixPlayer = isSix,
             rules = rules
-        ) ?: return
+        ) ?: return false
 
         val moveAct = outcome.nextState.lastAction
         val moverUid = state.playerBySeat(seat)?.uid ?: "seat_$seat"
@@ -749,6 +806,7 @@ class LocalLudoController(
                 )
             )
         )
+        return true
     }
 
     private fun applyMoveOutcome(outcome: LudoEngine.MoveOutcome) {
@@ -756,7 +814,7 @@ class LocalLudoController(
         val isSix = _boardState.value.isSixPlayerBoard
         val isUnlock = landedAction.fromStep == LudoEngine.BASE_STEP && landedAction.toStep == LudoEngine.START_STEP
         val hops = if (isUnlock) 1 else (landedAction.toStep - landedAction.fromStep).coerceAtLeast(1)
-        val moveAnimMs = (if (isUnlock) 340L else hops * 310L) +
+        val moveAnimMs = (if (isUnlock) 340L else hops * 320L) +
             (if (outcome.captured) 640L else 0L) + 250L
         estimatedAnimEndAtMs = (System.nanoTime() / 1_000_000L) + moveAnimMs
 
@@ -910,6 +968,8 @@ class LocalLudoController(
     }
 
     companion object {
+        private const val MOVE_SUBMIT_SAFETY_TIMEOUT_MS = 2_500L
+
         /**
          * Smart local bot move selector powered by PBRS + exact binomial threat probability.
          */

@@ -89,6 +89,8 @@ private enum class AuthTab {
 fun AuthScreen(
     forcedSignOutMessage: String? = null,
     onDismissForcedMessage: () -> Unit = {},
+    remoteLogoutNotice: String? = null,
+    onDismissRemoteLogoutNotice: () -> Unit = {},
     onAuthSuccess: (uid: String, isNewSignup: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -120,6 +122,7 @@ fun AuthScreen(
         focusManager.clearFocus()
         errorMessage = null
         onDismissForcedMessage()
+        onDismissRemoteLogoutNotice()
         val dbResult = FirebaseProvider.getFirestore(context.applicationContext)
         val db = dbResult.getOrNull()
         if (db == null) {
@@ -146,6 +149,7 @@ fun AuthScreen(
         focusManager.clearFocus()
         errorMessage = null
         onDismissForcedMessage()
+        onDismissRemoteLogoutNotice()
         val dbResult = FirebaseProvider.getFirestore(context.applicationContext)
         val db = dbResult.getOrNull()
         if (db == null) {
@@ -282,6 +286,59 @@ fun AuthScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Dismiss message",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Remote logout notice banner (when this session was ended from another device)
+            if (!remoteLogoutNotice.isNullOrBlank()) {
+                val nothingTokens = com.example.ui.theme.nothingTokensFor(isDark = colors.isDark)
+                val noticeBg = if (colors.isNothing) nothingTokens.surfaceCard else colors.surfaceElevated
+                val noticeBorder = if (colors.isNothing) nothingTokens.nothingRed.copy(alpha = 0.45f) else colors.danger.copy(alpha = 0.4f)
+                val noticeAccent = if (colors.isNothing) nothingTokens.nothingRedText else colors.danger
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = noticeBg,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, noticeBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_remote_logout_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(noticeAccent)
+                        )
+                        Text(
+                            text = remoteLogoutNotice,
+                            style = if (colors.isNothing) {
+                                com.example.ui.theme.NothingTextStyles.MonoMeta.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            } else {
+                                MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
+                            },
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDismissRemoteLogoutNotice,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Dismiss logout notice",
                                 tint = colors.textSecondary,
                                 modifier = Modifier.size(16.dp)
                             )

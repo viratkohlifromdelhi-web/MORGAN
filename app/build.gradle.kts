@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Locale
 import java.util.Properties
 
 plugins {
@@ -56,6 +57,11 @@ val updatePageUrl = resolveBuildSecret("UPDATE_PAGE_URL")
   }.orEmpty()
 val escapedUpdatePageUrl = updatePageUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 
+val includeEmulatorAbis = project.findProperty("includeEmulatorAbis")
+  ?.toString()?.toBooleanStrictOrNull() ?: false
+val enableAbiSplits = project.findProperty("enableAbiSplits")
+  ?.toString()?.toBooleanStrictOrNull() ?: false
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -68,7 +74,15 @@ android {
     versionName = appVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    resourceConfigurations += listOf("en")
+    if (!enableAbiSplits) {
+      ndk {
+        abiFilters += if (includeEmulatorAbis) {
+          listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        } else {
+          listOf("arm64-v8a", "armeabi-v7a")
+        }
+      }
+    }
     buildConfigField("boolean", "FIREBASE_STORAGE_AUTH", (resolveBuildSecret("FIREBASE_STORAGE_AUTH") == "true").toString())
     buildConfigField("String", "UPDATE_PAGE_URL", "\"$escapedUpdatePageUrl\"")
     buildConfigField(
@@ -76,6 +90,22 @@ android {
       "PUSH_DISPATCH_URL",
       "\"${(resolveBuildSecret("PUSH_DISPATCH_URL") ?: "https://tjzgdzsasqrqukgmacho.supabase.co/functions/v1/send-push").replace("\\", "\\\\").replace("\"", "\\\"")}\""
     )
+  }
+
+  androidResources {
+    localeFilters += listOf("en")
+  }
+
+  if (enableAbiSplits) {
+    splits {
+      abi {
+        isEnable = true
+        reset()
+        include("arm64-v8a", "armeabi-v7a")
+        // Disabled: AGP's universal split ignores include() and bundles x86/x86_64 (~150 MB).
+        isUniversalApk = false
+      }
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -101,9 +131,7 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = true
       isShrinkResources = true
-      ndk {
-        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-      }
+      isDebuggable = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -112,9 +140,6 @@ android {
     debug {
       isMinifyEnabled = false
       isShrinkResources = false
-      ndk {
-        abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
-      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -136,10 +161,24 @@ android {
   }
   packaging {
     jniLibs {
-      useLegacyPackaging = true
+      // Keep uncompressed 16 KB page-size compatible packaging for Android 15+ devices.
+      useLegacyPackaging = false
+      // Guard-exclude optional Agora extensions unused by Morgan (core RTC/codec/ffmpeg libs are retained).
       excludes += setOf(
+        "**/libagora_ai_denoise_extension.so",
+        "**/libagora_ai_echo_cancellation_extension.so",
+        "**/libagora_audio_beauty_extension.so",
         "**/libagora_spatial_audio_extension.so",
-        "**/libagora_audio_beauty_extension.so"
+        "**/libagora_segmentation_extension.so",
+        "**/libagora_face_detection_extension.so",
+        "**/libagora_face_capture_extension.so",
+        "**/libagora_clear_vision_extension.so",
+        "**/libagora_super_resolution_extension.so",
+        "**/libagora_content_inspect_extension.so",
+        "**/libagora_video_quality_analyzer_extension.so",
+        "**/libagora_screen_capture_extension.so",
+        "**/libagora_pvc_extension.so",
+        "**/libagora_lip_sync_extension.so"
       )
     }
     resources {
@@ -147,6 +186,10 @@ android {
         "**/*.proto",
         "META-INF/*.version",
         "META-INF/proguard/**",
+        "META-INF/LICENSE*",
+        "META-INF/NOTICE*",
+        "META-INF/AL2.0",
+        "META-INF/LGPL2.1",
         "DebugProbesKt.bin",
         "kotlin-tooling-metadata.json"
       )
@@ -242,13 +285,31 @@ dependencies {
   // "ksp"(libs.moshi.kotlin.codegen)
 }
 
-val syncRepoApk = tasks.register<Copy>("syncRepoApk") {
-  mustRunAfter("assembleDebug")
-  from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
-  into(rootProject.layout.projectDirectory.dir("releases"))
-  rename { "morgan-latest.apk" }
-}
+val maxRepoApkBytes = 90L * 1024L * 1024L
 
-tasks.matching { it.name == "assembleDebug" }.configureEach {
-  finalizedBy(syncRepoApk)
+tasks.register("syncRepoApk") {
+  group = "distribution"
+  description = "Copies the shrunk release APK to releases/morgan-latest.apk (enforces 90 MB GitHub safety limit)."
+  mustRunAfter("assembleRelease")
+  doLast {
+    val releaseDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
+    val candidates = listOf(
+      releaseDir.resolve("app-arm64-v8a-release.apk"),
+      releaseDir.resolve("app-release.apk")
+    )
+    val sourceApk = candidates.firstOrNull { it.isFile }
+      ?: error("No shrunk release APK found in ${releaseDir.absolutePath}. Run :app:assembleRelease first.")
+    val sizeBytes = sourceApk.length()
+    val sizeMb = String.format(Locale.US, "%.2f", sizeBytes / (1024.0 * 1024.0))
+    if (sizeBytes > maxRepoApkBytes) {
+      error(
+        "Refusing to copy ${sourceApk.name} ($sizeMb MB) to releases/morgan-latest.apk: " +
+          "exceeds 90.00 MB guardrail (GitHub hard limit is 100 MB). Use -PenableAbiSplits=true or publish via GitHub Releases."
+      )
+    }
+    val targetApk = rootProject.layout.projectDirectory.file("releases/morgan-latest.apk").asFile
+    targetApk.parentFile.mkdirs()
+    sourceApk.copyTo(targetApk, overwrite = true)
+    logger.lifecycle("Synced ${sourceApk.name} ($sizeMb MB) -> releases/morgan-latest.apk")
+  }
 }

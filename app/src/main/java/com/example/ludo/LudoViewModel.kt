@@ -21,6 +21,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import com.example.BuildConfig
 import com.example.admin.AdminSettings
 import com.example.data.ActivityLogEvent
 import com.example.data.ActivityLogger
@@ -54,6 +55,8 @@ data class LudoBoardUiState(
     val optimisticPreviewGame: LudoGameState? = null,
     val optimisticMoveKey: String? = null,
     val isSubmitting: Boolean = false,
+    val isSubmittingMove: Boolean = false,
+    val pendingMoveTokenId: Int? = null,
     val showRetryDicePill: Boolean = false,
     val isDiceRollingOptimistic: Boolean = false,
     val isAnimatingOrSubmitting: Boolean = false,
@@ -170,6 +173,7 @@ class LudoViewModel(
     private var bannerClearJob: Job? = null
     private var missingVerifyJob: Job? = null
     private var submittingSafetyJob: Job? = null
+    private var moveSafetyJob: Job? = null
     private var isStartingMatch: Boolean = false
     private var offlineStartMs: Long? = null
     private var offlineTrackedSeat: Int = -1
@@ -208,6 +212,40 @@ class LudoViewModel(
         return LudoRoomSnapshot(meta = meta, players = players, game = state.game)
     }
 
+    private fun setMoveSubmittingLocked(locked: Boolean, tokenId: Int? = null) {
+        moveSafetyJob?.cancel()
+        moveSafetyJob = null
+        _boardState.update { cur ->
+            cur.copy(
+                isSubmitting = locked,
+                isSubmittingMove = locked,
+                pendingMoveTokenId = if (locked) tokenId else null,
+                isAnimatingOrSubmitting = locked
+            )
+        }
+        if (locked) {
+            moveSafetyJob = viewModelScope.launch {
+                delay(MOVE_SUBMIT_SAFETY_TIMEOUT_MS)
+                val cur = _boardState.value
+                if (cur.isSubmittingMove || cur.pendingMoveTokenId != null) {
+                    if (BuildConfig.DEBUG) {
+                        Log.w("MorganLudoAudit", "Safety timeout (2.5s) cleared stale isSubmittingMove/pendingMoveTokenId=${cur.pendingMoveTokenId}")
+                    }
+                    lastHandledTurnActionKey = null
+                    lastMoveLockKey = null
+                    _boardState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            isSubmittingMove = false,
+                            pendingMoveTokenId = null,
+                            isAnimatingOrSubmitting = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private fun setSubmittingLocked(locked: Boolean, diceRolling: Boolean? = null) {
         submittingSafetyJob?.cancel()
         submittingSafetyJob = null
@@ -226,9 +264,12 @@ class LudoViewModel(
                 val cur = _boardState.value
                 if (cur.isSubmitting || cur.isAnimatingOrSubmitting || cur.isDiceRollingOptimistic) {
                     Log.w(TAG, "Failsafe unlocked Ludo submission lock — showing retry pill")
+                    lastRollLockKey = null
                     _boardState.update {
                         it.copy(
                             isSubmitting = false,
+                            isSubmittingMove = false,
+                            pendingMoveTokenId = null,
                             isAnimatingOrSubmitting = false,
                             isDiceRollingOptimistic = false,
                             showRetryDicePill = true
@@ -1121,7 +1162,10 @@ class LudoViewModel(
             showBanner("Roll the dice first!", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
             return
         }
-        if (state.isSubmitting) {
+        if (state.isSubmittingMove || state.isSubmitting) {
+            if (BuildConfig.DEBUG) {
+                Log.d("MorganLudoAudit", "vm.onTokenTapped tokenId=$tokenIdx ignored reason=isSubmittingMove pending=${state.pendingMoveTokenId}")
+            }
             FeedbackManager.playInvalidAction()
             showBanner("Syncing previous move…", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
             return
@@ -1158,6 +1202,9 @@ class LudoViewModel(
         val moveLockKey = "${code}_${myPlayer.seat}_${canonicalActionSeq(game)}_${game.lastRoll.rollId}_${game.diceValue}"
         val turnActionKey = buildTurnActionKey(code, game)
         if (lastHandledTurnActionKey == turnActionKey || lastMoveLockKey == moveLockKey) {
+            if (BuildConfig.DEBUG) {
+                Log.d("MorganLudoAudit", "vm.onTokenTapped tokenId=$tokenIdx ignored reason=duplicate_move_lock")
+            }
             return
         }
         lastHandledTurnActionKey = turnActionKey
@@ -1184,10 +1231,15 @@ class LudoViewModel(
                     optimisticPreviewGame = optimisticOutcome.nextState.copy(lastRoll = game.lastRoll),
                     optimisticMoveKey = optMoveKey,
                     isSubmitting = true,
+                    isSubmittingMove = true,
+                    pendingMoveTokenId = tokenIdx,
                     isAnimatingOrSubmitting = true,
                     debugBanner = null
                 )
             }
+        }
+        if (BuildConfig.DEBUG) {
+            Log.d("MorganLudoAudit", "vm.onTokenTapped tokenId=$tokenIdx dispatched=true movableCount=${valid.size} optimistic=${optimisticOutcome != null}")
         }
         moveToken(roomCode = code, seat = myPlayer.seat, tokenIdx = tokenIdx, actorUid = activeUid)
     }
@@ -1199,7 +1251,7 @@ class LudoViewModel(
         val snapshotAtMove = currentSnapshotForCommit()
         val overridesSnapshot = _adminOverrides.value
         val moveNowMs = serverNowMs()
-        setSubmittingLocked(locked = true)
+        setMoveSubmittingLocked(locked = true, tokenId = tokenIdx)
         viewModelScope.launch {
             repository.goOnline()
             try {
@@ -1255,7 +1307,7 @@ class LudoViewModel(
                     ?: DiagnosticErrorFormatter.format(t)
                 reportDebugError("MoveTokenTimeout", msg, emitToast = true)
             } finally {
-                setSubmittingLocked(locked = false)
+                setMoveSubmittingLocked(locked = false)
             }
         }
     }
@@ -2521,6 +2573,7 @@ class LudoViewModel(
         bannerClearJob?.cancel()
         missingVerifyJob?.cancel()
         submittingSafetyJob?.cancel()
+        moveSafetyJob?.cancel()
         metaJob = null
         gameJob = null
         reactionsJob = null
@@ -2536,6 +2589,7 @@ class LudoViewModel(
         bannerClearJob = null
         missingVerifyJob = null
         submittingSafetyJob = null
+        moveSafetyJob = null
         lastRepairAttemptSeq = -1L
         lastSyncedShieldKey = null
         lastRivalryPairKey = null
@@ -2557,5 +2611,6 @@ class LudoViewModel(
     companion object {
         private const val TAG = "LudoViewModel"
         private const val LUDO_ACTION_TIMEOUT_MS = 20_000L
+        private const val MOVE_SUBMIT_SAFETY_TIMEOUT_MS = 2_500L
     }
 }

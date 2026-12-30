@@ -29,6 +29,8 @@ object MatchHistoryRepository {
     private const val BACKFILL_COOLDOWN_MS = 10L * 60L * 1000L // 10 min
 
     private val backfillRunning = AtomicBoolean(false)
+    private val recordedNotificationMatchIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private const val FRESH_MATCH_ACTIVITY_WINDOW_MS = 5L * 60L * 1000L
 
     @Volatile
     private var cachedRecentMatches: List<MatchHistoryRecord> = emptyList()
@@ -50,9 +52,14 @@ object MatchHistoryRepository {
             val docRef = firestore.collection(COLLECTION_MATCH_HISTORY).document(matchId)
 
             val existing = runCatching { docRef.get().await() }.getOrNull()
+            val isLegacyUpgrade = existing != null && existing.exists() && existing.getBoolean("isLegacyRecord") == true
             if (existing != null && existing.exists()) {
-                val existingLegacy = existing.getBoolean("isLegacyRecord") == true
-                if (!existingLegacy) {
+                if (!isLegacyUpgrade) {
+                    val isFreshMatch = record.endedAtMs > 0L &&
+                        kotlin.math.abs(System.currentTimeMillis() - record.endedAtMs) <= FRESH_MATCH_ACTIVITY_WINDOW_MS
+                    if (isFreshMatch) {
+                        recordMatchActivityIfEligible(authUid, record.copy(matchId = matchId))
+                    }
                     return@runCatching matchId
                 }
             }
@@ -82,10 +89,29 @@ object MatchHistoryRepository {
                 .sortedByDescending { it.endedAtMs }
                 .take(100)
 
+            if (!isLegacyUpgrade) {
+                recordMatchActivityIfEligible(authUid, savedRecord)
+            }
+
             matchId
         }.onFailure { err ->
             Log.w(TAG, "saveMatchOnce failed for ${record.matchId}: ${err.message}")
         }
+    }
+
+    private fun recordMatchActivityIfEligible(authUid: String, record: MatchHistoryRecord) {
+        if (authUid.isBlank() || record.isLegacyRecord || record.matchId.isBlank()) return
+        val myEntry = record.players.firstOrNull { !it.isBot && it.uid == authUid } ?: return
+        if (!recordedNotificationMatchIds.add(record.matchId)) return
+        val didWin = myEntry.isWinner ||
+            record.winnerUid == authUid ||
+            authUid in record.winnerUids
+        com.example.notifications.UserActivityTracker.recordMatchCompleted(
+            uid = authUid,
+            displayName = myEntry.displayName.takeIf { it.isNotBlank() },
+            gameType = record.gameType,
+            won = didWin
+        )
     }
 
     /**

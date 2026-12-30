@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -54,14 +55,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
@@ -75,6 +79,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -199,29 +204,48 @@ internal fun LudoClassicArenaPanel(
     onTapPlayer: (LudoPlayer) -> Unit = {},
     statusTickerContent: @Composable () -> Unit,
     adminOverlayContent: @Composable () -> Unit,
-    instantTapMove: Boolean = false,
+    twoTapConfirm: Boolean = false,
+    instantTapMove: Boolean = !twoTapConfirm,
     showColorblindShapes: Boolean = boardState.meta?.effectiveRules?.colorblindShapes ?: false,
     modifier: Modifier = Modifier
 ) {
     val theme = LudoBoardTheme.CLASSIC_ARENA
     val tokensToWin = boardState.meta?.effectiveRules?.tokensPerPlayer ?: LudoEngine.TOKENS_PER_SEAT
+    val effectiveRules = boardState.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC
+    val orderedPlayers = remember(boardState.players) { boardState.players.values.sortedBy { it.seat } }
+    val playersBySeat = remember(orderedPlayers) { orderedPlayers.associateBy { it.seat } }
+    val activeSeats = remember(orderedPlayers) { orderedPlayers.filter { !it.isLeft }.map { it.seat } }
+    val leftSeats = remember(orderedPlayers) { orderedPlayers.filter { it.isLeft }.map { it.seat }.toSet() }
+    val offlineAiSeats = remember(orderedPlayers) {
+        orderedPlayers.filter { !it.isLeft && !it.isEffectivelyOnline }.map { it.seat }.toSet()
+    }
+    val roomKey = remember(boardState.activeRoomCode, game.matchId) {
+        "${boardState.activeRoomCode.orEmpty()}_${game.matchId}"
+    }
+    val latestTimerFraction by rememberUpdatedState(boardState.turnRemainingFraction)
+    val timerFractionProvider = remember { { latestTimerFraction } }
 
     val localSeatIdx = LudoEngine.visualCornerToCanonicalSeat(0, mySeatCorner)
-    val topLeftSeatIdx = LudoEngine.visualCornerToCanonicalSeat(1, mySeatCorner)
     val topRightSeatIdx = LudoEngine.visualCornerToCanonicalSeat(2, mySeatCorner)
     val bottomRightSeatIdx = LudoEngine.visualCornerToCanonicalSeat(3, mySeatCorner)
 
-    val localPlayer = boardState.playerBySeat(localSeatIdx)
-    val otherSeatedPlayers = boardState.orderedPlayers.filter { it.seat != localSeatIdx }
+    val localPlayer = playersBySeat[localSeatIdx]
+    val otherSeatedPlayers = remember(orderedPlayers, localSeatIdx) {
+        orderedPlayers.filter { it.seat != localSeatIdx }
+    }
     // Primary opponent for the bottom-right slot: in 2P pick the sole opponent (opposite corner 2);
     // in 3P/4P prefer bottom-right corner (3) if occupied, otherwise first opponent.
-    val primaryOpponentSeatIdx = when {
-        otherSeatedPlayers.size <= 1 -> otherSeatedPlayers.firstOrNull()?.seat ?: topRightSeatIdx
-        boardState.playerBySeat(bottomRightSeatIdx) != null -> bottomRightSeatIdx
-        else -> otherSeatedPlayers.first().seat
+    val primaryOpponentSeatIdx = remember(otherSeatedPlayers, playersBySeat, bottomRightSeatIdx, topRightSeatIdx) {
+        when {
+            otherSeatedPlayers.size <= 1 -> otherSeatedPlayers.firstOrNull()?.seat ?: topRightSeatIdx
+            playersBySeat[bottomRightSeatIdx] != null -> bottomRightSeatIdx
+            else -> otherSeatedPlayers.first().seat
+        }
     }
-    val primaryOpponent = boardState.playerBySeat(primaryOpponentSeatIdx)
-    val topExtraOpponents = otherSeatedPlayers.filter { it.seat != primaryOpponentSeatIdx }
+    val primaryOpponent = playersBySeat[primaryOpponentSeatIdx]
+    val topExtraOpponents = remember(otherSeatedPlayers, primaryOpponentSeatIdx) {
+        otherSeatedPlayers.filter { it.seat != primaryOpponentSeatIdx }
+    }
 
     var showEmojiPopover by remember { mutableStateOf(false) }
     var lastEmojiSentMs by remember { mutableLongStateOf(0L) }
@@ -240,84 +264,257 @@ internal fun LudoClassicArenaPanel(
         else -> lastRolledFaceBySeat[activeDiceSeat] ?: 0
     }
 
-    Column(
+    val dockBorderBrush = remember {
+        Brush.horizontalGradient(
+            colors = listOf(
+                Color(0xFF9C7624),
+                Color(0xFFFBE9A4),
+                Color(0xFFF4D06F),
+                Color(0xFFFBE9A4),
+                Color(0xFF9C7624)
+            )
+        )
+    }
+    val dockBgBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(Color(0xFF1D4F9E), Color(0xFF0E295E))
+        )
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .testTag("ludo_classic_arena_panel"),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .testTag("ludo_classic_arena_panel")
     ) {
-        // 1. Fixed-height out-of-board status / alert ticker (zero board jump)
-        statusTickerContent()
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // 1. Fixed-height out-of-board status / alert ticker (zero board jump)
+            statusTickerContent()
 
-        // 2. Slim Top Opponent Strip ONLY for 3P / 4P matches (omitted in 2P for spacious layout)
-        if (topExtraOpponents.isNotEmpty()) {
-            Row(
+            // 2. Slim Top Opponent Strip ONLY for 3P / 4P matches (fixed 50.dp slot including padding)
+            if (topExtraOpponents.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    topExtraOpponents.forEach { opp ->
+                        ClassicArenaTopMiniCard(
+                            seat = opp.seat,
+                            player = opp,
+                            homeCount = game.tokensForSeat(opp.seat).count { it == LudoEngine.HOME_STEP },
+                            tokensToWin = tokensToWin,
+                            isActiveTurn = game.turnSeat == opp.seat && !isMatchFinished,
+                            isInVoice = isInVoice,
+                            reactionBubble = reactionBubbles[opp.seat],
+                            onBubbleTapped = onBubbleTapped,
+                            canTapPlayer = !opp.isLeft && opp.uid != localPlayer?.uid,
+                            onTapPlayer = { onTapPlayer(opp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // 3. Full-Width Edge-to-Edge Square Classic Board (3.dp side padding)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 3.dp, vertical = 2.dp)
+                    .ludoBoardAuditLogger("classic_board"),
+                contentAlignment = Alignment.Center
+            ) {
+                val boardSize = minOf(maxWidth, maxHeight).coerceAtLeast(140.dp)
+                LudoBoardCanvas(
+                    game = game,
+                    activeSeats = activeSeats,
+                    leftSeats = leftSeats,
+                    mySeat = mySeat,
+                    mySeatCorner = mySeatCorner,
+                    isMyMovePhase = isMyMovePhase,
+                    isInputLocked = boardState.isSubmitting,
+                    validTokenIndices = validTokenIndices,
+                    onTokenTapped = onTokenTapped,
+                    shieldedSeats = shieldedSeats,
+                    boardTheme = theme,
+                    roomKey = roomKey,
+                    diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                    optimisticMoveKey = boardState.optimisticMoveKey,
+                    offlineAiSeats = offlineAiSeats,
+                    onMotionChanged = onMotionChanged,
+                    pauseIdleAnimations = isChatExpanded,
+                    rules = effectiveRules,
+                    instantTapMove = instantTapMove,
+                    twoTapConfirm = twoTapConfirm,
+                    showColorblindShapes = showColorblindShapes,
+                    modifier = Modifier.size(boardSize)
+                )
+            }
+
+            // Optional Admin / Custom Dice Strip sits cleanly between board & bottom dock
+            adminOverlayContent()
+
+            // 5. Floating Avatar Row strictly locked at 56.dp height (+ 2.dp bottom pad) so reaction bubbles NEVER shift the board!
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .height(58.dp)
+                    .graphicsLayer { clip = false }
+                    .padding(horizontal = 10.dp)
+                    .padding(bottom = 2.dp)
+                    .zIndex(20f)
             ) {
-                topExtraOpponents.forEach { opp ->
-                    ClassicArenaTopMiniCard(
-                        seat = opp.seat,
-                        player = opp,
-                        homeCount = game.tokensForSeat(opp.seat).count { it == LudoEngine.HOME_STEP },
-                        tokensToWin = tokensToWin,
-                        isActiveTurn = game.turnSeat == opp.seat && !isMatchFinished,
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { clip = false },
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Left: Local Player Square Framed Avatar + clickable white `•••` speech pill + floating reaction bubble
+                    ClassicArenaAvatarSlot(
+                        player = localPlayer,
+                        seat = localSeatIdx,
+                        isActiveTurn = game.turnSeat == localSeatIdx && !isMatchFinished,
                         isInVoice = isInVoice,
-                        reactionBubble = reactionBubbles[opp.seat],
+                        isVoiceMuted = isLocalVoiceMuted,
+                        reactionBubble = reactionBubbles[localSeatIdx],
+                        showSpeechPill = true,
+                        unreadChatCount = unreadChatCount,
+                        onToggleSpeechPill = {
+                            FeedbackManager.playUiTap()
+                            showEmojiPopover = !showEmojiPopover
+                        },
+                        onOpenChatLongClick = {
+                            showEmojiPopover = false
+                            onToggleChatExpanded()
+                        },
                         onBubbleTapped = onBubbleTapped,
-                        canTapPlayer = !opp.isLeft && opp.uid != localPlayer?.uid,
-                        onTapPlayer = { onTapPlayer(opp) },
-                        modifier = Modifier.weight(1f)
+                        alignEnd = false
+                    )
+
+                    // Center: Reserved spacer between local and primary opponent avatars
+                    Spacer(
+                        modifier = Modifier
+                            .width(76.dp)
+                            .height(56.dp)
+                    )
+
+                    // Right: Primary Opponent Square Framed Avatar + floating reaction bubble + tap to open Voice/Player Sheet
+                    ClassicArenaAvatarSlot(
+                        player = primaryOpponent,
+                        seat = primaryOpponentSeatIdx,
+                        isActiveTurn = game.turnSeat == primaryOpponentSeatIdx && !isMatchFinished,
+                        isInVoice = isInVoice,
+                        isVoiceMuted = false,
+                        reactionBubble = reactionBubbles[primaryOpponentSeatIdx],
+                        showSpeechPill = false,
+                        unreadChatCount = 0,
+                        onToggleSpeechPill = {},
+                        onOpenChatLongClick = {},
+                        onBubbleTapped = onBubbleTapped,
+                        onAvatarClick = if (primaryOpponent != null && !primaryOpponent.isLeft && primaryOpponent.uid != localPlayer?.uid) {
+                            { onTapPlayer(primaryOpponent) }
+                        } else null,
+                        alignEnd = true
                     )
                 }
             }
+
+            // 6. Full-Width Cobalt & Gold Bottom Dock with Elevated Center Shared Dice Box (fixed 84.dp unclipped height)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(84.dp)
+                    .graphicsLayer { clip = false }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                // Royal-Blue & Warm Champagne-Brass Dock Bar
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(
+                        width = 2.dp,
+                        brush = dockBorderBrush
+                    ),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(74.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(dockBgBrush)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Left Wing: Local Player Pawn Badge + 5 Dots + Name + Trophy/Home Count
+                        ClassicArenaDockWing(
+                            seat = localSeatIdx,
+                            player = localPlayer,
+                            homeCount = game.tokensForSeat(localSeatIdx).count { it == LudoEngine.HOME_STEP },
+                            tokensToWin = tokensToWin,
+                            isActiveTurn = game.turnSeat == localSeatIdx && !isMatchFinished,
+                            timerFractionProvider = timerFractionProvider,
+                            alignEnd = false,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        // Center Spacer reserving width under the elevated Shared Dice Box
+                        Spacer(modifier = Modifier.width(82.dp))
+
+                        // Right Wing: Opponent Name + Trophy/Home Count + Pawn Badge + 5 Dots
+                        ClassicArenaDockWing(
+                            seat = primaryOpponentSeatIdx,
+                            player = primaryOpponent,
+                            homeCount = game.tokensForSeat(primaryOpponentSeatIdx).count { it == LudoEngine.HOME_STEP },
+                            tokensToWin = tokensToWin,
+                            isActiveTurn = game.turnSeat == primaryOpponentSeatIdx && !isMatchFinished,
+                            timerFractionProvider = timerFractionProvider,
+                            alignEnd = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Elevated Center Shared Dice Box (76.dp x 76.dp) protruding cleanly above dock rim
+                ClassicArenaCenterDiceTray(
+                    diceValue = displayedDiceFace,
+                    activeSeatPalette = activeDicePalette,
+                    canRoll = isMyRollPhase && !isMatchFinished && !boardState.isSubmitting,
+                    isRolling = isDiceTumbling,
+                    hasRolled = hasRolled,
+                    rollId = game.lastRoll.rollId,
+                    isLocalRollPending = isLocalRollPending,
+                    tumbleDurationMs = diceTumbleDurationMs,
+                    pauseIdleAnimations = isChatExpanded,
+                    onRollDice = onRollDice,
+                    modifier = Modifier
+                        .offset(y = (-6).dp)
+                        .size(76.dp)
+                )
+            }
         }
 
-        // 3. Full-Width Edge-to-Edge Square Classic Board (3.dp side padding)
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 3.dp, vertical = 2.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            val boardSize = minOf(maxWidth, maxHeight).coerceAtLeast(140.dp)
-            LudoBoardCanvas(
-                game = game,
-                activeSeats = boardState.activeSeats,
-                leftSeats = boardState.leftSeats,
-                mySeat = mySeat,
-                mySeatCorner = mySeatCorner,
-                isMyMovePhase = isMyMovePhase,
-                isInputLocked = boardState.isSubmitting,
-                validTokenIndices = validTokenIndices,
-                onTokenTapped = onTokenTapped,
-                shieldedSeats = shieldedSeats,
-                boardTheme = theme,
-                roomKey = "${boardState.activeRoomCode.orEmpty()}_${game.matchId}",
-                diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
-                optimisticMoveKey = boardState.optimisticMoveKey,
-                offlineAiSeats = boardState.players.values.filter { !it.isLeft && !it.isEffectivelyOnline }.map { it.seat }.toSet(),
-                onMotionChanged = onMotionChanged,
-                pauseIdleAnimations = isChatExpanded,
-                rules = boardState.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC,
-                instantTapMove = instantTapMove,
-                showColorblindShapes = showColorblindShapes,
-                modifier = Modifier.size(boardSize)
-            )
-        }
-
-        // Optional Admin / Custom Dice Strip sits cleanly between board & bottom dock
-        adminOverlayContent()
-
-        // 4. Floating Quick-Reaction & Mini Soundboard Popover (toggled by white `•••` pill above local avatar)
+        // 4. Floating Quick-Reaction & Mini Soundboard Popover overlaid ABOVE the avatar row (ZERO board layout shift!)
         AnimatedVisibility(
             visible = showEmojiPopover,
             enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.90f),
-            exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.90f)
+            exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.90f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 148.dp, start = 10.dp, end = 10.dp)
+                .zIndex(35f)
         ) {
             var lastStingSentMs by remember { mutableStateOf(0L) }
             val colors = MorganTheme.colors
@@ -341,9 +538,7 @@ internal fun LudoClassicArenaPanel(
                 color = popoverBg,
                 border = BorderStroke(1.2.dp, Color(0xFFF4D06F)),
                 shadowElevation = 10.dp,
-                modifier = Modifier
-                    .padding(horizontal = 10.dp, vertical = 3.dp)
-                    .testTag("classic_arena_emoji_popover")
+                modifier = Modifier.testTag("classic_arena_emoji_popover")
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -436,155 +631,6 @@ internal fun LudoClassicArenaPanel(
                 }
             }
         }
-
-        // 5. Floating Avatar & Animated Golden Pointer Row perched directly above the Cobalt & Gold Bottom Dock
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp)
-                .padding(bottom = 2.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Left: Local Player Square Framed Avatar + clickable white `•••` speech pill + reaction bubble
-                ClassicArenaAvatarSlot(
-                    player = localPlayer,
-                    seat = localSeatIdx,
-                    isActiveTurn = game.turnSeat == localSeatIdx && !isMatchFinished,
-                    isInVoice = isInVoice,
-                    isVoiceMuted = isLocalVoiceMuted,
-                    reactionBubble = reactionBubbles[localSeatIdx],
-                    showSpeechPill = true,
-                    unreadChatCount = unreadChatCount,
-                    onToggleSpeechPill = {
-                        FeedbackManager.playUiTap()
-                        showEmojiPopover = !showEmojiPopover
-                    },
-                    onOpenChatLongClick = {
-                        showEmojiPopover = false
-                        onToggleChatExpanded()
-                    },
-                    onBubbleTapped = onBubbleTapped,
-                    alignEnd = false
-                )
-
-                // Center: Reserved spacer between local and primary opponent avatars
-                Spacer(
-                    modifier = Modifier
-                        .width(76.dp)
-                        .height(54.dp)
-                )
-
-                // Right: Primary Opponent Square Framed Avatar + reaction bubble + tap to open Voice/Player Sheet
-                ClassicArenaAvatarSlot(
-                    player = primaryOpponent,
-                    seat = primaryOpponentSeatIdx,
-                    isActiveTurn = game.turnSeat == primaryOpponentSeatIdx && !isMatchFinished,
-                    isInVoice = isInVoice,
-                    isVoiceMuted = false,
-                    reactionBubble = reactionBubbles[primaryOpponentSeatIdx],
-                    showSpeechPill = false,
-                    unreadChatCount = 0,
-                    onToggleSpeechPill = {},
-                    onOpenChatLongClick = {},
-                    onBubbleTapped = onBubbleTapped,
-                    onAvatarClick = if (primaryOpponent != null && !primaryOpponent.isLeft && primaryOpponent.uid != localPlayer?.uid) {
-                        { onTapPlayer(primaryOpponent) }
-                    } else null,
-                    alignEnd = true
-                )
-            }
-        }
-
-        // 6. Full-Width Cobalt & Gold Bottom Dock with Elevated Center Shared Dice Box
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            contentAlignment = Alignment.BottomCenter
-        ) {
-            // Royal-Blue & Warm Champagne-Brass Dock Bar
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color.Transparent,
-                border = BorderStroke(
-                    width = 2.dp,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0xFF9C7624),
-                            Color(0xFFFBE9A4),
-                            Color(0xFFF4D06F),
-                            Color(0xFFFBE9A4),
-                            Color(0xFF9C7624)
-                        )
-                    )
-                ),
-                shadowElevation = 10.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(74.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color(0xFF1D4F9E), Color(0xFF0E295E))
-                            )
-                        )
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Left Wing: Local Player Pawn Badge + 5 Dots + Name + Trophy/Home Count
-                    ClassicArenaDockWing(
-                        seat = localSeatIdx,
-                        player = localPlayer,
-                        homeCount = game.tokensForSeat(localSeatIdx).count { it == LudoEngine.HOME_STEP },
-                        tokensToWin = tokensToWin,
-                        isActiveTurn = game.turnSeat == localSeatIdx && !isMatchFinished,
-                        timerFraction = boardState.turnRemainingFraction,
-                        alignEnd = false,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    // Center Spacer reserving width under the elevated Shared Dice Box
-                    Spacer(modifier = Modifier.width(82.dp))
-
-                    // Right Wing: Opponent Name + Trophy/Home Count + Pawn Badge + 5 Dots
-                    ClassicArenaDockWing(
-                        seat = primaryOpponentSeatIdx,
-                        player = primaryOpponent,
-                        homeCount = game.tokensForSeat(primaryOpponentSeatIdx).count { it == LudoEngine.HOME_STEP },
-                        tokensToWin = tokensToWin,
-                        isActiveTurn = game.turnSeat == primaryOpponentSeatIdx && !isMatchFinished,
-                        timerFraction = boardState.turnRemainingFraction,
-                        alignEnd = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // Elevated Center Shared Dice Box (74.dp x 74.dp) protruding cleanly above dock rim
-            ClassicArenaCenterDiceTray(
-                diceValue = displayedDiceFace,
-                activeSeatPalette = activeDicePalette,
-                canRoll = isMyRollPhase && !isMatchFinished && !boardState.isSubmitting,
-                isRolling = isDiceTumbling,
-                hasRolled = hasRolled,
-                rollId = game.lastRoll.rollId,
-                isLocalRollPending = isLocalRollPending,
-                tumbleDurationMs = diceTumbleDurationMs,
-                pauseIdleAnimations = isChatExpanded,
-                onRollDice = onRollDice,
-                modifier = Modifier
-                    .offset(y = (-6).dp)
-                    .size(76.dp)
-            )
-        }
     }
 }
 
@@ -593,9 +639,9 @@ private val CHAMPAGNE_GOLD_SOFT = Color(0xFFFFEAB0)
 private val SPEAKING_EMERALD_SOFT = Color(0xFF6EE7B7)
 
 @Composable
-private fun rememberBreathingChampagneAlpha(active: Boolean): Float {
+private fun rememberBreathingChampagneAlphaState(active: Boolean): State<Float>? {
     val reducedMotion = LocalReducedMotion.current
-    if (!active || reducedMotion) return 1f
+    if (!active || reducedMotion) return null
     val transition = rememberInfiniteTransition(label = "classic_champagne_glow")
     return transition.animateFloat(
         initialValue = 0.68f,
@@ -605,7 +651,49 @@ private fun rememberBreathingChampagneAlpha(active: Boolean): Float {
             repeatMode = RepeatMode.Reverse
         ),
         label = "champagne_alpha"
-    ).value
+    )
+}
+
+@Composable
+private fun ClassicAnimatedBorderOverlay(
+    uid: String,
+    isInVoice: Boolean,
+    isLeft: Boolean,
+    isActiveTurn: Boolean,
+    cornerRadius: Dp,
+    activeWidth: Dp,
+    idleWidth: Dp,
+    idleBorderColor: Color,
+    leftBorderColor: Color,
+    speakingBorderColor: Color = SPEAKING_EMERALD_SOFT,
+    modifier: Modifier = Modifier
+) {
+    val isSpeaking = rememberIsPlayerSpeaking(uid, isInVoice && !isLeft)
+    val champagneAlphaState = rememberBreathingChampagneAlphaState(isActiveTurn && !isLeft && !isSpeaking)
+    Spacer(
+        modifier = modifier.drawBehind {
+            val r = cornerRadius.toPx()
+            val strokeW = when {
+                isLeft -> idleWidth.toPx()
+                isSpeaking || isActiveTurn -> activeWidth.toPx()
+                else -> idleWidth.toPx()
+            }
+            val borderCol = when {
+                isLeft -> leftBorderColor
+                isSpeaking -> speakingBorderColor
+                isActiveTurn -> CHAMPAGNE_GOLD_ACTIVE.copy(alpha = champagneAlphaState?.value ?: 1f)
+                else -> idleBorderColor
+            }
+            val half = strokeW * 0.5f
+            drawRoundRect(
+                color = borderCol,
+                topLeft = Offset(half, half),
+                size = Size((size.width - strokeW).coerceAtLeast(0f), (size.height - strokeW).coerceAtLeast(0f)),
+                cornerRadius = CornerRadius(r, r),
+                style = Stroke(width = strokeW)
+            )
+        }
+    )
 }
 
 @Composable
@@ -623,22 +711,13 @@ private fun ClassicArenaTopMiniCard(
     modifier: Modifier = Modifier
 ) {
     val pal = LudoBoardTheme.CLASSIC_ARENA.seatPalette(seat)
-    val isSpeaking = rememberIsPlayerSpeaking(player.uid, isInVoice && !player.isLeft)
-    val champagneAlpha = rememberBreathingChampagneAlpha(isActiveTurn && !player.isLeft)
-    Box(modifier = modifier) {
+    val cardShape = remember { RoundedCornerShape(12.dp) }
+    Box(modifier = modifier.height(44.dp)) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = cardShape,
             color = if (player.isLeft) Color(0xCC1E293B) else Color(0xDD11336E),
-            border = BorderStroke(
-                width = if (isActiveTurn && !player.isLeft) 2.dp else 1.dp,
-                color = when {
-                    player.isLeft -> Color(0xFF64748B).copy(alpha = 0.65f)
-                    isActiveTurn -> CHAMPAGNE_GOLD_ACTIVE.copy(alpha = champagneAlpha)
-                    else -> Color(0xFFE5C158).copy(alpha = 0.56f)
-                }
-            ),
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .then(
                     if (canTapPlayer) {
                         Modifier
@@ -648,7 +727,9 @@ private fun ClassicArenaTopMiniCard(
                 )
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -658,12 +739,7 @@ private fun ClassicArenaTopMiniCard(
                             .size(28.dp)
                             .align(Alignment.Center)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(pal.primary.copy(alpha = 0.35f))
-                            .border(
-                                width = if (isSpeaking) 2.dp else 1.dp,
-                                color = if (isSpeaking) SPEAKING_EMERALD_SOFT else Color.White.copy(alpha = 0.6f),
-                                shape = RoundedCornerShape(6.dp)
-                            ),
+                            .background(pal.primary.copy(alpha = 0.35f)),
                         contentAlignment = Alignment.Center
                     ) {
                         if (player.photoUrl.isNotBlank()) {
@@ -682,6 +758,18 @@ private fun ClassicArenaTopMiniCard(
                             )
                         }
                     }
+                    ClassicAnimatedBorderOverlay(
+                        uid = player.uid,
+                        isInVoice = isInVoice,
+                        isLeft = player.isLeft,
+                        isActiveTurn = false,
+                        cornerRadius = 6.dp,
+                        activeWidth = 2.dp,
+                        idleWidth = 1.dp,
+                        idleBorderColor = Color.White.copy(alpha = 0.6f),
+                        leftBorderColor = Color.White.copy(alpha = 0.35f),
+                        modifier = Modifier.size(28.dp).align(Alignment.Center)
+                    )
                     if (!player.isLeft) {
                         VoiceAvatarMuteBadge(
                             uid = player.uid,
@@ -712,7 +800,8 @@ private fun ClassicArenaTopMiniCard(
                             !player.isEffectivelyOnline -> Color(0xFFFBBF24)
                             else -> CHAMPAGNE_GOLD_SOFT
                         },
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 ClassicTeardropPawnBadge(
@@ -721,6 +810,18 @@ private fun ClassicArenaTopMiniCard(
                 )
             }
         }
+        ClassicAnimatedBorderOverlay(
+            uid = player.uid,
+            isInVoice = isInVoice,
+            isLeft = player.isLeft,
+            isActiveTurn = isActiveTurn,
+            cornerRadius = 12.dp,
+            activeWidth = 2.dp,
+            idleWidth = 1.dp,
+            idleBorderColor = Color(0xFFE5C158).copy(alpha = 0.56f),
+            leftBorderColor = Color(0xFF64748B).copy(alpha = 0.65f),
+            modifier = Modifier.matchParentSize()
+        )
         if (reactionBubble != null) {
             ClassicArenaFloatingBubbleContent(
                 bubble = reactionBubble,
@@ -930,61 +1031,47 @@ private fun ClassicArenaAvatarSlot(
     alignEnd: Boolean
 ) {
     val pal = LudoBoardTheme.CLASSIC_ARENA.seatPalette(seat)
-    val isSpeaking = rememberIsPlayerSpeaking(player?.uid.orEmpty(), isInVoice && player?.isLeft != true)
-    val champagneAlpha = rememberBreathingChampagneAlpha(isActiveTurn && player?.isLeft != true)
-    val borderColor = when {
-        player?.isLeft == true -> Color(0xFF64748B)
-        isSpeaking -> SPEAKING_EMERALD_SOFT
-        isActiveTurn -> CHAMPAGNE_GOLD_ACTIVE.copy(alpha = champagneAlpha)
-        else -> Color(0xFFE5C158).copy(alpha = 0.72f)
+    val avatarShape = remember { RoundedCornerShape(10.dp) }
+    val placeholderBrush = remember(pal) {
+        Brush.verticalGradient(
+            colors = listOf(
+                pal.highlight.copy(alpha = 0.85f),
+                pal.primary.copy(alpha = 0.90f),
+                pal.dark
+            )
+        )
     }
 
     Box(
-        contentAlignment = if (alignEnd) Alignment.BottomEnd else Alignment.BottomStart
+        contentAlignment = if (alignEnd) Alignment.BottomEnd else Alignment.BottomStart,
+        modifier = Modifier
+            .height(56.dp)
+            .graphicsLayer { clip = false }
     ) {
-        Column(
-            horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.graphicsLayer { clip = false }
         ) {
-            // Floating reaction / live chat / sticker mini-bubble anchored cleanly above the avatar
-            AnimatedVisibility(
-                visible = reactionBubble != null,
-                enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.82f),
-                exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.82f),
-                modifier = Modifier.zIndex(30f)
-            ) {
-                reactionBubble?.let { bubble ->
-                    ClassicArenaFloatingBubbleContent(
-                        bubble = bubble,
-                        seat = seat,
-                        onClick = { onBubbleTapped(bubble) },
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                }
+            // If aligned on the right edge, place the speech pill cleanly to the left of the avatar
+            if (showSpeechPill && alignEnd) {
+                ClassicArenaSpeechPillButton(
+                    unreadChatCount = unreadChatCount,
+                    onClick = onToggleSpeechPill
+                )
             }
 
-            Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // 56.dp Square Framed Avatar with warm tonal gradient placeholder & leaf-isolated active turn / speaking border
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .graphicsLayer { clip = false }
             ) {
-                // If aligned on the right edge, place the speech pill cleanly to the left of the avatar
-                if (showSpeechPill && alignEnd) {
-                    ClassicArenaSpeechPillButton(
-                        unreadChatCount = unreadChatCount,
-                        onClick = onToggleSpeechPill
-                    )
-                }
-
-                // 56.dp Square Framed Avatar with warm tonal gradient placeholder & crisp active turn border
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .fillMaxSize()
+                        .clip(avatarShape)
                         .background(Color(0xFF0E2957))
-                        .border(
-                            width = if (isActiveTurn || isSpeaking) 2.8.dp else 1.8.dp,
-                            color = borderColor,
-                            shape = RoundedCornerShape(10.dp)
-                        )
                         .then(
                             if (onAvatarClick != null) {
                                 Modifier
@@ -1005,15 +1092,7 @@ private fun ClassicArenaAvatarSlot(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            pal.highlight.copy(alpha = 0.85f),
-                                            pal.primary.copy(alpha = 0.90f),
-                                            pal.dark
-                                        )
-                                    )
-                                ),
+                                .background(placeholderBrush),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -1055,14 +1134,57 @@ private fun ClassicArenaAvatarSlot(
                         }
                     }
                 }
+                ClassicAnimatedBorderOverlay(
+                    uid = player?.uid.orEmpty(),
+                    isInVoice = isInVoice,
+                    isLeft = player?.isLeft == true,
+                    isActiveTurn = isActiveTurn,
+                    cornerRadius = 10.dp,
+                    activeWidth = 2.8.dp,
+                    idleWidth = 1.8.dp,
+                    idleBorderColor = Color(0xFFE5C158).copy(alpha = 0.72f),
+                    leftBorderColor = Color(0xFF64748B),
+                    modifier = Modifier.matchParentSize()
+                )
+            }
 
-                // Place the clickable white `•••` speech pill cleanly beside the left avatar (zero border overlap)
-                if (showSpeechPill && !alignEnd) {
-                    ClassicArenaSpeechPillButton(
-                        unreadChatCount = unreadChatCount,
-                        onClick = onToggleSpeechPill
-                    )
+            // Place the clickable white `•••` speech pill cleanly beside the left avatar (zero border overlap)
+            if (showSpeechPill && !alignEnd) {
+                ClassicArenaSpeechPillButton(
+                    unreadChatCount = unreadChatCount,
+                    onClick = onToggleSpeechPill
+                )
+            }
+        }
+
+        // Floating reaction / live chat / sticker mini-bubble placed STRICTLY ABOVE the 56.dp avatar
+        // with ZERO layout height contribution so the 15x15 board NEVER jumps!
+        AnimatedVisibility(
+            visible = reactionBubble != null,
+            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.82f),
+            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.82f),
+            modifier = Modifier
+                .align(if (alignEnd) Alignment.TopEnd else Alignment.TopStart)
+                .wrapContentSize(
+                    align = if (alignEnd) Alignment.BottomEnd else Alignment.BottomStart,
+                    unbounded = true
+                )
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                    val gapPx = 6.dp.roundToPx()
+                    layout(0, 0) {
+                        val x = if (alignEnd) -placeable.width else 0
+                        placeable.placeRelative(x = x, y = -placeable.height - gapPx)
+                    }
                 }
+                .zIndex(30f)
+        ) {
+            reactionBubble?.let { bubble ->
+                ClassicArenaFloatingBubbleContent(
+                    bubble = bubble,
+                    seat = seat,
+                    onClick = { onBubbleTapped(bubble) }
+                )
             }
         }
     }
@@ -1119,23 +1241,54 @@ private fun ClassicArenaSpeechPillButton(
 }
 
 @Composable
+private fun ClassicDockTimerDots(
+    isActiveTurn: Boolean,
+    hasLivePlayer: Boolean,
+    progressProvider: () -> Float
+) {
+    val active = isActiveTurn && hasLivePlayer
+    Canvas(modifier = Modifier.size(width = 35.dp, height = 6.dp)) {
+        val filledDots = if (active) {
+            (progressProvider() * 5f).toInt().coerceIn(1, 5)
+        } else {
+            0
+        }
+        val r = 2.5.dp.toPx()
+        val step = (size.width - r * 2f) / 4f
+        val cy = size.height * 0.5f
+        for (idx in 0 until 5) {
+            val lit = idx < filledDots
+            val cx = r + idx * step
+            val fill = when {
+                active && lit -> Color(0xFF4ADE80)
+                lit -> Color(0xFF22C55E).copy(alpha = 0.72f)
+                else -> Color(0xFF1E3A5F)
+            }
+            drawCircle(color = fill, radius = r, center = Offset(cx, cy))
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.55f),
+                radius = r,
+                center = Offset(cx, cy),
+                style = Stroke(width = 0.6.dp.toPx())
+            )
+        }
+    }
+}
+
+@Composable
 private fun ClassicArenaDockWing(
     seat: Int,
     player: LudoPlayer?,
     homeCount: Int,
     tokensToWin: Int,
     isActiveTurn: Boolean,
-    timerFraction: Float,
+    timerFractionProvider: () -> Float,
     alignEnd: Boolean,
     modifier: Modifier = Modifier
 ) {
     val pal = LudoBoardTheme.CLASSIC_ARENA.seatPalette(seat)
     val displayName = player?.displayName?.ifBlank { player.username }?.ifBlank { "Waiting…" } ?: "Open Seat"
-    val filledDots = if (isActiveTurn && player != null && !player.isLeft) {
-        (timerFraction * 5f).toInt().coerceIn(1, 5)
-    } else {
-        0
-    }
+    val hasLivePlayer = player != null && !player.isLeft
 
     val pawnColumn: @Composable () -> Unit = {
         Column(
@@ -1146,25 +1299,12 @@ private fun ClassicArenaDockWing(
                 palette = pal,
                 modifier = Modifier.size(width = 26.dp, height = 34.dp)
             )
-            // 5 tiny turn/progress indicator dots underneath pawn badge
-            Row(horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
-                repeat(5) { idx ->
-                    val lit = idx < filledDots
-                    Box(
-                        modifier = Modifier
-                            .size(5.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    isActiveTurn && lit -> Color(0xFF4ADE80)
-                                    lit -> Color(0xFF22C55E).copy(alpha = 0.72f)
-                                    else -> Color(0xFF1E3A5F)
-                                }
-                            )
-                            .border(0.6.dp, Color.Black.copy(alpha = 0.55f), CircleShape)
-                    )
-                }
-            }
+            // 5 tiny turn/progress indicator dots drawn in Canvas draw phase (zero recomposition on timer ticks)
+            ClassicDockTimerDots(
+                isActiveTurn = isActiveTurn,
+                hasLivePlayer = hasLivePlayer,
+                progressProvider = timerFractionProvider
+            )
         }
     }
 
@@ -1197,7 +1337,8 @@ private fun ClassicArenaDockWing(
                                 fontSize = 11.sp
                             ),
                             color = Color(0xFF94A3B8),
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     player != null && !player.isEffectivelyOnline -> {
@@ -1208,7 +1349,8 @@ private fun ClassicArenaDockWing(
                                 fontSize = 11.sp
                             ),
                             color = Color(0xFFFBBF24),
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     else -> {
@@ -1225,7 +1367,8 @@ private fun ClassicArenaDockWing(
                                 fontSize = 11.sp
                             ),
                             color = CHAMPAGNE_GOLD_SOFT,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1253,51 +1396,47 @@ private fun ClassicTeardropPawnBadge(
     palette: LudoSeatPalette,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val cx = w / 2f
-        val headY = h * 0.36f
-        val headR = minOf(w, h) * 0.38f
-        val pinPath = Path().apply {
-            moveTo(cx, h * 0.94f)
-            cubicTo(
-                cx - headR * 1.05f,
-                h * 0.62f,
-                cx - headR * 1.15f,
-                headY - headR * 0.45f,
-                cx,
-                headY - headR * 0.98f
-            )
-            cubicTo(
-                cx + headR * 1.15f,
-                headY - headR * 0.45f,
-                cx + headR * 1.05f,
-                h * 0.62f,
-                cx,
-                h * 0.94f
-            )
-            close()
-        }
-        drawPath(
-            path = pinPath,
-            brush = Brush.verticalGradient(listOf(Color.White, Color(0xFFDCE1EC)))
-        )
-        drawPath(
-            path = pinPath,
-            color = Color(0xFF1F2937),
-            style = Stroke(width = 2f, join = StrokeJoin.Round)
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val cx = w / 2f
+            val headY = h * 0.36f
+            val headR = minOf(w, h) * 0.38f
+            val pinPath = Path().apply {
+                moveTo(cx, h * 0.94f)
+                cubicTo(
+                    cx - headR * 1.05f,
+                    h * 0.62f,
+                    cx - headR * 1.15f,
+                    headY - headR * 0.45f,
+                    cx,
+                    headY - headR * 0.98f
+                )
+                cubicTo(
+                    cx + headR * 1.15f,
+                    headY - headR * 0.45f,
+                    cx + headR * 1.05f,
+                    h * 0.62f,
+                    cx,
+                    h * 0.94f
+                )
+                close()
+            }
+            val bodyBrush = Brush.verticalGradient(listOf(Color.White, Color(0xFFDCE1EC)))
+            val stroke = Stroke(width = 2f, join = StrokeJoin.Round)
+            val headBrush = Brush.radialGradient(
                 colors = listOf(palette.highlight, palette.primary, palette.dark),
                 center = Offset(cx - headR * 0.2f, headY - headR * 0.2f),
                 radius = headR * 0.85f
-            ),
-            radius = headR * 0.62f,
-            center = Offset(cx, headY)
-        )
-    }
+            )
+            onDrawBehind {
+                drawPath(path = pinPath, brush = bodyBrush)
+                drawPath(path = pinPath, color = Color(0xFF1F2937), style = stroke)
+                drawCircle(brush = headBrush, radius = headR * 0.62f, center = Offset(cx, headY))
+            }
+        }
+    )
 }
 
 /**
@@ -1319,7 +1458,7 @@ private fun ClassicArenaCenterDiceTray(
     modifier: Modifier = Modifier
 ) {
     val view = androidx.compose.ui.platform.LocalView.current
-    val glowPulse = if (canRoll && !pauseIdleAnimations) {
+    val glowPulseState: State<Float>? = if (canRoll && !pauseIdleAnimations) {
         val t = rememberInfiniteTransition(label = "classic_dice_ready_pulse")
         t.animateFloat(
             initialValue = 0.55f,
@@ -1329,42 +1468,57 @@ private fun ClassicArenaCenterDiceTray(
                 repeatMode = RepeatMode.Reverse
             ),
             label = "classic_dice_glow"
-        ).value
+        )
     } else {
-        0f
+        null
     }
 
-    val trayShape = RoundedCornerShape(14.dp)
-    val trayBorderBrush = Brush.linearGradient(
-        colors = if (canRoll) {
-            listOf(
-                Color(0xFFFFF3A1),
-                Color(0xFFE5C158),
-                activeSeatPalette.primary.copy(alpha = 0.6f + 0.4f * glowPulse)
-            )
-        } else {
-            listOf(Color(0xFFD6B24E), Color(0xFF9C7622))
-        }
-    )
+    val trayShape = remember { RoundedCornerShape(14.dp) }
+    val trayBgBrush = remember {
+        Brush.verticalGradient(colors = listOf(Color(0xFFFAF0EC), Color(0xFFEBDDD6)))
+    }
+    val idleBorderBrush = remember {
+        Brush.linearGradient(colors = listOf(Color(0xFFD6B24E), Color(0xFF9C7622)))
+    }
+    val activeBaseBorderBrush = remember {
+        Brush.linearGradient(colors = listOf(Color(0xFFFFF3A1), Color(0xFFE5C158)))
+    }
+    val latestOnRoll by rememberUpdatedState(onRollDice)
 
     Box(
         modifier = modifier
             .graphicsLayer { clip = false }
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFFFAF0EC), Color(0xFFEBDDD6))
-                ),
-                trayShape
-            )
-            .border(
-                width = if (canRoll) 3.dp else 2.2.dp,
-                brush = trayBorderBrush,
-                shape = trayShape
-            )
+            .background(trayBgBrush, trayShape)
+            .drawBehind {
+                val r = 14.dp.toPx()
+                val strokeW = (if (canRoll) 3.dp else 2.2.dp).toPx()
+                val half = strokeW * 0.5f
+                val borderSize = Size(
+                    (size.width - strokeW).coerceAtLeast(0f),
+                    (size.height - strokeW).coerceAtLeast(0f)
+                )
+                drawRoundRect(
+                    brush = if (canRoll) activeBaseBorderBrush else idleBorderBrush,
+                    topLeft = Offset(half, half),
+                    size = borderSize,
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = strokeW)
+                )
+                if (canRoll) {
+                    val pulse = glowPulseState?.value ?: 0.75f
+                    drawRoundRect(
+                        color = activeSeatPalette.primary.copy(alpha = 0.35f + 0.45f * pulse),
+                        topLeft = Offset(half, half),
+                        size = borderSize,
+                        cornerRadius = CornerRadius(r, r),
+                        style = Stroke(width = strokeW)
+                    )
+                }
+            }
             .clickable(enabled = canRoll && !isRolling && !isLocalRollPending) {
                 com.example.games.GameHaptics.onDiceTap(view)
                 com.example.games.GameSoundEngine.play(com.example.games.GameSoundEngine.GameSfxCue.DICE_SHAKE)
-                onRollDice()
+                latestOnRoll()
             }
             .padding(4.dp)
             .testTag("classic_arena_center_dice"),

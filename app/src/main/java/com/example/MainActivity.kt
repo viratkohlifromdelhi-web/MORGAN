@@ -148,6 +148,10 @@ sealed interface DeepLinkTarget {
 class MainActivity : ComponentActivity() {
     private val _pendingDeepLink = MutableStateFlow<DeepLinkTarget?>(null)
     private val pendingDeepLink: StateFlow<DeepLinkTarget?> = _pendingDeepLink.asStateFlow()
+    private val _pendingSmartDeepLink = MutableStateFlow<String?>(null)
+    private val pendingSmartDeepLink: StateFlow<String?> = _pendingSmartDeepLink.asStateFlow()
+    private val _showSmartHistoryOverlay = MutableStateFlow(false)
+    private val showSmartHistoryOverlay: StateFlow<Boolean> = _showSmartHistoryOverlay.asStateFlow()
 
     override fun onStart() {
         super.onStart()
@@ -164,11 +168,32 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val appCtx = applicationContext
             AppNotificationManager.init(appCtx)
-            val uid = FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.uid
-                ?: PushDiagnosticsStore.getSavedUid(appCtx)
+            com.example.notifications.RichNotificationRenderer.createSmartChannels(appCtx)
+            com.example.notifications.RichNotificationRenderer.hydrateHighlightBridge(appCtx)
+            val activeAuthUid = FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.uid
+            val uid = activeAuthUid ?: PushDiagnosticsStore.getSavedUid(appCtx)
             if (!uid.isNullOrBlank()) {
                 PushDispatcher.syncFcmTokenIfStale(appCtx, uid)
                 com.example.data.ChatLockManager.startObserving(appCtx, uid)
+            }
+            if (!activeAuthUid.isNullOrBlank()) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        com.example.session.DeviceSessionManager.registerOrHeartbeatSession(
+                            context = appCtx,
+                            uid = activeAuthUid,
+                            forceHeartbeat = false,
+                            onRevoked = { revoked ->
+                                lifecycleScope.launch(Dispatchers.IO) {
+                                    com.example.session.DeviceSessionManager.performLocalRemoteLogoutCleanup(
+                                        context = appCtx,
+                                        reasonDeviceName = revoked.revokedByDeviceName
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
             }
         }
     }
@@ -207,12 +232,16 @@ class MainActivity : ComponentActivity() {
         val dotsRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_DOTS_ROOM)?.trim()?.uppercase().orEmpty()
         val strikeRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_STRIKE_ROOM)?.trim()?.uppercase().orEmpty()
         val tttRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_TICTACTOE_ROOM)?.trim()?.uppercase().orEmpty()
+        val smartLink = intent.getStringExtra(
+            com.example.notifications.RichNotificationRenderer.EXTRA_SMART_DEEP_LINK
+        )?.trim()?.lowercase().orEmpty()
         val callIdExtra = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_CALL_ID)?.trim().orEmpty()
         if (callIdExtra.isNotBlank()) {
             intent.removeExtra(AppNotificationManager.EXTRA_OPEN_CALL_ID)
             intent.removeExtra(AppNotificationManager.EXTRA_OPEN_CALL_CHAT_ID)
             AppNotificationManager.cancelIncomingCallNotification(callIdExtra)
         }
+        var handledDirectTarget = true
         when {
             tttRoom.isNotBlank() -> {
                 _pendingDeepLink.value = DeepLinkTarget.OpenTicTacToeRoom(tttRoom)
@@ -241,6 +270,37 @@ class MainActivity : ComponentActivity() {
             chatId.isNotBlank() -> {
                 _pendingDeepLink.value = DeepLinkTarget.OpenChat(chatId)
                 intent.removeExtra(AppNotificationManager.EXTRA_OPEN_CHAT_ID)
+            }
+            else -> handledDirectTarget = false
+        }
+        if (smartLink.isNotBlank()) {
+            intent.removeExtra(com.example.notifications.RichNotificationRenderer.EXTRA_SMART_DEEP_LINK)
+            if (!handledDirectTarget) {
+                when (smartLink) {
+                    "play_ludo" -> {
+                        _showSmartHistoryOverlay.value = false
+                        _pendingDeepLink.value = DeepLinkTarget.OpenLudoRoom("")
+                    }
+                    "play_ttt" -> {
+                        _showSmartHistoryOverlay.value = false
+                        _pendingDeepLink.value = DeepLinkTarget.OpenTicTacToeRoom("")
+                    }
+                    "play_chess" -> {
+                        _showSmartHistoryOverlay.value = false
+                        _pendingDeepLink.value = DeepLinkTarget.OpenChessRoom("")
+                    }
+                    "view_history" -> {
+                        _pendingDeepLink.value = null
+                        _showSmartHistoryOverlay.value = true
+                    }
+                    "open_chats" -> {
+                        _showSmartHistoryOverlay.value = false
+                        _pendingSmartDeepLink.value = "open_chats"
+                    }
+                    else -> {
+                        _showSmartHistoryOverlay.value = false
+                    }
+                }
             }
         }
     }
@@ -302,6 +362,8 @@ class MainActivity : ComponentActivity() {
             runCatching { ActivityLogger.bind(appCtx) }
             runCatching { AppAuditLogger.bind(appCtx) }
             runCatching { AppNotificationManager.init(appCtx) }
+            runCatching { com.example.notifications.RichNotificationRenderer.createSmartChannels(appCtx) }
+            runCatching { com.example.notifications.RichNotificationRenderer.hydrateHighlightBridge(appCtx) }
         }
 
         // 2. Guard edge-to-edge / window inset setup cleanly across Android 11-15+ and OEMs.
@@ -314,9 +376,15 @@ class MainActivity : ComponentActivity() {
         try {
             setContent {
                 val deepLink by pendingDeepLink.collectAsStateWithLifecycle()
+                val smartDeepLink by pendingSmartDeepLink.collectAsStateWithLifecycle()
+                val showHistoryOverlay by showSmartHistoryOverlay.collectAsStateWithLifecycle()
                 MorganAppRoot(
                     pendingDeepLink = deepLink,
-                    onDeepLinkConsumed = { _pendingDeepLink.value = null }
+                    onDeepLinkConsumed = { _pendingDeepLink.value = null },
+                    pendingSmartDeepLink = smartDeepLink,
+                    onSmartDeepLinkConsumed = { _pendingSmartDeepLink.value = null },
+                    showSmartHistoryOverlay = showHistoryOverlay,
+                    onDismissSmartHistory = { _showSmartHistoryOverlay.value = false }
                 )
             }
         } catch (t: Throwable) {
@@ -486,7 +554,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MorganAppRoot(
     pendingDeepLink: DeepLinkTarget? = null,
-    onDeepLinkConsumed: () -> Unit = {}
+    onDeepLinkConsumed: () -> Unit = {},
+    pendingSmartDeepLink: String? = null,
+    onSmartDeepLinkConsumed: () -> Unit = {},
+    showSmartHistoryOverlay: Boolean = false,
+    onDismissSmartHistory: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -562,6 +634,10 @@ fun MorganAppRoot(
                             val authFlow = remember(auth) { auth.authStateFlow() }
                             val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = auth.currentUser)
                             var forcedAuthBanner by rememberSaveable { mutableStateOf<String?>(null) }
+                            remember(context) {
+                                com.example.session.DeviceSessionManager.hydratePendingLogoutNotice(context.applicationContext)
+                            }
+                            val remoteLogoutNotice by com.example.session.DeviceSessionManager.pendingLogoutNotice.collectAsStateWithLifecycle()
 
                             val user = currentUser
                             if (user == null) {
@@ -584,8 +660,21 @@ fun MorganAppRoot(
                                 AuthScreen(
                                     forcedSignOutMessage = forcedAuthBanner,
                                     onDismissForcedMessage = { forcedAuthBanner = null },
-                                    onAuthSuccess = { _, _ ->
+                                    remoteLogoutNotice = remoteLogoutNotice,
+                                    onDismissRemoteLogoutNotice = {
+                                        com.example.session.DeviceSessionManager.clearPendingLogoutNotice(context.applicationContext)
+                                    },
+                                    onAuthSuccess = { signedInUid, _ ->
                                         forcedAuthBanner = null
+                                        val appCtx = context.applicationContext
+                                        scope.launch(Dispatchers.IO) {
+                                            runCatching {
+                                                com.example.session.DeviceSessionManager.prepareForFreshSignIn(
+                                                    context = appCtx,
+                                                    uid = signedInUid
+                                                )
+                                            }
+                                        }
                                     }
                                 )
                             } else {
@@ -641,6 +730,29 @@ fun MorganAppRoot(
                                             }
                                         }
 
+                                        // Lightweight single-document revocation listener on users/{uid}/sessions/{currentSessionId}.
+                                        // Never touches HomeScreen's conversationListFlow.
+                                        androidx.compose.runtime.DisposableEffect(uid, firestore, watchdogArmed) {
+                                            if (!watchdogArmed) {
+                                                onDispose { }
+                                            } else {
+                                                val appCtx = context.applicationContext
+                                                val reg = com.example.session.DeviceSessionManager.observeCurrentSessionRevocation(
+                                                    context = appCtx,
+                                                    uid = uid,
+                                                    onRevoked = { revoked ->
+                                                        scope.launch(Dispatchers.IO) {
+                                                            com.example.session.DeviceSessionManager.performLocalRemoteLogoutCleanup(
+                                                                context = appCtx,
+                                                                reasonDeviceName = revoked.revokedByDeviceName
+                                                            )
+                                                        }
+                                                    }
+                                                )
+                                                onDispose { runCatching { reg?.remove() } }
+                                            }
+                                        }
+
                                         // Stage-1 instant fast index hydration immediately on IO;
                                         // paint Frame 1 from chats_index.json, call reportFullyDrawn(),
                                         // then wait for main-thread idle + 350ms before starting live
@@ -653,11 +765,28 @@ fun MorganAppRoot(
                                             val ioErrorHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, err ->
                                                 android.util.Log.w("MainActivity", "Deferred startup sync error: ${err.message}")
                                             }
+                                            // Enforce cached remote-logout revocation BEFORE loading chats or starting live listeners
+                                            val cachedRevoked = runCatching {
+                                                com.example.session.DeviceSessionManager.checkCachedRevocation(appCtx, uid)
+                                            }.getOrNull()
+                                            if (cachedRevoked != null) {
+                                                com.example.session.DeviceSessionManager.performLocalRemoteLogoutCleanup(
+                                                    context = appCtx,
+                                                    reasonDeviceName = cachedRevoked.revokedByDeviceName
+                                                )
+                                                return@LaunchedEffect
+                                            }
+
                                             // Stage 1: tiny chats_index.json on IO immediately
                                             AppPreloader.hydrateFastChatIndexAsync(appCtx, uid)
                                             launch(Dispatchers.IO + ioErrorHandler) {
                                                 App.saveCachedSessionUid(appCtx, uid)
                                                 PushDiagnosticsStore.saveCurrentUser(appCtx, uid, initialName)
+                                                com.example.notifications.UserActivityTracker.recordAppOpen(
+                                                    context = appCtx,
+                                                    uid = uid,
+                                                    displayName = initialName
+                                                )
                                             }
 
                                             // Dismiss Android splash & report fully drawn right after Frame 1 paints
@@ -689,6 +818,26 @@ fun MorganAppRoot(
                                                         runCatching { auth.signOut() }
                                                         return@launch
                                                     }
+                                                }
+
+                                                // Check remote session revocation on launch/reconnect and register/heartbeat if active
+                                                val sessionResult = runCatching {
+                                                    com.example.session.DeviceSessionManager.registerOrHeartbeatSession(
+                                                        context = appCtx,
+                                                        uid = uid,
+                                                        forceHeartbeat = false,
+                                                        onRevoked = { revoked ->
+                                                            scope.launch(Dispatchers.IO) {
+                                                                com.example.session.DeviceSessionManager.performLocalRemoteLogoutCleanup(
+                                                                    context = appCtx,
+                                                                    reasonDeviceName = revoked.revokedByDeviceName
+                                                                )
+                                                            }
+                                                        }
+                                                    )
+                                                }.getOrNull()
+                                                if (sessionResult?.getOrNull()?.statusEnum == com.example.session.DeviceSessionStatus.REVOKED) {
+                                                    return@launch
                                                 }
 
                                                 runCatching { com.example.data.VoiceCallManager.init(appCtx) }
@@ -814,6 +963,12 @@ fun MorganAppRoot(
                                             }
 
                                             com.example.ui.ProfileGateStatus.COMPLETE -> {
+                                                LaunchedEffect(pendingSmartDeepLink) {
+                                                    if (pendingSmartDeepLink == "open_chats") {
+                                                        workspaceViewModel.selectChat(null)
+                                                        onSmartDeepLinkConsumed()
+                                                    }
+                                                }
                                                 MorganWorkspaceScreen(
                                                     viewModel = workspaceViewModel,
                                                     themeSettings = themeSettings,
@@ -831,6 +986,21 @@ fun MorganAppRoot(
                                                     pendingDeepLink = pendingDeepLink,
                                                     onDeepLinkConsumed = onDeepLinkConsumed
                                                 )
+                                                if (showSmartHistoryOverlay) {
+                                                    androidx.compose.ui.window.Dialog(
+                                                        onDismissRequest = onDismissSmartHistory,
+                                                        properties = androidx.compose.ui.window.DialogProperties(
+                                                            usePlatformDefaultWidth = false,
+                                                            decorFitsSystemWindows = false
+                                                        )
+                                                    ) {
+                                                        com.example.history.GameHistoryScreen(
+                                                            onBack = onDismissSmartHistory,
+                                                            initialFocusPlayerUid = uid,
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }

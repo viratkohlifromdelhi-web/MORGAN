@@ -72,6 +72,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -87,7 +88,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -96,6 +99,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import android.os.SystemClock
+import android.util.Log
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,6 +116,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -143,6 +150,7 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.admin.AdminSettings
 import com.example.data.DjPlaybackStatus
@@ -184,10 +192,74 @@ import com.example.ui.theme.NoirGradientAmber
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+
+private const val LUDO_AUDIT_TAG = "MorganLudoAudit"
+private const val LUDO_CONTROL_PREFS = "morgan_ludo_prefs"
+private const val KEY_TWO_TAP_CONFIRM = "two_tap_confirm"
+
+internal object LudoControlPrefs {
+    private val _twoTapConfirm = MutableStateFlow(false)
+    val twoTapConfirm: StateFlow<Boolean> = _twoTapConfirm.asStateFlow()
+    private var initialized = false
+
+    fun ensureLoaded(context: Context) {
+        if (initialized) return
+        val sp = context.applicationContext.getSharedPreferences(LUDO_CONTROL_PREFS, Context.MODE_PRIVATE)
+        _twoTapConfirm.value = sp.getBoolean(KEY_TWO_TAP_CONFIRM, false)
+        initialized = true
+    }
+
+    fun setTwoTapConfirm(context: Context, enabled: Boolean) {
+        initialized = true
+        _twoTapConfirm.value = enabled
+        context.applicationContext
+            .getSharedPreferences(LUDO_CONTROL_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_TWO_TAP_CONFIRM, enabled)
+            .apply()
+    }
+}
+
+/**
+ * Debug-only layout stability probe that logs board vertical jumps (`topY`) or size changes > 1px.
+ * Zero runtime overhead in release builds.
+ */
+@Composable
+internal fun Modifier.ludoBoardAuditLogger(label: String): Modifier {
+    if (!BuildConfig.DEBUG) return this
+    val lastTopY = remember(label) { mutableFloatStateOf(Float.NaN) }
+    val lastW = remember(label) { mutableIntStateOf(-1) }
+    val lastH = remember(label) { mutableIntStateOf(-1) }
+    return this
+        .onSizeChanged { sz ->
+            val prevW = lastW.intValue
+            val prevH = lastH.intValue
+            if (prevW < 0 || abs(sz.width - prevW) > 1 || abs(sz.height - prevH) > 1) {
+                if (prevW >= 0) {
+                    Log.d(LUDO_AUDIT_TAG, "$label size=${sz.width}x${sz.height} (prev=${prevW}x${prevH})")
+                }
+                lastW.intValue = sz.width
+                lastH.intValue = sz.height
+            }
+        }
+        .onGloballyPositioned { coords ->
+            val topY = coords.positionInRoot().y
+            val prevY = lastTopY.floatValue
+            if (prevY.isNaN() || abs(topY - prevY) > 1f) {
+                if (!prevY.isNaN()) {
+                    Log.d(LUDO_AUDIT_TAG, "$label boardTopY=$topY deltaY=${topY - prevY}")
+                }
+                lastTopY.floatValue = topY
+            }
+        }
+}
 
 @Composable
 fun LudoGameScreen(
@@ -342,11 +414,15 @@ fun LudoGameScreen(
     val game = boardState.displayGame
     val context = LocalContext.current
     val view = LocalView.current
+    remember(context) { LudoControlPrefs.ensureLoaded(context); true }
+    val twoTapConfirm by LudoControlPrefs.twoTapConfirm.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         GameSoundEngine.warmUp(context)
         GameHaptics.warmUp(context)
     }
+
+    val orderedPlayers = remember(boardState.players) { boardState.players.values.sortedBy { it.seat } }
 
     val authUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid?.takeIf { it.isNotBlank() }
     val effectiveUid = authUid ?: currentUserId
@@ -370,6 +446,9 @@ fun LudoGameScreen(
     var lastRolledFaceBySeat by remember(diceRoomKey) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     var rollCalloutBySeat by remember(diceRoomKey) { mutableStateOf<Map<Int, LudoDiceCallout>>(emptyMap()) }
     var boardMoving by remember(diceRoomKey) { mutableStateOf(false) }
+    val onBoardMotionChanged = remember(diceRoomKey) {
+        { moving: Boolean -> boardMoving = moving }
+    }
     var diceTumbleUntilElapsedMs by remember(diceRoomKey) { mutableLongStateOf(0L) }
 
     val hasAnimatedCurrentRoll = game.lastRoll.rollId == 0L || game.lastRoll.rollId <= lastAnimatedRollId
@@ -767,8 +846,8 @@ fun LudoGameScreen(
     var selectedPlayerForAction by remember(ludoVoiceChannelId) { mutableStateOf<GameVoicePlayer?>(null) }
     val djPalette = remember { RoomDjPalette.espressoGame() }
 
-    val voicePlayers = remember(boardState.orderedPlayers, effectiveUid, meta?.hostUid, boardTheme) {
-        boardState.orderedPlayers.map { p ->
+    val voicePlayers = remember(orderedPlayers, effectiveUid, meta?.hostUid, boardTheme) {
+        orderedPlayers.map { p ->
             GameVoicePlayer(
                 uid = p.uid,
                 name = p.displayName.ifBlank { p.username }.ifBlank { "Player" },
@@ -784,8 +863,8 @@ fun LudoGameScreen(
         }
     }
 
-    LaunchedEffect(boardState.orderedPlayers) {
-        VoiceCallManager.registerRoomParticipantUids(boardState.orderedPlayers.map { it.uid })
+    LaunchedEffect(orderedPlayers) {
+        VoiceCallManager.registerRoomParticipantUids(orderedPlayers.map { it.uid })
     }
 
     val dismissAllLudoSheets: () -> Unit = {
@@ -920,15 +999,27 @@ fun LudoGameScreen(
                     val ludoTitleLabel = when {
                         isFullSandbox -> "LUDO · SANDBOX"
                         isLocalTestMode -> "LUDO · SOLO"
-                        else -> "LUDO · ${boardState.orderedPlayers.size.coerceAtLeast(2)}P"
+                        else -> "LUDO · ${orderedPlayers.size.coerceAtLeast(2)}P"
                     }
                     val ludoOverflowActions = remember(
                         isLocalTestMode,
                         showAdminTopTrigger,
                         isRoomHost,
-                        isMatchFinished
+                        isMatchFinished,
+                        twoTapConfirm
                     ) {
                         buildList {
+                            add(
+                                GameOverflowAction(
+                                    id = "two_tap_confirm",
+                                    label = "2-Tap Move Confirm",
+                                    icon = Icons.Rounded.TouchApp,
+                                    trailingText = if (twoTapConfirm) "ON" else "OFF",
+                                    onClick = {
+                                        LudoControlPrefs.setTwoTapConfirm(context, !twoTapConfirm)
+                                    }
+                                )
+                            )
                             if (isRoomHost && !isMatchFinished) {
                                 add(
                                     GameOverflowAction(
@@ -973,40 +1064,47 @@ fun LudoGameScreen(
                         }
                     }
 
-                    GameTopBar(
-                        titleLabel = ludoTitleLabel,
-                        voiceChannelId = ludoVoiceChannelId,
-                        voicePlayers = voicePlayers,
-                        isSoloMode = isLocalTestMode,
-                        roomDjState = roomDjState,
-                        djPalette = djPalette,
-                        isOnDarkSurface = true,
-                        soundEnabled = !isMuted,
-                        hapticsEnabled = hapticsEnabled,
-                        unreadChatCount = unreadChatCount,
-                        isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
-                        inChatCount = chatPresence.inChatCount,
-                        onBack = handleRequestLeave,
-                        onJoinVoice = handleJoinLudoVoice,
-                        onOpenVoiceSheet = {
-                            dismissAllLudoSheets()
-                            showVoiceControlSheet = true
-                        },
-                        onOpenRoomDj = {
-                            dismissAllLudoSheets()
-                            showRoomDjSheet = true
-                        },
-                        onOpenChat = null, // Docked chat is already visible in tablet split pane
-                        onOpenTheme = {
-                            dismissAllLudoSheets()
-                            showThemePicker = true
-                        },
-                        onToggleSound = onToggleMute,
-                        onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
-                        extraOverflowActions = ludoOverflowActions,
-                        onLeaveMatch = handleRequestLeave,
-                        applyCutoutPadding = false
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        GameTopBar(
+                            titleLabel = ludoTitleLabel,
+                            voiceChannelId = ludoVoiceChannelId,
+                            voicePlayers = voicePlayers,
+                            isSoloMode = isLocalTestMode,
+                            roomDjState = roomDjState,
+                            djPalette = djPalette,
+                            isOnDarkSurface = true,
+                            soundEnabled = !isMuted,
+                            hapticsEnabled = hapticsEnabled,
+                            unreadChatCount = unreadChatCount,
+                            isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                            inChatCount = chatPresence.inChatCount,
+                            onBack = handleRequestLeave,
+                            onJoinVoice = handleJoinLudoVoice,
+                            onOpenVoiceSheet = {
+                                dismissAllLudoSheets()
+                                showVoiceControlSheet = true
+                            },
+                            onOpenRoomDj = {
+                                dismissAllLudoSheets()
+                                showRoomDjSheet = true
+                            },
+                            onOpenChat = null, // Docked chat is already visible in tablet split pane
+                            onOpenTheme = {
+                                dismissAllLudoSheets()
+                                showThemePicker = true
+                            },
+                            onToggleSound = onToggleMute,
+                            onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                            extraOverflowActions = ludoOverflowActions,
+                            onLeaveMatch = handleRequestLeave,
+                            applyCutoutPadding = false
+                        )
+                    }
                     if (boardState.isSixPlayerBoard) {
                         val latestRollCallout = rollCalloutBySeat.values.firstOrNull()
                         val firstBaseUnlockIdx = remember(isMyMovePhase, validTokenIndices, game.diceValue, effectiveSeat, game.tokens) {
@@ -1038,11 +1136,12 @@ fun LudoGameScreen(
                             diceTumbleDurationMs = if (tumblingIsFast) 240 else 480,
                             pauseIdleAnimations = isChatExpanded,
                             maxHudWidth = 660.dp,
-                            onMotionChanged = { boardMoving = it },
+                            onMotionChanged = onBoardMotionChanged,
                             onRollDice = { onRollDice(null) },
                             onDirectRollDice = { face -> onRollDice(face) },
                             onTokenTapped = onTokenTapped,
                             onTapPlayer = handleTapLudoPlayer,
+                            twoTapConfirm = twoTapConfirm,
                             showColorblindShapes = showColorblindShapes,
                             statusTickerContent = {
                                 LudoOutOfBoardStatusTicker(
@@ -1079,6 +1178,7 @@ fun LudoGameScreen(
                             mySeat = effectiveSeat,
                             mySeatCorner = mySeatCorner,
                             showColorblindShapes = showColorblindShapes,
+                            twoTapConfirm = twoTapConfirm,
                             isMyRollPhase = isMyRollPhase,
                             isMyMovePhase = isMyMovePhase,
                             validTokenIndices = validTokenIndices,
@@ -1100,7 +1200,7 @@ fun LudoGameScreen(
                             diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
                             diceTumbleDurationMs = if (tumblingIsFast) 240 else 480,
                             visualTurnSeat = visualTurnSeat,
-                            onMotionChanged = { boardMoving = it },
+                            onMotionChanged = onBoardMotionChanged,
                             isNoirDark = chatColors.isNoirDark,
                             pauseIdleAnimations = isChatExpanded,
                             maxHudWidth = 660.dp,
@@ -1145,7 +1245,7 @@ fun LudoGameScreen(
                         isMatchFinished = isMatchFinished,
                         mySeat = mySeat,
                         isMyRollPhase = isMyRollPhase,
-                        orderedPlayers = boardState.orderedPlayers,
+                        orderedPlayers = orderedPlayers,
                         queuedDiceFlow = queuedDiceFlow,
                         isAdminDockExpandedFlow = isAdminDockExpandedFlow,
                         adminOverridesFlow = adminOverridesFlow,
@@ -1182,15 +1282,27 @@ fun LudoGameScreen(
             val classicTitleLabel = when {
                 isFullSandbox -> "LUDO · SANDBOX"
                 isLocalTestMode -> "LUDO · SOLO"
-                else -> "LUDO · ${boardState.orderedPlayers.size.coerceAtLeast(2)}P"
+                else -> "LUDO · ${orderedPlayers.size.coerceAtLeast(2)}P"
             }
             val classicOverflowActions = remember(
                 isLocalTestMode,
                 showAdminTopTrigger,
                 isRoomHost,
-                isMatchFinished
+                isMatchFinished,
+                twoTapConfirm
             ) {
                 buildList {
+                    add(
+                        GameOverflowAction(
+                            id = "two_tap_confirm",
+                            label = "2-Tap Move Confirm",
+                            icon = Icons.Rounded.TouchApp,
+                            trailingText = if (twoTapConfirm) "ON" else "OFF",
+                            onClick = {
+                                LudoControlPrefs.setTwoTapConfirm(context, !twoTapConfirm)
+                            }
+                        )
+                    )
                     if (isRoomHost && !isMatchFinished) {
                         add(
                             GameOverflowAction(
@@ -1236,47 +1348,54 @@ fun LudoGameScreen(
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                GameTopBar(
-                    titleLabel = classicTitleLabel,
-                    voiceChannelId = ludoVoiceChannelId,
-                    voicePlayers = voicePlayers,
-                    isSoloMode = isLocalTestMode,
-                    roomDjState = roomDjState,
-                    djPalette = djPalette,
-                    isOnDarkSurface = true,
-                    soundEnabled = !isMuted,
-                    hapticsEnabled = hapticsEnabled,
-                    unreadChatCount = unreadChatCount,
-                    isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
-                    inChatCount = chatPresence.inChatCount,
-                    onBack = handleRequestLeave,
-                    onJoinVoice = handleJoinLudoVoice,
-                    onOpenVoiceSheet = {
-                        dismissAllLudoSheets()
-                        if (isChatExpandedNow) onToggleChatExpanded()
-                        showVoiceControlSheet = true
-                    },
-                    onOpenRoomDj = {
-                        dismissAllLudoSheets()
-                        if (isChatExpandedNow) onToggleChatExpanded()
-                        showRoomDjSheet = true
-                    },
-                    onOpenChat = {
-                        dismissAllLudoSheets()
-                        onToggleChatExpanded()
-                    },
-                    onOpenTheme = {
-                        dismissAllLudoSheets()
-                        if (isChatExpandedNow) onToggleChatExpanded()
-                        showThemePicker = true
-                    },
-                    onToggleSound = onToggleMute,
-                    onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
-                    extraOverflowActions = classicOverflowActions,
-                    onLeaveMatch = handleRequestLeave,
-                    applyCutoutPadding = true,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .safeCutoutTopPadding()
+                        .height(56.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    GameTopBar(
+                        titleLabel = classicTitleLabel,
+                        voiceChannelId = ludoVoiceChannelId,
+                        voicePlayers = voicePlayers,
+                        isSoloMode = isLocalTestMode,
+                        roomDjState = roomDjState,
+                        djPalette = djPalette,
+                        isOnDarkSurface = true,
+                        soundEnabled = !isMuted,
+                        hapticsEnabled = hapticsEnabled,
+                        unreadChatCount = unreadChatCount,
+                        isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                        inChatCount = chatPresence.inChatCount,
+                        onBack = handleRequestLeave,
+                        onJoinVoice = handleJoinLudoVoice,
+                        onOpenVoiceSheet = {
+                            dismissAllLudoSheets()
+                            if (isChatExpandedNow) onToggleChatExpanded()
+                            showVoiceControlSheet = true
+                        },
+                        onOpenRoomDj = {
+                            dismissAllLudoSheets()
+                            if (isChatExpandedNow) onToggleChatExpanded()
+                            showRoomDjSheet = true
+                        },
+                        onOpenChat = {
+                            dismissAllLudoSheets()
+                            onToggleChatExpanded()
+                        },
+                        onOpenTheme = {
+                            dismissAllLudoSheets()
+                            if (isChatExpandedNow) onToggleChatExpanded()
+                            showThemePicker = true
+                        },
+                        onToggleSound = onToggleMute,
+                        onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                        extraOverflowActions = classicOverflowActions,
+                        onLeaveMatch = handleRequestLeave,
+                        applyCutoutPadding = false
+                    )
+                }
 
                 LudoClassicArenaPanel(
                     boardState = boardState,
@@ -1300,7 +1419,7 @@ fun LudoGameScreen(
                     rollCalloutBySeat = rollCalloutBySeat,
                     diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
                     diceTumbleDurationMs = if (tumblingIsFast) 240 else 480,
-                    onMotionChanged = { boardMoving = it },
+                    onMotionChanged = onBoardMotionChanged,
                     onRollDice = { onRollDice(null) },
                     onTokenTapped = onTokenTapped,
                     onToggleChatExpanded = {
@@ -1312,6 +1431,7 @@ fun LudoGameScreen(
                     onBubbleTapped = handleBubbleTapped,
                     isRoomHost = isRoomHost,
                     onTapPlayer = handleTapLudoPlayer,
+                    twoTapConfirm = twoTapConfirm,
                     showColorblindShapes = showColorblindShapes,
                     statusTickerContent = {
                         LudoOutOfBoardStatusTicker(
@@ -1342,7 +1462,7 @@ fun LudoGameScreen(
                             isMatchFinished = isMatchFinished,
                             mySeat = mySeat,
                             isMyRollPhase = isMyRollPhase,
-                            orderedPlayers = boardState.orderedPlayers,
+                            orderedPlayers = orderedPlayers,
                             queuedDiceFlow = queuedDiceFlow,
                             isAdminDockExpandedFlow = isAdminDockExpandedFlow,
                             adminOverridesFlow = adminOverridesFlow,
@@ -1368,8 +1488,8 @@ fun LudoGameScreen(
             // Modern Compact Floating Room Chat Sheet with live Typing & In Chat presence
             if (isChatExpandedNow) {
                 val liveLudoMessages by chatMessagesFlow.collectAsStateWithLifecycle()
-                val modernMessages = remember(liveLudoMessages, boardState.orderedPlayers) {
-                    val playersByUid = boardState.orderedPlayers.associateBy { it.uid }
+                val modernMessages = remember(liveLudoMessages, orderedPlayers) {
+                    val playersByUid = orderedPlayers.associateBy { it.uid }
                     liveLudoMessages.map { m ->
                         val sender = playersByUid[m.senderUid]
                         val accentHex = when (m.seat) {
@@ -1405,7 +1525,7 @@ fun LudoGameScreen(
                     quickTaunts = listOf("Roll a 6! 🎲", "Safe zone!", "Gotcha! 💥", "So close!", "GG!"),
                     presenceSnapshot = chatPresence,
                     subtitleOverride = if (isFullSandbox) "Sandbox" else if (isLocalTestMode) "Solo Arena" else null,
-                    playerCount = boardState.orderedPlayers.size.coerceAtLeast(2),
+                    playerCount = orderedPlayers.size.coerceAtLeast(2),
                     onDraftChanged = { chatPresenceManager?.onDraftChanged(it) },
                     onClearTyping = { chatPresenceManager?.clearTyping() },
                     onSetInChat = { chatPresenceManager?.setInChat(it) },
@@ -1458,15 +1578,27 @@ fun LudoGameScreen(
                     val portraitTitleLabel = when {
                         isFullSandbox -> "LUDO · SANDBOX"
                         isLocalTestMode -> "LUDO · SOLO"
-                        else -> "LUDO · ${boardState.orderedPlayers.size.coerceAtLeast(2)}P"
+                        else -> "LUDO · ${orderedPlayers.size.coerceAtLeast(2)}P"
                     }
                     val portraitOverflowActions = remember(
                         isLocalTestMode,
                         showAdminTopTrigger,
                         isRoomHost,
-                        isMatchFinished
+                        isMatchFinished,
+                        twoTapConfirm
                     ) {
                         buildList {
+                            add(
+                                GameOverflowAction(
+                                    id = "two_tap_confirm",
+                                    label = "2-Tap Move Confirm",
+                                    icon = Icons.Rounded.TouchApp,
+                                    trailingText = if (twoTapConfirm) "ON" else "OFF",
+                                    onClick = {
+                                        LudoControlPrefs.setTwoTapConfirm(context, !twoTapConfirm)
+                                    }
+                                )
+                            )
                             if (isRoomHost && !isMatchFinished) {
                                 add(
                                     GameOverflowAction(
@@ -1511,47 +1643,54 @@ fun LudoGameScreen(
                         }
                     }
 
-                    GameTopBar(
-                        titleLabel = portraitTitleLabel,
-                        voiceChannelId = ludoVoiceChannelId,
-                        voicePlayers = voicePlayers,
-                        isSoloMode = isLocalTestMode,
-                        roomDjState = roomDjState,
-                        djPalette = djPalette,
-                        isOnDarkSurface = true,
-                        soundEnabled = !isMuted,
-                        hapticsEnabled = hapticsEnabled,
-                        unreadChatCount = unreadChatCount,
-                        isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
-                        inChatCount = chatPresence.inChatCount,
-                        onBack = handleRequestLeave,
-                        onJoinVoice = handleJoinLudoVoice,
-                        onOpenVoiceSheet = {
-                            dismissAllLudoSheets()
-                            if (isChatExpandedNow) onToggleChatExpanded()
-                            showVoiceControlSheet = true
-                        },
-                        onOpenRoomDj = {
-                            dismissAllLudoSheets()
-                            if (isChatExpandedNow) onToggleChatExpanded()
-                            showRoomDjSheet = true
-                        },
-                        onOpenChat = {
-                            dismissAllLudoSheets()
-                            onToggleChatExpanded()
-                        },
-                        onOpenTheme = {
-                            dismissAllLudoSheets()
-                            if (isChatExpandedNow) onToggleChatExpanded()
-                            showThemePicker = true
-                        },
-                        onToggleSound = onToggleMute,
-                        onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
-                        extraOverflowActions = portraitOverflowActions,
-                        onLeaveMatch = handleRequestLeave,
-                        applyCutoutPadding = true,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .safeCutoutTopPadding()
+                            .height(56.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        GameTopBar(
+                            titleLabel = portraitTitleLabel,
+                            voiceChannelId = ludoVoiceChannelId,
+                            voicePlayers = voicePlayers,
+                            isSoloMode = isLocalTestMode,
+                            roomDjState = roomDjState,
+                            djPalette = djPalette,
+                            isOnDarkSurface = true,
+                            soundEnabled = !isMuted,
+                            hapticsEnabled = hapticsEnabled,
+                            unreadChatCount = unreadChatCount,
+                            isAnyoneTypingInChat = chatPresence.isAnyoneTyping,
+                            inChatCount = chatPresence.inChatCount,
+                            onBack = handleRequestLeave,
+                            onJoinVoice = handleJoinLudoVoice,
+                            onOpenVoiceSheet = {
+                                dismissAllLudoSheets()
+                                if (isChatExpandedNow) onToggleChatExpanded()
+                                showVoiceControlSheet = true
+                            },
+                            onOpenRoomDj = {
+                                dismissAllLudoSheets()
+                                if (isChatExpandedNow) onToggleChatExpanded()
+                                showRoomDjSheet = true
+                            },
+                            onOpenChat = {
+                                dismissAllLudoSheets()
+                                onToggleChatExpanded()
+                            },
+                            onOpenTheme = {
+                                dismissAllLudoSheets()
+                                if (isChatExpandedNow) onToggleChatExpanded()
+                                showThemePicker = true
+                            },
+                            onToggleSound = onToggleMute,
+                            onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                            extraOverflowActions = portraitOverflowActions,
+                            onLeaveMatch = handleRequestLeave,
+                            applyCutoutPadding = false
+                        )
+                    }
                 },
                 bottomBar = {
                     Column(
@@ -1567,7 +1706,7 @@ fun LudoGameScreen(
                             isMatchFinished = isMatchFinished,
                             mySeat = mySeat,
                             isMyRollPhase = isMyRollPhase,
-                            orderedPlayers = boardState.orderedPlayers,
+                            orderedPlayers = orderedPlayers,
                             queuedDiceFlow = queuedDiceFlow,
                             isAdminDockExpandedFlow = isAdminDockExpandedFlow,
                             adminOverridesFlow = adminOverridesFlow,
@@ -1630,11 +1769,12 @@ fun LudoGameScreen(
                         diceTumbleDurationMs = if (tumblingIsFast) 240 else 480,
                         pauseIdleAnimations = isChatExpanded,
                         maxHudWidth = 580.dp,
-                        onMotionChanged = { boardMoving = it },
+                        onMotionChanged = onBoardMotionChanged,
                         onRollDice = { onRollDice(null) },
                         onDirectRollDice = { face -> onRollDice(face) },
                         onTokenTapped = onTokenTapped,
                         onTapPlayer = handleTapLudoPlayer,
+                        twoTapConfirm = twoTapConfirm,
                         showColorblindShapes = showColorblindShapes,
                         statusTickerContent = {
                             LudoOutOfBoardStatusTicker(
@@ -1670,6 +1810,7 @@ fun LudoGameScreen(
                         mySeat = effectiveSeat,
                         mySeatCorner = mySeatCorner,
                         showColorblindShapes = showColorblindShapes,
+                        twoTapConfirm = twoTapConfirm,
                         isMyRollPhase = isMyRollPhase,
                         isMyMovePhase = isMyMovePhase,
                         validTokenIndices = validTokenIndices,
@@ -1691,7 +1832,7 @@ fun LudoGameScreen(
                         diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
                         diceTumbleDurationMs = if (tumblingIsFast) 240 else 480,
                         visualTurnSeat = visualTurnSeat,
-                        onMotionChanged = { boardMoving = it },
+                        onMotionChanged = onBoardMotionChanged,
                         isNoirDark = chatColors.isNoirDark,
                         pauseIdleAnimations = isChatExpanded,
                         maxHudWidth = 580.dp,
@@ -1713,8 +1854,8 @@ fun LudoGameScreen(
             // Modern Compact Floating Room Chat Sheet with live Typing & In Chat presence
             if (isChatExpandedNow) {
                 val liveLudoMessages by chatMessagesFlow.collectAsStateWithLifecycle()
-                val modernMessages = remember(liveLudoMessages, boardState.orderedPlayers) {
-                    val playersByUid = boardState.orderedPlayers.associateBy { it.uid }
+                val modernMessages = remember(liveLudoMessages, orderedPlayers) {
+                    val playersByUid = orderedPlayers.associateBy { it.uid }
                     liveLudoMessages.map { m ->
                         val sender = playersByUid[m.senderUid]
                         val accentHex = when (m.seat) {
@@ -1750,7 +1891,7 @@ fun LudoGameScreen(
                     quickTaunts = listOf("Roll a 6! 🎲", "Safe zone!", "Gotcha! 💥", "So close!", "GG!"),
                     presenceSnapshot = chatPresence,
                     subtitleOverride = if (isFullSandbox) "Sandbox" else if (isLocalTestMode) "Solo Arena" else null,
-                    playerCount = boardState.orderedPlayers.size.coerceAtLeast(2),
+                    playerCount = orderedPlayers.size.coerceAtLeast(2),
                     onDraftChanged = { chatPresenceManager?.onDraftChanged(it) },
                     onClearTyping = { chatPresenceManager?.clearTyping() },
                     onSetInChat = { chatPresenceManager?.setInChat(it) },
@@ -1804,8 +1945,7 @@ fun LudoGameScreen(
                 shadowElevation = 6.dp,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .safeCutoutTopPadding(extraTop = 8.dp)
-                    .padding(top = 56.dp)
+                    .safeCutoutTopPadding(extraTop = 60.dp)
                     .testTag("ludo_reconnecting_pill")
             ) {
                 Row(
@@ -1831,7 +1971,7 @@ fun LudoGameScreen(
                 onDismiss = onDismissDebugBanner,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .safeCutoutTopPadding(extraTop = 8.dp)
+                    .safeCutoutTopPadding(extraTop = 60.dp)
                     .widthIn(max = 560.dp)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
                     .testTag("ludo_game_debug_banner")
@@ -1934,14 +2074,13 @@ fun LudoGameScreen(
             exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 2 },
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 50.dp)
+                .safeCutoutTopPadding(extraTop = 58.dp)
         ) {
             val ev = activeSoundboardEvent ?: lastSoundboardEvent
             val sting = ev?.let { LudoSoundboardSting.fromKey(it.stingKey) }
             if (ev != null && sting != null) {
                 val stingPulseTransition = rememberInfiniteTransition(label = "ludo_sting_emoji_pulse")
-                val emojiBounce by stingPulseTransition.animateFloat(
+                val emojiBounceState = stingPulseTransition.animateFloat(
                     initialValue = 0.96f,
                     targetValue = 1.18f,
                     animationSpec = infiniteRepeatable(
@@ -1965,7 +2104,11 @@ fun LudoGameScreen(
                         Text(
                             text = sting.emoji,
                             fontSize = 15.sp,
-                            modifier = Modifier.scale(emojiBounce)
+                            modifier = Modifier.graphicsLayer {
+                                val s = emojiBounceState.value
+                                scaleX = s
+                                scaleY = s
+                            }
                         )
                         Text(
                             text = "@${ev.username.ifBlank { "Player" }} · ${sting.label}",
@@ -1995,7 +2138,7 @@ fun LudoGameScreen(
 
     if (showHostPlayersDialog && isRoomHost) {
         LudoHostPlayersDialog(
-            players = boardState.orderedPlayers,
+            players = orderedPlayers,
             hostUid = meta?.hostUid.orEmpty(),
             boardTheme = boardTheme,
             onRequestRemove = { target ->
@@ -2247,12 +2390,26 @@ private fun LudoArenaContent(
     onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     onTapPlayer: (LudoPlayer) -> Unit = {},
     chatPresence: GameChatPresenceSnapshot = GameChatPresenceSnapshot(),
-    instantTapMove: Boolean = false,
+    twoTapConfirm: Boolean = false,
+    instantTapMove: Boolean = !twoTapConfirm,
     showColorblindShapes: Boolean = boardState.meta?.effectiveRules?.colorblindShapes ?: false,
     modifier: Modifier = Modifier
 ) {
     val showAdminDot = isAdmin && adminSettings.masterEnabled && !isMatchFinished
     val tokensToWin = boardState.meta?.effectiveRules?.tokensPerPlayer ?: LudoEngine.TOKENS_PER_SEAT
+    val effectiveRules = boardState.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC
+    val orderedPlayers = remember(boardState.players) { boardState.players.values.sortedBy { it.seat } }
+    val playersBySeat = remember(orderedPlayers) { orderedPlayers.associateBy { it.seat } }
+    val activeSeats = remember(orderedPlayers) { orderedPlayers.filter { !it.isLeft }.map { it.seat } }
+    val leftSeats = remember(orderedPlayers) { orderedPlayers.filter { it.isLeft }.map { it.seat }.toSet() }
+    val offlineAiSeats = remember(orderedPlayers) {
+        orderedPlayers.filter { !it.isLeft && !it.isEffectivelyOnline }.map { it.seat }.toSet()
+    }
+    val roomKey = remember(boardState.activeRoomCode, game.matchId) {
+        "${boardState.activeRoomCode.orEmpty()}_${game.matchId}"
+    }
+    val latestTimerFraction by rememberUpdatedState(boardState.turnRemainingFraction)
+    val timerFractionProvider = remember { { latestTimerFraction } }
     val topLeftSeatIdx = LudoEngine.visualCornerToCanonicalSeat(1, mySeatCorner)
     val topRightSeatIdx = LudoEngine.visualCornerToCanonicalSeat(2, mySeatCorner)
     val bottomLeftSeatIdx = LudoEngine.visualCornerToCanonicalSeat(0, mySeatCorner)
@@ -2263,7 +2420,7 @@ private fun LudoArenaContent(
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Top),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // 1. Dedicated Fixed-Height (38.dp) Out-of-Board Status & Alert Ticker — ALWAYS reserves height so board NEVER jumps
+        // 1. Dedicated Fixed-Height (34.dp + 4.dp spacing) Out-of-Board Status & Alert Ticker — ALWAYS reserves height so board NEVER jumps
         val latestRollCallout = rollCalloutBySeat.values.firstOrNull()
         val firstBaseUnlockIdx = remember(isMyMovePhase, validTokenIndices, game.diceValue, mySeat, game.tokens) {
             if (isMyMovePhase && !isMatchFinished && mySeat != null && game.diceValue == 6) {
@@ -2303,6 +2460,7 @@ private fun LudoArenaContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = maxHudWidth)
+                    .height(38.dp)
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2310,7 +2468,8 @@ private fun LudoArenaContent(
                 Text(
                     text = "${activeSeatEnum.label} roll:",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = activeSeatEnum.color
+                    color = activeSeatEnum.color,
+                    maxLines = 1
                 )
                 (1..6).forEach { value ->
                     Surface(
@@ -2342,19 +2501,19 @@ private fun LudoArenaContent(
             }
         }
 
-        // 2. Top Corner Player HUD Row: Visual Top-Left (1) & Visual Top-Right (2)
+        // 2. Top Corner Player HUD Row: Visual Top-Left (1) & Visual Top-Right (2) — strict fixed 58.dp height
         val hasAnimatedCurrentRoll = game.lastRoll.rollId == 0L || game.lastRoll.rollId <= lastAnimatedRollId
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .wrapContentHeight()
+                .height(58.dp)
                 .widthIn(max = maxHudWidth)
-                .padding(top = 0.dp, bottom = 1.dp)
+                .graphicsLayer { clip = false }
                 .zIndex(10f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val topLeftPlayer = boardState.playerBySeat(topLeftSeatIdx)
+            val topLeftPlayer = playersBySeat[topLeftSeatIdx]
             val topLeftRolling = tumblingSeat == topLeftSeatIdx
             val topLeftPending = boardState.isDiceRollingOptimistic && game.turnSeat == topLeftSeatIdx
             val topLeftHasRolled = game.phase != LudoGamePhase.ROLL && hasAnimatedCurrentRoll && game.turnSeat == topLeftSeatIdx
@@ -2382,7 +2541,7 @@ private fun LudoArenaContent(
                 isLocalRollPending = topLeftPending,
                 diceTumbleDurationMs = diceTumbleDurationMs,
                 rollCallout = rollCalloutBySeat[topLeftSeatIdx],
-                timerFraction = boardState.turnRemainingFraction,
+                timerFractionProvider = timerFractionProvider,
                 timerSeconds = boardState.turnRemainingSeconds,
                 finishRank = game.finishOrder.indexOf(topLeftSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[topLeftSeatIdx],
@@ -2399,7 +2558,7 @@ private fun LudoArenaContent(
                 modifier = Modifier.weight(1f)
             )
 
-            val topRightPlayer = boardState.playerBySeat(topRightSeatIdx)
+            val topRightPlayer = playersBySeat[topRightSeatIdx]
             val topRightRolling = tumblingSeat == topRightSeatIdx
             val topRightPending = boardState.isDiceRollingOptimistic && game.turnSeat == topRightSeatIdx
             val topRightHasRolled = game.phase != LudoGamePhase.ROLL && hasAnimatedCurrentRoll && game.turnSeat == topRightSeatIdx
@@ -2427,7 +2586,7 @@ private fun LudoArenaContent(
                 isLocalRollPending = topRightPending,
                 diceTumbleDurationMs = diceTumbleDurationMs,
                 rollCallout = rollCalloutBySeat[topRightSeatIdx],
-                timerFraction = boardState.turnRemainingFraction,
+                timerFractionProvider = timerFractionProvider,
                 timerSeconds = boardState.turnRemainingSeconds,
                 finishRank = game.finishOrder.indexOf(topRightSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[topRightSeatIdx],
@@ -2450,14 +2609,14 @@ private fun LudoArenaContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(vertical = 0.dp),
+                .ludoBoardAuditLogger("square_board"),
             contentAlignment = Alignment.Center
         ) {
             val boardSize = minOf(maxWidth, maxHeight).coerceAtLeast(120.dp)
             LudoBoardCanvas(
                 game = game,
-                activeSeats = boardState.activeSeats,
-                leftSeats = boardState.leftSeats,
+                activeSeats = activeSeats,
+                leftSeats = leftSeats,
                 mySeat = mySeat,
                 mySeatCorner = mySeatCorner,
                 isMyMovePhase = isMyMovePhase,
@@ -2466,32 +2625,33 @@ private fun LudoArenaContent(
                 onTokenTapped = onTokenTapped,
                 shieldedSeats = shieldedSeats,
                 boardTheme = boardTheme,
-                roomKey = "${boardState.activeRoomCode.orEmpty()}_${game.matchId}",
+                roomKey = roomKey,
                 diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
                 optimisticMoveKey = boardState.optimisticMoveKey,
-                offlineAiSeats = boardState.players.values.filter { !it.isLeft && !it.isEffectivelyOnline }.map { it.seat }.toSet(),
+                offlineAiSeats = offlineAiSeats,
                 onMotionChanged = onMotionChanged,
                 pauseIdleAnimations = pauseIdleAnimations,
-                rules = boardState.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC,
+                rules = effectiveRules,
                 instantTapMove = instantTapMove,
+                twoTapConfirm = twoTapConfirm,
                 showColorblindShapes = showColorblindShapes,
                 modifier = Modifier.size(boardSize)
             )
         }
 
-        // 3. Bottom Corner Player HUD Row: Visual Bottom-Left (0 — ALWAYS local player) & Visual Bottom-Right (3)
-        // Sits tightly below the board and cleanly ABOVE Scaffold.bottomBar
+        // 4. Bottom Corner Player HUD Row: Visual Bottom-Left (0 — ALWAYS local player) & Visual Bottom-Right (3)
+        // Strict fixed 58.dp height tightly below the board and cleanly ABOVE Scaffold.bottomBar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .wrapContentHeight()
+                .height(58.dp)
                 .widthIn(max = maxHudWidth)
-                .padding(top = 1.dp, bottom = 3.dp)
+                .graphicsLayer { clip = false }
                 .zIndex(10f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val bottomLeftPlayer = boardState.playerBySeat(bottomLeftSeatIdx)
+            val bottomLeftPlayer = playersBySeat[bottomLeftSeatIdx]
             val bottomLeftRolling = tumblingSeat == bottomLeftSeatIdx
             val bottomLeftPending = boardState.isDiceRollingOptimistic && game.turnSeat == bottomLeftSeatIdx
             val bottomLeftHasRolled = game.phase != LudoGamePhase.ROLL && hasAnimatedCurrentRoll && game.turnSeat == bottomLeftSeatIdx
@@ -2519,7 +2679,7 @@ private fun LudoArenaContent(
                 isLocalRollPending = bottomLeftPending,
                 diceTumbleDurationMs = diceTumbleDurationMs,
                 rollCallout = rollCalloutBySeat[bottomLeftSeatIdx],
-                timerFraction = boardState.turnRemainingFraction,
+                timerFractionProvider = timerFractionProvider,
                 timerSeconds = boardState.turnRemainingSeconds,
                 finishRank = game.finishOrder.indexOf(bottomLeftSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[bottomLeftSeatIdx],
@@ -2534,7 +2694,7 @@ private fun LudoArenaContent(
                 modifier = Modifier.weight(1f)
             )
 
-            val bottomRightPlayer = boardState.playerBySeat(bottomRightSeatIdx)
+            val bottomRightPlayer = playersBySeat[bottomRightSeatIdx]
             val bottomRightRolling = tumblingSeat == bottomRightSeatIdx
             val bottomRightPending = boardState.isDiceRollingOptimistic && game.turnSeat == bottomRightSeatIdx
             val bottomRightHasRolled = game.phase != LudoGamePhase.ROLL && hasAnimatedCurrentRoll && game.turnSeat == bottomRightSeatIdx
@@ -2562,7 +2722,7 @@ private fun LudoArenaContent(
                 isLocalRollPending = bottomRightPending,
                 diceTumbleDurationMs = diceTumbleDurationMs,
                 rollCallout = rollCalloutBySeat[bottomRightSeatIdx],
-                timerFraction = boardState.turnRemainingFraction,
+                timerFractionProvider = timerFractionProvider,
                 timerSeconds = boardState.turnRemainingSeconds,
                 finishRank = game.finishOrder.indexOf(bottomRightSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[bottomRightSeatIdx],
@@ -2601,9 +2761,9 @@ private data class LudoTickerDisplayState(
 )
 
 /**
- * Dedicated Out-of-Board Status & Alert Ticker strictly fixed at 38.dp height
+ * Dedicated Out-of-Board Status & Alert Ticker strictly fixed at 34.dp height
  * above the Top Player HUD Row so invalid-move alerts, rolls, captures, and Home events
- * NEVER collide with the 15x15 Ludo grid or shift board height.
+ * NEVER collide with the 15x15 Ludo grid or shift board height when empty.
  */
 @Composable
 private fun LudoOutOfBoardStatusTicker(
@@ -2626,10 +2786,6 @@ private fun LudoOutOfBoardStatusTicker(
     val reducedMotion = LocalReducedMotion.current
     val shownSeat = visualTurnSeat.coerceIn(0, 5)
     val activeSeatColor = boardTheme.seatPalette(shownSeat).primary
-    val activePlayerName = boardState.playerBySeat(shownSeat)?.let {
-        it.displayName.ifBlank { it.handle }
-    } ?: LudoSeat.fromIndex(shownSeat).label
-    val isMineNow = mySeat != null && shownSeat == mySeat
     val showRetryPill = boardState.showRetryDicePill && isMyRollPhase
 
     val morganColors = MorganTheme.colors
@@ -2647,7 +2803,6 @@ private fun LudoOutOfBoardStatusTicker(
     val neutralFg = if (isLightNothing || morganColors.isNothing) morganColors.textPrimary else Color(0xFFF1F5F9)
     val subtleFg = if (isLightNothing || morganColors.isNothing) morganColors.textSecondary else Color(0xFFCBD5E1)
     val sixBg = if (isLightNothing) Color(0xFFFFFBEB) else Color(0xFF2B2108)
-    val turnBg = if (isLightNothing) morganColors.surface else Color(0xFF17130D)
 
     val bannerMsg = boardState.bannerMessage
     val ticker = when {
@@ -2735,8 +2890,7 @@ private fun LudoOutOfBoardStatusTicker(
         else -> null
     }
 
-    if (ticker == null) return
-
+    // ALWAYS reserve the fixed 34.dp slot height even when ticker == null so the board NEVER jumps vertically!
     Box(
         modifier = modifier
             .height(34.dp)
@@ -2748,18 +2902,18 @@ private fun LudoOutOfBoardStatusTicker(
         AnimatedContent(
             targetState = ticker,
             transitionSpec = {
-                if (reducedMotion) {
+                val spec = if (reducedMotion) {
                     EnterTransition.None togetherWith ExitTransition.None
                 } else {
-                    fadeIn(tween(durationMillis = 140, delayMillis = 80)) togetherWith
-                        fadeOut(tween(durationMillis = 80))
+                    fadeIn(tween(durationMillis = 120)) togetherWith fadeOut(tween(durationMillis = 100))
                 }
+                spec.using(null)
             },
-            contentKey = { "${it.text}_${it.bgColor.value}" },
+            contentKey = { it?.let { s -> "${s.text}_${s.bgColor.value}" } ?: "empty" },
             label = "ludo_out_of_board_ticker"
         ) { state ->
             if (state == null) {
-                Spacer(modifier = Modifier.height(34.dp))
+                Spacer(modifier = Modifier.height(32.dp))
                 return@AnimatedContent
             }
             Surface(
@@ -2837,6 +2991,102 @@ internal fun isMultiEmojiOnlyReaction(raw: String): Boolean {
 }
 
 @Composable
+private fun TurnTimerBar(
+    isActiveTurn: Boolean,
+    seatColor: Color,
+    progressProvider: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    if (!isActiveTurn) return
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp)
+            .height(3.dp)
+    ) {
+        val frac = progressProvider().coerceIn(0f, 1f)
+        val r = size.height * 0.5f
+        val cr = CornerRadius(r, r)
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.08f),
+            cornerRadius = cr
+        )
+        if (frac > 0.005f) {
+            drawRoundRect(
+                color = if (frac < 0.28f) Color(0xFFFF4D6D) else seatColor,
+                size = Size(size.width * frac, size.height),
+                cornerRadius = cr
+            )
+        }
+    }
+}
+
+@Composable
+private fun TurnTimerRing(
+    seatColor: Color,
+    finishRank: Int?,
+    isActiveTurn: Boolean,
+    progressProvider: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val baseColor = if (finishRank == 1) Color(0xFFFFD54F).copy(alpha = 0.72f) else seatColor.copy(alpha = 0.28f)
+        drawCircle(
+            color = baseColor,
+            style = Stroke(width = 2.6.dp.toPx())
+        )
+        if (isActiveTurn) {
+            val frac = progressProvider().coerceIn(0f, 1f)
+            val ringColor = if (frac < 0.28f) Color(0xFFFF3B5C) else seatColor
+            drawArc(
+                color = ringColor,
+                startAngle = -90f,
+                sweepAngle = frac * 360f,
+                useCenter = false,
+                style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpeakingHaloRing(
+    uid: String,
+    isInVoice: Boolean,
+    isLeft: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val isSpeaking = rememberIsPlayerSpeaking(uid, isInVoice && !isLeft)
+    if (!isSpeaking) return
+    val reducedMotion = LocalReducedMotion.current
+    val pulseState: State<Float>? = if (!reducedMotion) {
+        val pulseTransition = rememberInfiniteTransition(label = "voice_speaking_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "voice_ring_alpha"
+        )
+    } else {
+        null
+    }
+    Canvas(modifier = modifier) {
+        val pulse = pulseState?.value ?: 0.9f
+        drawCircle(
+            color = Color(0xFF22C55E).copy(alpha = 0.28f * pulse),
+            radius = size.minDimension / 2f + 1.5.dp.toPx()
+        )
+        drawCircle(
+            color = Color(0xFF22C55E).copy(alpha = pulse),
+            style = Stroke(width = 3.2.dp.toPx())
+        )
+    }
+}
+
+@Composable
 private fun PlayerCornerHudCard(
     seat: LudoSeat,
     boardTheme: LudoBoardTheme,
@@ -2855,7 +3105,7 @@ private fun PlayerCornerHudCard(
     isLocalRollPending: Boolean = false,
     diceTumbleDurationMs: Int = 480,
     rollCallout: LudoDiceCallout? = null,
-    timerFraction: Float,
+    timerFractionProvider: () -> Float,
     timerSeconds: Int,
     finishRank: Int?,
     reactionBubble: LudoReactionBubble?,
@@ -2872,24 +3122,19 @@ private fun PlayerCornerHudCard(
     modifier: Modifier = Modifier
 ) {
     if (player == null) {
-        Spacer(modifier = modifier.height(56.dp))
+        Spacer(modifier = modifier.height(58.dp))
         return
     }
     val seatPal = boardTheme.seatPalette(seat.index)
     val isChampion = finishRank == 1
     val isDiceProminent = isActiveTurn || isRolling || rollCallout != null
     val morganColors = MorganTheme.colors
-    val smoothTimerFraction by animateFloatAsState(
-        targetValue = if (isActiveTurn) timerFraction.coerceIn(0f, 1f) else 0f,
-        animationSpec = tween(durationMillis = 220, easing = LinearEasing),
-        label = "hud_timer_bar"
-    )
     var lastBubble by remember { mutableStateOf(reactionBubble) }
     if (reactionBubble != null) {
         lastBubble = reactionBubble
     }
 
-    val cardShape = RoundedCornerShape(16.dp)
+    val cardShape = remember { RoundedCornerShape(16.dp) }
     val cardBg = when {
         player.isLeft -> morganColors.surfaceSubtle.copy(alpha = 0.88f)
         isChampion -> if (morganColors.isNothing && !morganColors.isDark) Color(0xFFFFFBEB) else Color(0xFF332609)
@@ -2975,7 +3220,7 @@ private fun PlayerCornerHudCard(
                             seatColor = seatPal.primary,
                             finishRank = finishRank,
                             isActiveTurn = isActiveTurn,
-                            timerFraction = timerFraction,
+                            timerFractionProvider = timerFractionProvider,
                             isInVoice = isInVoice,
                             isVoiceMuted = isVoiceMuted
                         )
@@ -2985,7 +3230,7 @@ private fun PlayerCornerHudCard(
                             seatColor = seatPal.primary,
                             finishRank = finishRank,
                             isActiveTurn = isActiveTurn,
-                            timerFraction = timerFraction,
+                            timerFractionProvider = timerFractionProvider,
                             isInVoice = isInVoice,
                             isVoiceMuted = isVoiceMuted
                         )
@@ -3019,27 +3264,13 @@ private fun PlayerCornerHudCard(
                     }
                 }
 
-                // Clean bottom countdown progress bar inside the active player's pod (clipped only on the bar itself)
-                if (isActiveTurn) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp)
-                            .height(3.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(smoothTimerFraction)
-                                .background(
-                                    if (timerFraction < 0.28f) Color(0xFFFF4D6D) else seatPal.primary
-                                )
-                        )
-                    }
-                }
+                // Draw-phase bottom countdown progress bar inside the active player's pod (zero layout pass on timer ticks!)
+                TurnTimerBar(
+                    isActiveTurn = isActiveTurn,
+                    seatColor = seatPal.primary,
+                    progressProvider = timerFractionProvider,
+                    modifier = Modifier.align(Alignment.BottomStart)
+                )
             }
         }
 
@@ -3301,61 +3532,29 @@ private fun PlayerAvatarWithTimerRing(
     seatColor: Color,
     finishRank: Int?,
     isActiveTurn: Boolean,
-    timerFraction: Float,
+    timerFractionProvider: () -> Float,
     isInVoice: Boolean = false,
     isVoiceMuted: Boolean = false
 ) {
-    val isSpeaking = rememberIsPlayerSpeaking(player.uid, isInVoice && !player.isLeft)
-    val smoothSweep by animateFloatAsState(
-        targetValue = if (isActiveTurn) timerFraction.coerceIn(0f, 1f) * 360f else 0f,
-        animationSpec = tween(durationMillis = 220, easing = LinearEasing),
-        label = "turn_timer_ring"
-    )
-    val speakingPulse = if (isSpeaking) {
-        val pulseTransition = rememberInfiniteTransition(label = "voice_speaking_pulse")
-        pulseTransition.animateFloat(
-            initialValue = 0.55f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 480, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "voice_ring_alpha"
-        ).value
-    } else {
-        0f
-    }
     Box(
         modifier = Modifier.size(44.dp),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            if (isSpeaking) {
-                drawCircle(
-                    color = Color(0xFF22C55E).copy(alpha = 0.28f * speakingPulse),
-                    radius = size.minDimension / 2f + 1.5.dp.toPx()
-                )
-                drawCircle(
-                    color = Color(0xFF22C55E).copy(alpha = speakingPulse),
-                    style = Stroke(width = 3.2.dp.toPx())
-                )
-            } else {
-                drawCircle(
-                    color = if (finishRank == 1) Color(0xFFFFD54F).copy(alpha = 0.72f) else seatColor.copy(alpha = 0.28f),
-                    style = Stroke(width = 2.6.dp.toPx())
-                )
-            }
-            if (isActiveTurn && !isSpeaking) {
-                val ringColor = if (timerFraction < 0.28f) Color(0xFFFF3B5C) else seatColor
-                drawArc(
-                    color = ringColor,
-                    startAngle = -90f,
-                    sweepAngle = smoothSweep,
-                    useCenter = false,
-                    style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-        }
+        // Leaf-isolated draw-phase countdown ring (zero recomposition of avatar on timer ticks!)
+        TurnTimerRing(
+            seatColor = seatColor,
+            finishRank = finishRank,
+            isActiveTurn = isActiveTurn,
+            progressProvider = timerFractionProvider,
+            modifier = Modifier.fillMaxSize()
+        )
+        // Leaf-isolated speaking volume halo pulse (zero recomposition of avatar on audio ticks!)
+        SpeakingHaloRing(
+            uid = player.uid,
+            isInVoice = isInVoice,
+            isLeft = player.isLeft,
+            modifier = Modifier.fillMaxSize()
+        )
         UserAvatar(
             name = player.displayName.ifBlank { player.username },
             photoUrl = player.photoUrl,
@@ -3443,10 +3642,12 @@ private fun PlayerHudMetaText(
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
             color = if (colors.isNothing && !colors.isDark) colors.textPrimary else Color.White,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
-        // Finished-token progress dots (e.g. ● ● ○ ○) + status label
+        // Finished-token progress dots (e.g. ● ● ○ ○) + fixed-height status slot (zero vertical/horizontal jitter)
         Row(
+            modifier = Modifier.height(18.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -3472,6 +3673,8 @@ private fun PlayerHudMetaText(
                             ),
                             color = colors.success,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
                     }
@@ -3490,6 +3693,8 @@ private fun PlayerHudMetaText(
                             ),
                             color = colors.success,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
                     }
@@ -3504,6 +3709,8 @@ private fun PlayerHudMetaText(
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = colors.textSecondary,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                         )
                     }
@@ -3521,6 +3728,8 @@ private fun PlayerHudMetaText(
                             ),
                             color = Color(0xFFFDE68A),
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
                     }
@@ -3537,6 +3746,7 @@ private fun PlayerHudMetaText(
                         style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(fontWeight = FontWeight.Black),
                         color = if (finishRank == 1) Color(0xFFF4D06F) else colors.textPrimary,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -3550,6 +3760,8 @@ private fun PlayerHudMetaText(
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
                     }
@@ -3562,7 +3774,9 @@ private fun PlayerHudMetaText(
                         ).withTabularDigits(),
                         color = if (timerSeconds <= 10) Color(0xFFFF4D6D) else seatColor,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        modifier = Modifier.widthIn(min = 28.dp),
+                        textAlign = if (alignEnd) TextAlign.End else TextAlign.Start
                     )
                 }
                 else -> {
@@ -3572,7 +3786,9 @@ private fun PlayerHudMetaText(
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFB6C0D4),
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = false,
+                            modifier = Modifier.widthIn(min = 28.dp),
+                            textAlign = if (alignEnd) TextAlign.End else TextAlign.Start
                         )
                     } else {
                         Box(
@@ -3836,6 +4052,7 @@ private fun LudoConfettiOverlay(
         }
     }
 
+    val starPath = remember { Path() }
     Canvas(modifier = modifier) {
         if (viewportW != size.width || viewportH != size.height) {
             viewportW = size.width
@@ -3852,16 +4069,15 @@ private fun LudoConfettiOverlay(
                 if (p.isStar) {
                     val outerR = p.width * 0.55f
                     val innerR = outerR * 0.45f
-                    val starPath = Path().apply {
-                        for (pt in 0 until 10) {
-                            val r = if (pt % 2 == 0) outerR else innerR
-                            val a = (-90.0 + pt * 36.0) * kotlin.math.PI / 180.0
-                            val sx = p.x + (cos(a) * r).toFloat()
-                            val sy = p.y + (sin(a) * r * flipScale).toFloat()
-                            if (pt == 0) moveTo(sx, sy) else lineTo(sx, sy)
-                        }
-                        close()
+                    starPath.reset()
+                    for (pt in 0 until 10) {
+                        val r = if (pt % 2 == 0) outerR else innerR
+                        val a = (-90.0 + pt * 36.0) * kotlin.math.PI / 180.0
+                        val sx = p.x + (cos(a) * r).toFloat()
+                        val sy = p.y + (sin(a) * r * flipScale).toFloat()
+                        if (pt == 0) starPath.moveTo(sx, sy) else starPath.lineTo(sx, sy)
                     }
+                    starPath.close()
                     drawPath(path = starPath, color = tint)
                 } else {
                     val drawnH = (p.height * flipScale).coerceAtLeast(2f)

@@ -152,6 +152,10 @@ jobs:
           else
             cp releases/morgan-latest.apk morgan-latest.apk
           fi
+          SZ=$(stat -c%s morgan-latest.apk)
+          MB=$(awk -v b="$SZ" 'BEGIN { printf "%.2f", b / 1048576 }')
+          echo "Prepared morgan-latest.apk (${MB} MB)"
+          echo "Prepared \`morgan-latest.apk\`: **${MB} MB**" >> "$GITHUB_STEP_SUMMARY"
           ls -lh morgan-latest.apk releases/morgan-latest.apk
 
       - name: Upload APK build artifact
@@ -166,6 +170,13 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
+          MAX_BYTES=$((90 * 1024 * 1024))
+          SZ=$(stat -c%s morgan-latest.apk)
+          if [ "$SZ" -gt "$MAX_BYTES" ]; then
+            MB=$(awk -v b="$SZ" 'BEGIN { printf "%.2f", b / 1048576 }')
+            echo "::warning::Skipping git push of releases/morgan-latest.apk (${MB} MB exceeds 90 MB guardrail; GitHub Releases still receives it)."
+            exit 0
+          fi
           BRANCH="${GITHUB_REF_NAME}"
           cp morgan-latest.apk /tmp/morgan-latest.apk
           git config user.name "github-actions[bot]"

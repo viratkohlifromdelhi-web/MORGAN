@@ -18,17 +18,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint as AndroidPaint
+import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -292,35 +294,39 @@ private class DiceCubeScratchBuffer {
         return shader
     }
 
-    // Cached ready & special halo brushes to avoid per-frame RadialGradient allocations
-    var cachedHaloColor: Color = Color.Unspecified
-    var cachedHaloAlpha: Float = -1f
-    var cachedHaloCx: Float = -1f
-    var cachedHaloCy: Float = -1f
-    var cachedHaloRadius: Float = -1f
-    var cachedHaloBrush: Brush? = null
+    // Cached native RadialGradient + Matrix + Paint for ready & special glow halos (zero per-frame allocations)
+    private var cachedHaloRgb: Int = 0
+    private var cachedHaloShader: RadialGradient? = null
+    private val haloMatrix = Matrix()
+    private val haloPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.FILL
+    }
 
-    fun haloBrush(color: Color, alpha: Float, cx: Float, cy: Float, radius: Float): Brush {
-        val prev = cachedHaloBrush
-        if (prev != null &&
-            cachedHaloColor == color &&
-            abs(cachedHaloAlpha - alpha) < 0.01f &&
-            abs(cachedHaloCx - cx) < 0.5f &&
-            abs(cachedHaloCy - cy) < 0.5f &&
-            abs(cachedHaloRadius - radius) < 0.5f
-        ) {
-            return prev
+    fun drawHalo(
+        canvas: android.graphics.Canvas,
+        color: Color,
+        alpha: Float,
+        cx: Float,
+        cy: Float,
+        radius: Float
+    ) {
+        val safeR = radius.coerceAtLeast(1f)
+        val rgb = color.toArgb() and 0x00FFFFFF
+        var shader = cachedHaloShader
+        if (shader == null || cachedHaloRgb != rgb) {
+            cachedHaloRgb = rgb
+            val centerColor = (0xFF shl 24) or rgb
+            val edgeColor = rgb // alpha = 0
+            shader = RadialGradient(0f, 0f, 1f, centerColor, edgeColor, Shader.TileMode.CLAMP)
+            cachedHaloShader = shader
+            haloPaint.shader = shader
         }
-        cachedHaloColor = color
-        cachedHaloAlpha = alpha
-        cachedHaloCx = cx
-        cachedHaloCy = cy
-        cachedHaloRadius = radius
-        return Brush.radialGradient(
-            colors = listOf(color.copy(alpha = alpha), color.copy(alpha = 0f)),
-            center = Offset(cx, cy),
-            radius = radius.coerceAtLeast(1f)
-        ).also { cachedHaloBrush = it }
+        haloMatrix.reset()
+        haloMatrix.setScale(safeR, safeR)
+        haloMatrix.postTranslate(cx, cy)
+        shader.setLocalMatrix(haloMatrix)
+        haloPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt()
+        canvas.drawCircle(cx, cy, safeR, haloPaint)
     }
 }
 
@@ -571,7 +577,7 @@ fun Ludo3DTumbleDice(
     val useFrostedCubeFinish = !tintBody && surfaceStyle == SurfaceStyle.LUCENT_FROSTED
     val spinning = isRolling || isLocalRollPending
 
-    val readyScale = if (canRoll && !spinning && !reducedMotion && !pauseIdleAnimations) {
+    val readyScaleState: State<Float>? = if (canRoll && !spinning && !reducedMotion && !pauseIdleAnimations) {
         val pulse = rememberInfiniteTransition(label = "ludo_3d_cube_ready")
         pulse.animateFloat(
             initialValue = 1f,
@@ -581,10 +587,11 @@ fun Ludo3DTumbleDice(
                 repeatMode = RepeatMode.Reverse
             ),
             label = "ludo_3d_cube_ready_scale"
-        ).value
+        )
     } else {
-        1f
+        null
     }
+    val latestOnRoll by rememberUpdatedState(onRoll)
 
     val initialTarget = if (!spinning && hasRolled && diceValue in 1..6) {
         targetCubeAnglesForFace(diceValue)
@@ -785,7 +792,7 @@ fun Ludo3DTumbleDice(
                                 lastChargeBoost = 1f + finalCharge * 0.80f
                                 GameHaptics.onDiceTap(view)
                                 GameSoundEngine.play(GameSoundEngine.GameSfxCue.DICE_SHAKE)
-                                onRoll()
+                                latestOnRoll()
                             }
                         }
                     }
@@ -808,6 +815,7 @@ fun Ludo3DTumbleDice(
                 .graphicsLayer { clip = false }
         ) {
             val canvasMin = size.minDimension
+            val readyScale = readyScaleState?.value ?: 1f
             val charge = chargeLevel.value
             val shakeP = settleShake.value
             val shakeOffsetX = when {
@@ -878,26 +886,18 @@ fun Ludo3DTumbleDice(
                 )
             }
 
-            // Breathing turn-ready aura (zero extra InfiniteTransition — rides existing readyScale).
+            // Breathing turn-ready aura (zero allocations via cached native RadialGradient + Matrix).
             val canRollNow = canRoll && !spinning
             if (isSpecialSettled && specialGlowAlpha.value > 0.02f) {
                 val haloColor = if (highlightOneAsSpecial) CRIMSON_ONE_PIP else GOLD_SIX_HALO
                 val haloR = frontFaceHalf * 1.38f
                 val haloAlpha = 0.50f * specialGlowAlpha.value * diceAlpha
-                drawCircle(
-                    brush = scratch.haloBrush(haloColor, haloAlpha, cx, cy, haloR),
-                    center = Offset(cx, cy),
-                    radius = haloR
-                )
+                scratch.drawHalo(drawContext.canvas.nativeCanvas, haloColor, haloAlpha, cx, cy, haloR)
             } else if (canRollNow && !reducedMotion && !pauseIdleAnimations) {
                 val readyFrac = ((readyScale - 1f) / 0.045f).coerceIn(0f, 1f)
                 val readyHaloR = frontFaceHalf * (1.28f + 0.10f * readyFrac)
                 val readyHaloAlpha = (0.16f + 0.18f * readyFrac) * diceAlpha
-                drawCircle(
-                    brush = scratch.haloBrush(accentColor, readyHaloAlpha, cx, cy, readyHaloR),
-                    center = Offset(cx, cy),
-                    radius = readyHaloR
-                )
+                scratch.drawHalo(drawContext.canvas.nativeCanvas, accentColor, readyHaloAlpha, cx, cy, readyHaloR)
             }
 
             // ONE unified true 3D rounded cube for tumbling, landing ease, AND resting outcome.

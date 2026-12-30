@@ -1519,6 +1519,18 @@ fun MagazineProfileScreen(
                 onToggleAutoSwitchMode = onToggleGlyphAutoSwitchMode
             )
 
+            // 5.9 Smart Notifications Preferences Card
+            val smartNotifUid = userProfile?.uid?.ifBlank { userProfile.id }.orEmpty()
+                .ifBlank { com.example.data.PushDiagnosticsStore.resolveCurrentUid(context).orEmpty() }
+            SmartNotificationSettingsCard(
+                uid = smartNotifUid
+            )
+
+            // 5.95 Active Devices & Remote Session Logout
+            com.example.session.ActiveDevicesSection(
+                uid = smartNotifUid
+            )
+
             // 6. Inset Grouped Settings Block: Account & Security
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SectionLabel("Account & Security")
@@ -1911,6 +1923,8 @@ fun MagazineProfileScreen(
                 }
             }
 
+            val signOutScope = rememberCoroutineScope()
+            var isSigningOut by remember { mutableStateOf(false) }
             MorganTonalCard(
                 containerColor = colors.surface,
                 cornerRadius = 20.dp,
@@ -1919,10 +1933,25 @@ fun MagazineProfileScreen(
                 SettingsActionRow(
                     icon = Icons.AutoMirrored.Rounded.Logout,
                     iconTint = colors.danger,
-                    title = stringResource(R.string.profile_sign_out),
+                    title = if (isSigningOut) "Signing out…" else stringResource(R.string.profile_sign_out),
                     subtitle = "Sign out of $handle on this device",
                     titleColor = colors.danger,
-                    onClick = onSignOut,
+                    onClick = {
+                        if (!isSigningOut) {
+                            isSigningOut = true
+                            val activeUid = smartNotifUid
+                            val appCtx = context.applicationContext
+                            signOutScope.launch {
+                                kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                                    runCatching {
+                                        com.example.session.DeviceSessionManager.markCurrentSignedOut(appCtx, activeUid)
+                                    }
+                                }
+                                isSigningOut = false
+                                onSignOut()
+                            }
+                        }
+                    },
                     modifier = Modifier.testTag("magazine_sign_out_button")
                 )
             }
@@ -2476,3 +2505,224 @@ private fun ProfileLocationShareSection(
         }
     }
 }
+
+@Composable
+private fun SmartNotificationSettingsCard(
+    uid: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    val tokens = com.example.ui.theme.nothingTokensFor(isDark = colors.isDark)
+    val cardBg = if (colors.isNothing) tokens.surfaceCard else colors.surface
+    val cardBorder = if (colors.isNothing) tokens.hairline else colors.hairline
+    val headerInk = if (colors.isNothing) tokens.inkSecondary else colors.textSecondary
+    val titleInk = if (colors.isNothing) tokens.inkPrimary else colors.textPrimary
+    val subtitleInk = if (colors.isNothing) tokens.inkSecondary else colors.textSecondary
+    val footerInk = if (colors.isNothing) tokens.inkTertiary else colors.textSecondary.copy(alpha = 0.8f)
+    val dividerColor = (if (colors.isNothing) tokens.hairline else colors.hairline).copy(alpha = 0.7f)
+
+    val observedProfile by remember(uid) {
+        com.example.notifications.UserActivityTracker.observeProfile(uid)
+    }.collectAsStateWithLifecycle(initialValue = com.example.notifications.UserNotificationProfile())
+
+    var enableMorning by remember(uid) { mutableStateOf(true) }
+    var enableFunAndSeasonal by remember(uid) { mutableStateOf(true) }
+    var enableActivityNudges by remember(uid) { mutableStateOf(true) }
+    var quietHoursEnabled by remember(uid) { mutableStateOf(true) }
+
+    LaunchedEffect(observedProfile) {
+        enableMorning = observedProfile.enableMorningGreeting
+        enableFunAndSeasonal = observedProfile.enableFunAndSeasonal
+        enableActivityNudges = observedProfile.enableActivityNudges
+        quietHoursEnabled = observedProfile.quietHoursEnabled
+    }
+
+    fun persist(
+        morning: Boolean = enableMorning,
+        funSeasonal: Boolean = enableFunAndSeasonal,
+        activityNudges: Boolean = enableActivityNudges,
+        quietHours: Boolean = quietHoursEnabled
+    ) {
+        FeedbackManager.playUiSelect()
+        enableMorning = morning
+        enableFunAndSeasonal = funSeasonal
+        enableActivityNudges = activityNudges
+        quietHoursEnabled = quietHours
+        if (uid.isNotBlank()) {
+            com.example.notifications.UserActivityTracker.updatePreferences(
+                uid = uid,
+                enableMorning = morning,
+                enableFunAndSeasonal = funSeasonal,
+                enableActivityNudges = activityNudges,
+                quietHoursEnabled = quietHours,
+                quietHoursStartHour = observedProfile.quietHoursStartHour,
+                quietHoursStartMinute = observedProfile.quietHoursStartMinute,
+                quietHoursEndHour = observedProfile.quietHoursEndHour
+            )
+        }
+    }
+
+    val controlsEnabled = uid.isNotBlank()
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("profile_smart_notifications_section")
+    ) {
+        Text(
+            text = "SMART NOTIFICATIONS",
+            style = com.example.ui.theme.NothingTextStyles.MonoMeta.copy(
+                fontSize = 10.5.sp,
+                letterSpacing = 1.2.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = headerInk,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(cardBg, RoundedCornerShape(com.example.ui.theme.NothingMotion.CardCorner))
+                .border(BorderStroke(1.dp, cardBorder), RoundedCornerShape(com.example.ui.theme.NothingMotion.CardCorner))
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SmartNotificationToggleRow(
+                    title = "Daily Good Morning",
+                    subtitle = "Fresh morning greetings with your name around 8:00 AM IST",
+                    checked = enableMorning,
+                    enabled = controlsEnabled,
+                    onCheckedChange = { persist(morning = it) },
+                    titleColor = titleInk,
+                    subtitleColor = subtitleInk,
+                    tokens = tokens,
+                    switchTag = "smart_notif_morning_toggle"
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(dividerColor)
+                )
+
+                SmartNotificationToggleRow(
+                    title = "Fun Jokes, Weekends & Festival Wishes",
+                    subtitle = "Witty seasonal banter, weekend vibes & festival greetings",
+                    checked = enableFunAndSeasonal,
+                    enabled = controlsEnabled,
+                    onCheckedChange = { persist(funSeasonal = it) },
+                    titleColor = titleInk,
+                    subtitleColor = subtitleInk,
+                    tokens = tokens,
+                    switchTag = "smart_notif_fun_toggle"
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(dividerColor)
+                )
+
+                SmartNotificationToggleRow(
+                    title = "Game Stats & Inactivity Reminders",
+                    subtitle = "Weekly wins, favorite game highlights & friendly nudges",
+                    checked = enableActivityNudges,
+                    enabled = controlsEnabled,
+                    onCheckedChange = { persist(activityNudges = it) },
+                    titleColor = titleInk,
+                    subtitleColor = subtitleInk,
+                    tokens = tokens,
+                    switchTag = "smart_notif_stats_toggle"
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(dividerColor)
+                )
+
+                SmartNotificationToggleRow(
+                    title = "Quiet Hours (10:30 PM – 7:00 AM)",
+                    subtitle = "Silence automated smart alerts overnight (IST)",
+                    checked = quietHoursEnabled,
+                    enabled = controlsEnabled,
+                    onCheckedChange = { persist(quietHours = it) },
+                    titleColor = titleInk,
+                    subtitleColor = subtitleInk,
+                    tokens = tokens,
+                    switchTag = "smart_notif_quiet_toggle"
+                )
+
+                Text(
+                    text = "Up to 3 smart alerts per day. Locked chats are always kept private.",
+                    style = com.example.ui.theme.NothingTextStyles.SansBody.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp
+                    ),
+                    color = footerInk
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartNotificationToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    titleColor: Color,
+    subtitleColor: Color,
+    tokens: com.example.ui.theme.NothingPaletteTokens,
+    switchTag: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(
+                enabled = enabled,
+                role = androidx.compose.ui.semantics.Role.Switch
+            ) { onCheckedChange(!checked) }
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        ) {
+            Text(
+                text = title,
+                style = com.example.ui.theme.NothingTextStyles.SansPeerName.copy(
+                    fontFamily = com.example.ui.theme.GeistSansFontFamily,
+                    fontSize = 14.5.sp
+                ),
+                color = if (enabled) titleColor else subtitleColor
+            )
+            Text(
+                text = subtitle,
+                style = com.example.ui.theme.NothingTextStyles.SansBody.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                ),
+                color = subtitleColor
+            )
+        }
+        com.example.ui.components.NothingToggleSwitch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            tokens = tokens,
+            modifier = Modifier.testTag(switchTag)
+        )
+    }
+}
+

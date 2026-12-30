@@ -33,9 +33,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -161,6 +163,7 @@ fun AdminPanelScreen(
     // Sub-screen full inspectors
     var inspectingChatRoom by remember { mutableStateOf<ChatRoom?>(null) }
     var inspectingLudoRoomCode by remember { mutableStateOf<String?>(null) }
+    var showNotificationStudio by remember { mutableStateOf(false) }
 
     // Global manual refresh trigger for all live listeners
     var refreshNonce by remember { mutableIntStateOf(0) }
@@ -663,6 +666,17 @@ fun AdminPanelScreen(
         }
     }
 
+    if (showNotificationStudio) {
+        AdminNotificationStudioScreen(
+            adminUid = uid,
+            adminHandle = adminHandle,
+            onClose = { showNotificationStudio = false },
+            onShowSnackbar = onShowSnackbar,
+            modifier = modifier
+        )
+        return
+    }
+
     val isOverlayActive = com.example.ui.LocalWarmOverlayActive.current
     BackHandler(enabled = isOverlayActive) {
         if (gateMode == PinGateMode.CHANGE_PIN) {
@@ -787,6 +801,77 @@ fun AdminPanelScreen(
                 )
             } else {
                 AdminUpdateApprovalCard(updates)
+                Surface(
+                    onClick = { showNotificationStudio = true },
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.hairline),
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MorganSpacing.md, vertical = 4.dp)
+                        .testTag("admin_open_notification_studio_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (colors.isDark) colors.surfaceElevated else Color(0xFF141416))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFD71921))
+                                )
+                                Text(
+                                    text = "Notification Studio",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontFamily = DisplayFontFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "AI Broadcasts • IST Schedules • Auto-Pilot",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Open Notification Studio",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
                 val liveLudoCount = remember(ludoRooms) { ludoRooms.count { it.isLiveNow() } }
                 val liveSnakesCount = remember(snakesRooms) {
                     snakesRooms.count {
