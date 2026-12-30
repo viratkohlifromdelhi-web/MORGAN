@@ -11,6 +11,8 @@ import com.example.ludo.LudoSeat
 import com.example.snakes.SnakesPlayer
 import com.example.snakes.SnakesRoomStatus
 import com.example.snakes.SnakesSeat
+import com.example.tictactoe.TicTacToePhase
+import com.example.tictactoe.TicTacToeSymbol
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.MutableData
 
@@ -101,6 +103,16 @@ data class ChessSideSwapMutation(
     val updatedSides: Map<String, ChessSide>,
     val newWhiteUid: String,
     val newBlackUid: String,
+    val event: RoomSeatChangeEvent
+)
+
+@Immutable
+data class TicTacToeSideSwapMutation(
+    val updatedSymbols: Map<String, TicTacToeSymbol>,
+    val newXUid: String,
+    val newOUid: String,
+    val newXColorHex: String,
+    val newOColorHex: String,
     val event: RoomSeatChangeEvent
 )
 
@@ -526,6 +538,72 @@ object RoomSeatPlanner {
                     type = RoomSeatChangeEvent.TYPE_SIDE_SWAP,
                     byUid = actorUid,
                     affectedUids = updatedSides.keys.toList(),
+                    summary = summary,
+                    timestamp = nowMs
+                )
+            )
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // TIC TAC TOE (atomic X ↔ O swap while WAITING)
+    // -------------------------------------------------------------------------
+
+    fun planTicTacToeSideSwap(
+        hostUid: String,
+        phase: TicTacToePhase,
+        playerNamesByUid: Map<String, String>,
+        currentXUid: String,
+        currentOUid: String,
+        currentXColorHex: String,
+        currentOColorHex: String,
+        actorUid: String,
+        prevEventSeq: Long,
+        nowMs: Long
+    ): SeatPlanResult<TicTacToeSideSwapMutation> {
+        if (actorUid.isBlank() || actorUid != hostUid) {
+            return SeatPlanResult.Rejected(ERR_HOST_ONLY)
+        }
+        if (phase != TicTacToePhase.WAITING) {
+            return SeatPlanResult.Rejected(ERR_LOCKED_STARTED)
+        }
+        if (playerNamesByUid.isEmpty()) {
+            return SeatPlanResult.Rejected("No players in the room")
+        }
+
+        val updatedSymbols = LinkedHashMap<String, TicTacToeSymbol>()
+        val newXUid = currentOUid
+        val newOUid = currentXUid
+        playerNamesByUid.keys.forEach { uid ->
+            when (uid) {
+                newXUid -> updatedSymbols[uid] = TicTacToeSymbol.X
+                newOUid -> updatedSymbols[uid] = TicTacToeSymbol.O
+                currentXUid -> updatedSymbols[uid] = TicTacToeSymbol.O
+                currentOUid -> updatedSymbols[uid] = TicTacToeSymbol.X
+                else -> updatedSymbols[uid] = TicTacToeSymbol.O
+            }
+        }
+        val actorName = playerNamesByUid[actorUid]?.takeIf { it.isNotBlank() } ?: "Host"
+        val summary = if (playerNamesByUid.size >= 2) {
+            "$actorName swapped X & O sides"
+        } else {
+            val soleUid = playerNamesByUid.keys.first()
+            val nextSym = updatedSymbols[soleUid] ?: TicTacToeSymbol.O
+            "$actorName switched to ${nextSym.label}"
+        }
+
+        return SeatPlanResult.Applied(
+            TicTacToeSideSwapMutation(
+                updatedSymbols = updatedSymbols,
+                newXUid = newXUid,
+                newOUid = newOUid,
+                newXColorHex = currentOColorHex,
+                newOColorHex = currentXColorHex,
+                event = RoomSeatChangeEvent(
+                    seq = prevEventSeq + 1L,
+                    type = RoomSeatChangeEvent.TYPE_SIDE_SWAP,
+                    byUid = actorUid,
+                    affectedUids = updatedSymbols.keys.toList(),
                     summary = summary,
                     timestamp = nowMs
                 )

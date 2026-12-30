@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -33,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -190,25 +192,30 @@ fun TruthDareBackgroundAura(
         ),
         label = "td_bg_shift"
     )
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val topEmber = if (isDark) Color(0xFFFF5A2E).copy(alpha = 0.13f * shift) else Color(0xFFE05D38).copy(alpha = 0.10f * shift)
-        val bottomTeal = if (isDark) Color(0xFF1CC5B2).copy(alpha = 0.10f * shift) else Color(0xFF1F7A6E).copy(alpha = 0.08f * shift)
-
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(topEmber, Color.Transparent),
-                center = Offset(size.width * 0.5f, size.height * 0.08f),
-                radius = size.width * 0.95f
-            )
-        )
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(bottomTeal, Color.Transparent),
-                center = Offset(size.width * 0.82f, size.height * 0.92f),
-                radius = size.width * 0.85f
-            )
-        )
-    }
+    val baseTopEmber = if (isDark) Color(0xFFFF5A2E) else Color(0xFFE05D38)
+    val baseBottomTeal = if (isDark) Color(0xFF1CC5B2) else Color(0xFF1F7A6E)
+    val topAlphaBase = if (isDark) 0.13f else 0.10f
+    val bottomAlphaBase = if (isDark) 0.10f else 0.08f
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val topBrush = Brush.radialGradient(
+                    colors = listOf(baseTopEmber, Color.Transparent),
+                    center = Offset(size.width * 0.5f, size.height * 0.08f),
+                    radius = size.width * 0.95f
+                )
+                val bottomBrush = Brush.radialGradient(
+                    colors = listOf(baseBottomTeal, Color.Transparent),
+                    center = Offset(size.width * 0.82f, size.height * 0.92f),
+                    radius = size.width * 0.85f
+                )
+                onDrawBehind {
+                    drawRect(brush = topBrush, alpha = topAlphaBase * shift)
+                    drawRect(brush = bottomBrush, alpha = bottomAlphaBase * shift)
+                }
+            }
+    )
 }
 
 /**

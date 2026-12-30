@@ -53,7 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -284,26 +284,31 @@ internal fun ChatOverflowGlassPopover(
                 }
                 .background(popoverBaseColor)
                 .background(containerBrush)
-                .drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                themeAccent.copy(
-                                    alpha = when {
-                                        isNothingLight -> 0.07f
-                                        isNothingDark -> 0.14f
-                                        isLight -> 0.12f
-                                        else -> 0.20f
-                                    }
-                                ),
-                                Color.Transparent
+                .drawWithCache {
+                    val glowCenter = Offset(size.width * 0.88f, size.height * 0.04f)
+                    val glowRadius = size.width * 0.78f
+                    val glowBrush = Brush.radialGradient(
+                        colors = listOf(
+                            themeAccent.copy(
+                                alpha = when {
+                                    isNothingLight -> 0.07f
+                                    isNothingDark -> 0.14f
+                                    isLight -> 0.12f
+                                    else -> 0.20f
+                                }
                             ),
-                            center = Offset(size.width * 0.88f, size.height * 0.04f),
-                            radius = size.width * 0.78f
+                            Color.Transparent
                         ),
-                        center = Offset(size.width * 0.88f, size.height * 0.04f),
-                        radius = size.width * 0.78f
+                        center = glowCenter,
+                        radius = glowRadius
                     )
+                    onDrawBehind {
+                        drawCircle(
+                            brush = glowBrush,
+                            center = glowCenter,
+                            radius = glowRadius
+                        )
+                    }
                 }
                 .border(1.dp, rimBrush, popoverShape)
                 .clickable(

@@ -462,6 +462,9 @@ private fun SingleGameVideoBubble(
                 factory = { ctx ->
                     TextureView(ctx).apply {
                         isOpaque = true
+                        isClickable = false
+                        isFocusable = false
+                        setOnTouchListener { _, _ -> false }
                         if (isLocal) VoiceCallManager.bindLocalVideoView(this)
                         else VoiceCallManager.bindRemoteVideoView(meta.agoraUid, this)
                     }

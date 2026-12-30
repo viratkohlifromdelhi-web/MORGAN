@@ -29,6 +29,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -43,8 +44,10 @@ import com.example.ui.theme.NothingPillBadge
 import com.example.ui.theme.NothingTextStyles
 import com.example.ui.theme.nothingTokensFor
 
+private val PEEK_CERAMIC_TRAY = Color(0xFFEAEAE3)
+
 /**
- * Frosted Nothing OS quick-peek sheet opened on long-pressing the `52.dp` Glyph Matrix strip.
+ * Frosted Nothing OS quick-peek sheet opened on long-pressing the `58.dp` Glyph Matrix strip.
  *
  * Strictly enforces privacy: locked chats never expose message text, media snippets, or a
  * `Mark Read` shortcut until unlocked via `ChatLockScreen`.
@@ -62,6 +65,14 @@ fun GlyphNotificationPeekSheet(
     tokens: NothingPaletteTokens = nothingTokensFor(MorganTheme.colors.isDark)
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val trayColor = if (tokens.isDark) tokens.surfaceElevated else PEEK_CERAMIC_TRAY
+    val badgeText = when {
+        item.isLocked -> "LOCKED • PRIVATE"
+        item.gameKind == GlyphGameKind.TICTACTOE && !item.eyebrow.contains("TIC TAC TOE", ignoreCase = true) ->
+            "TIC TAC TOE • ${item.eyebrow}"
+        else -> item.eyebrow
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismissSheet,
         sheetState = sheetState,
@@ -103,7 +114,7 @@ fun GlyphNotificationPeekSheet(
                     modifier = Modifier.weight(1f)
                 ) {
                     NothingPillBadge(
-                        text = if (item.isLocked) "LOCKED • PRIVATE" else item.eyebrow,
+                        text = badgeText,
                         isLive = item.isLiveRed,
                         isRed = item.isLiveRed,
                         tokens = tokens
@@ -130,7 +141,7 @@ fun GlyphNotificationPeekSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(tokens.surfaceElevated.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                    .background(trayColor, RoundedCornerShape(16.dp))
                     .border(BorderStroke(1.dp, tokens.hairline), RoundedCornerShape(16.dp))
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
@@ -177,6 +188,7 @@ fun GlyphNotificationPeekSheet(
                             onOpen(item)
                         },
                         tokens = tokens,
+                        trayColor = trayColor,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("glyph_peek_open_button")
@@ -192,6 +204,7 @@ fun GlyphNotificationPeekSheet(
                             onMarkRead(item)
                         },
                         tokens = tokens,
+                        trayColor = trayColor,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("glyph_peek_mark_read_button")
@@ -207,6 +220,7 @@ fun GlyphNotificationPeekSheet(
                             onDismissAlert(item)
                         },
                         tokens = tokens,
+                        trayColor = trayColor,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("glyph_peek_dismiss_button")
@@ -221,6 +235,7 @@ fun GlyphNotificationPeekSheet(
                             onNextAlert()
                         },
                         tokens = tokens,
+                        trayColor = trayColor,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("glyph_peek_next_button")
@@ -240,11 +255,12 @@ private fun PeekActionButton(
     primary: Boolean,
     onClick: () -> Unit,
     tokens: NothingPaletteTokens,
+    trayColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val bg = if (primary) tokens.nothingRed else tokens.surfaceElevated
-    val contentTint = if (primary) androidx.compose.ui.graphics.Color.White else tokens.inkPrimary
-    val rim = if (primary) tokens.nothingRed else tokens.hairlineStrong.copy(alpha = 0.7f)
+    val bg = if (primary) tokens.nothingRed else trayColor
+    val contentTint = if (primary) Color.White else tokens.inkPrimary
+    val rim = if (primary) tokens.nothingRed else tokens.hairline
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),

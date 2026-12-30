@@ -2695,36 +2695,6 @@ private fun LudoOutOfBoardStatusTicker(
             dotColor = Color(0xFFFFB74D),
             isRetryTap = true
         )
-        boardState.isDiceRollingOptimistic && isMineNow -> LudoTickerDisplayState(
-            text = "Rolling dice…",
-            bgColor = Color(0xFF161926),
-            borderColor = activeSeatColor.copy(alpha = 0.7f),
-            textColor = Color.White,
-            dotColor = activeSeatColor
-        )
-        boardState.isSubmitting && isMineNow && game.phase == LudoGamePhase.MOVE -> LudoTickerDisplayState(
-            text = "Moving piece…",
-            bgColor = Color(0xFF161926),
-            borderColor = activeSeatColor.copy(alpha = 0.55f),
-            textColor = Color(0xFFE2E8F0),
-            dotColor = activeSeatColor
-        )
-        tumblingSeat != null && tumblingSeat == game.turnSeat -> LudoTickerDisplayState(
-            text = if (isMineNow) "Rolling dice…" else "$activePlayerName is rolling…",
-            bgColor = Color(0xFF161926),
-            borderColor = activeSeatColor.copy(alpha = 0.7f),
-            textColor = Color.White,
-            dotColor = activeSeatColor
-        )
-        isMyRollPhase -> LudoTickerDisplayState(
-            text = "Your Turn • Tap Dice",
-            // Keep the acting team's color as the turn marker, with the ink-and-gold
-            // treatment used by the board's high priority game feedback.
-            bgColor = Color(0xFF17130D),
-            borderColor = Color(0xFFFFD54F),
-            textColor = Color(0xFFFFF3CC),
-            dotColor = activeSeatColor
-        )
         isMyMovePhase && validTokenIndices.isEmpty() -> LudoTickerDisplayState(
             text = "No valid moves",
             bgColor = Color(0xFF161926),
@@ -2732,35 +2702,14 @@ private fun LudoOutOfBoardStatusTicker(
             textColor = Color(0xFFCBD5E1),
             dotColor = Color(0xFF94A3B8)
         )
-        isMyMovePhase && game.diceValue in 1..6 -> {
-            val promptText = when {
-                game.diceValue == 6 && firstBaseUnlockIdx != null ->
-                    "Tap to unlock or move"
-                else ->
-                    "Tap a piece"
-            }
-            LudoTickerDisplayState(
-                text = promptText,
-                bgColor = Color(0xFF17130D),
-                borderColor = Color(0xFFFFD54F),
-                textColor = Color(0xFFFFF3CC),
-                dotColor = activeSeatColor,
-                unlockTokenIdx = firstBaseUnlockIdx,
-                unlockAccent = activeSeatColor
-            )
-        }
-        else -> LudoTickerDisplayState(
-            text = "$activePlayerName's Turn",
-            bgColor = Color(0xFF161926).copy(alpha = 0.92f),
-            borderColor = Color(0xFF2B3148),
-            textColor = Color(0xFFE2E8F0),
-            dotColor = activeSeatColor
-        )
+        else -> null
     }
+
+    if (ticker == null) return
 
     Box(
         modifier = modifier
-            .height(36.dp)
+            .height(34.dp)
             .padding(horizontal = 6.dp)
             .clipToBounds()
             .testTag("ludo_status_ticker_bar"),
@@ -2776,7 +2725,7 @@ private fun LudoOutOfBoardStatusTicker(
                         fadeOut(tween(durationMillis = 80))
                 }
             },
-            contentKey = { "${it.text}_${it.bgColor.value}_${it.unlockTokenIdx}" },
+            contentKey = { "${it.text}_${it.bgColor.value}" },
             label = "ludo_out_of_board_ticker"
         ) { state ->
             Surface(
@@ -2784,7 +2733,7 @@ private fun LudoOutOfBoardStatusTicker(
                 color = state.bgColor,
                 border = BorderStroke(1.2.dp, state.borderColor),
                 modifier = Modifier
-                    .height(34.dp)
+                    .height(32.dp)
                     .clickable(enabled = state.isRetryTap) { onRetryDice() }
                     .testTag("ludo_turn_status_pill")
             ) {
@@ -2807,26 +2756,6 @@ private fun LudoOutOfBoardStatusTicker(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    val unlockIdx = state.unlockTokenIdx
-                    if (unlockIdx != null) {
-                        Surface(
-                            onClick = {
-                                FeedbackManager.playUiTap()
-                                onQuickUnlock(unlockIdx)
-                            },
-                            shape = CircleShape,
-                            color = state.unlockAccent,
-                            modifier = Modifier.testTag("ludo_quick_unlock_button")
-                        ) {
-                            Text(
-                                text = "Unlock",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black),
-                                color = Color.White,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -3138,13 +3067,17 @@ private fun PlayerCornerHudCard(
                     )
                 } else if (isRemoteGif) {
                     val gifLoader = com.example.ui.components.rememberMorganGifImageLoader()
-                    val imageRequest = remember(mediaUrl) {
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    val reactionPx = remember(density) { with(density) { 84.dp.roundToPx() } }
+                    val imageRequest = remember(context, mediaUrl, reactionPx) {
                         coil.request.ImageRequest.Builder(context)
                             .data(mediaUrl)
-                            .size(coil.size.Size.ORIGINAL)
+                            .size(reactionPx, reactionPx)
+                            .precision(coil.size.Precision.INEXACT)
                             .crossfade(false)
                             .build()
                     }
+                    var loadFailed by remember(mediaUrl) { mutableStateOf(false) }
                     Surface(
                         onClick = handleTap,
                         shape = RoundedCornerShape(14.dp),
@@ -3155,34 +3088,29 @@ private fun PlayerCornerHudCard(
                             .size(84.dp)
                             .testTag("ludo_hud_gif_toast_${seat.index}")
                     ) {
-                        coil.compose.SubcomposeAsyncImage(
-                            model = imageRequest,
-                            imageLoader = gifLoader,
-                            contentDescription = "Animated sticker — tap to reply",
-                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(4.dp),
-                            loading = {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .then(com.example.ui.components.rememberShimmerModifier())
+                        if (loadFailed) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Sticker",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
                                 )
-                            },
-                            error = {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Sticker",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White
-                                    )
-                                }
                             }
-                        )
+                        } else {
+                            coil.compose.AsyncImage(
+                                model = imageRequest,
+                                imageLoader = gifLoader,
+                                contentDescription = "Animated sticker — tap to reply",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                onError = { loadFailed = true },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(4.dp)
+                            )
+                        }
                     }
                 } else if (isPureEmoji) {
                     val toastBg = when {

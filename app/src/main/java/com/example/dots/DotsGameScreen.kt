@@ -1549,6 +1549,12 @@ private fun DotsBoardCanvas(
             )
 
             // Dynamic Claimed Boxes, Ink Edges & Interactive Vertex Dots Layer (reads Animatable States strictly in DrawScope)
+            val monogramPaint = remember {
+                AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                    textAlign = AndroidPaint.Align.CENTER
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+            }
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val edgeDrawProgress = edgeDrawProgressState.value
                 val boxPopScale = boxPopScaleState.value
@@ -1576,11 +1582,7 @@ private fun DotsBoardCanvas(
                 }
 
                 // 2. Claimed Boxes with ReactionPopSpring + Staggered Chain Micro-Glow + Monogram Initial
-                val monogramPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-                    textAlign = AndroidPaint.Align.CENTER
-                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                    textSize = (stepX * 0.36f).coerceIn(18f, 44f)
-                }
+                monogramPaint.textSize = (stepX * 0.36f).coerceIn(18f, 44f)
 
                 for ((boxKey, ownerUid) in boxes) {
                     val parts = boxKey.split("_")
@@ -1948,7 +1950,11 @@ private fun DotsInGameChatOverlay(
                                 }
                             }
                         } else {
-                            items(reversedMessages, key = { it.id }) { msg ->
+                            items(
+                                items = reversedMessages,
+                                key = { it.id },
+                                contentType = { if (it.isSystem || it.senderUid == "system" || it.senderUid.isBlank()) "dots_sys" else "dots_msg" }
+                            ) { msg ->
                                 val isMine = msg.senderUid == currentUserId
                                 if (msg.isSystem || msg.senderUid == "system" || msg.senderUid.isBlank()) {
                                     Box(
@@ -2085,7 +2091,11 @@ private fun DotsInGameChatOverlay(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(KineticStickerPack.all.take(10), key = { it.id }) { st ->
+                        items(
+                            items = KineticStickerPack.all.take(10),
+                            key = { it.id },
+                            contentType = { "dots_sticker" }
+                        ) { st ->
                             Box(
                                 modifier = Modifier
                                     .size(64.dp)
@@ -2121,7 +2131,11 @@ private fun DotsInGameChatOverlay(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(gameEmojis) { emoji ->
+                        items(
+                            items = gameEmojis,
+                            key = { "dots_emoji_$it" },
+                            contentType = { "dots_emoji" }
+                        ) { emoji ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()
@@ -2136,7 +2150,11 @@ private fun DotsInGameChatOverlay(
                                 }
                             }
                         }
-                        items(DOTS_QUICK_BANTER) { banter ->
+                        items(
+                            items = DOTS_QUICK_BANTER,
+                            key = { "dots_banter_$it" },
+                            contentType = { "dots_banter" }
+                        ) { banter ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()
@@ -2322,7 +2340,11 @@ private fun DotsInviteFriendSheet(
                     .fillMaxWidth()
                     .height(300.dp)
             ) {
-                items(friends.take(25), key = { it.uid.ifBlank { it.id } }) { user ->
+                items(
+                    items = friends.take(25),
+                    key = { it.uid.ifBlank { it.id } },
+                    contentType = { "dots_invite_user" }
+                ) { user ->
                     val targetUid = user.uid.ifBlank { user.id }
                     val matchingDm = availableChats.firstOrNull { !it.isGroup && targetUid in it.participantIds }
                     Surface(

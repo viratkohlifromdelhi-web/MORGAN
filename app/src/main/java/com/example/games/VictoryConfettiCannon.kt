@@ -324,11 +324,13 @@ fun VictoryConfettiCannon(
             delay(1L)
         }
 
+        val diamondPath = remember { Path() }
+        val starPath = remember { Path() }
         Canvas(modifier = Modifier.fillMaxSize()) {
             // Read state tick to invalidate smoothly each frame
             if (frameTick < 0L) return@Canvas
-            val diamondPath = Path()
-            val starPath = Path()
+            diamondPath.reset()
+            starPath.reset()
 
             for (i in particles.indices) {
                 val p = particles[i]

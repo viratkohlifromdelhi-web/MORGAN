@@ -631,9 +631,17 @@ fun GameTopBar(
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = if (isNothing) nothingTokens.bgBase else Color.White,
                                 checkedTrackColor = emeraldTint,
-                                uncheckedThumbColor = colors.textSecondary,
-                                uncheckedTrackColor = colors.textPrimary.copy(alpha = 0.14f),
-                                uncheckedBorderColor = Color.Transparent
+                                uncheckedThumbColor = if (!isOnDarkSurface) Color.White else colors.textSecondary,
+                                uncheckedTrackColor = if (!isOnDarkSurface) {
+                                    Color(0xFFDCDCD4)
+                                } else {
+                                    colors.textPrimary.copy(alpha = 0.14f)
+                                },
+                                uncheckedBorderColor = if (!isOnDarkSurface) {
+                                    Color(0xFFB4B4AA)
+                                } else {
+                                    colors.textSecondary.copy(alpha = 0.40f)
+                                }
                             ),
                             modifier = Modifier
                                 .scale(0.82f)

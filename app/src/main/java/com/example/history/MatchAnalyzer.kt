@@ -556,6 +556,131 @@ object MatchAnalyzer {
         )
     }
 
+    fun analyzeTicTacToe(
+        roomId: String,
+        roomCode: String,
+        mode: MatchMode,
+        startedAtMs: Long,
+        endedAtMs: Long,
+        players: List<MatchPlayerEntry>,
+        winnerUid: String,
+        isDraw: Boolean,
+        resultReason: String,
+        events: List<MatchReplayEvent>,
+        xWins: Int,
+        oWins: Int,
+        draws: Int,
+        totalRounds: Int,
+        boardSize: Int,
+        winLength: Int,
+        longestXStreak: Int,
+        longestOStreak: Int,
+        quickestWinMoves: Int,
+        quickestWinSymbol: String,
+        xOpenerWinRatePct: Int,
+        oOpenerWinRatePct: Int,
+        clutchDeciderRound: Int? = null,
+        leadChanges: Int = 0,
+        configLabel: String = "",
+        savedByUid: String = ""
+    ): MatchHistoryRecord {
+        val cleanWinnerUid = if (isDraw) "" else winnerUid
+        val winnerName = if (isDraw) {
+            "Tied Series"
+        } else {
+            players.firstOrNull { it.uid == cleanWinnerUid }?.labelName.orEmpty()
+        }
+        val bestStreak = maxOf(longestXStreak, longestOStreak)
+        val effectiveConfig = configLabel.ifBlank { "${boardSize}×${boardSize} (${winLength}-in-row) • $totalRounds Rd" }
+
+        var diff = 0
+        val diffCurve = ArrayList<Int>(events.size)
+        events.forEach { ev ->
+            when (ev.type) {
+                "ROUND_WIN_X" -> {
+                    diff += 1
+                    diffCurve.add(diff)
+                }
+                "ROUND_WIN_O" -> {
+                    diff -= 1
+                    diffCurve.add(diff)
+                }
+                "ROUND_DRAW" -> {
+                    diffCurve.add(diff)
+                }
+            }
+        }
+        if (diffCurve.isEmpty()) {
+            diffCurve.add(0)
+            diffCurve.add(xWins - oWins)
+        }
+
+        val insights = buildList {
+            add("Series score: X $xWins – $oWins O ($draws draw${if (draws == 1) "" else "s"}) across $totalRounds rounds on ${boardSize}×${boardSize}.")
+            if (bestStreak >= 2) {
+                add("Longest win streak reached $bestStreak consecutive round${if (bestStreak == 1) "" else "s"} (X: $longestXStreak, O: $longestOStreak).")
+            }
+            if (quickestWinMoves > 0) {
+                val sym = quickestWinSymbol.ifBlank { "?" }
+                add("Fastest win took just $quickestWinMoves moves (by $sym).")
+            }
+            add("Opening-turn win rate: X first $xOpenerWinRatePct% • O first $oOpenerWinRatePct%.")
+            if (clutchDeciderRound != null) {
+                add("Clutch decider hit in Round $clutchDeciderRound ($leadChanges lead change${if (leadChanges == 1) "" else "s"}).")
+            }
+        }.take(5)
+
+        val highlights = listOfNotNull(
+            MatchHighlight("score", "Series", "$xWins - $oWins", "$draws draw${if (draws == 1) "" else "s"}", "gold"),
+            MatchHighlight("streak", "Best Streak", "$bestStreak", "X $longestXStreak • O $longestOStreak", "emerald"),
+            if (quickestWinMoves > 0) {
+                MatchHighlight("fastest", "Fastest Win", "$quickestWinMoves mv", "By ${quickestWinSymbol.ifBlank { "—" }}", "sky")
+            } else {
+                MatchHighlight("rounds", "Rounds", "${events.size.coerceAtLeast(xWins + oWins + draws)}/$totalRounds", "${boardSize}×${boardSize} • $winLength", "sky")
+            },
+            MatchHighlight("opener", "Opener Edge", "$xOpenerWinRatePct%", "O first $oOpenerWinRatePct%", "crimson")
+        )
+
+        return MatchHistoryRecord(
+            matchId = buildMatchId(roomId, startedAtMs),
+            roomId = roomId,
+            roomCode = roomCode,
+            gameType = MatchGameType.TICTACTOE.wire,
+            mode = mode.wire,
+            startedAtMs = startedAtMs,
+            endedAtMs = endedAtMs.coerceAtLeast(startedAtMs),
+            durationMs = (endedAtMs - startedAtMs).coerceAtLeast(0L),
+            participantUids = players.map { it.uid }.filter { it.isNotBlank() }.distinct(),
+            players = players.sortedBy { it.rank },
+            winnerUid = cleanWinnerUid,
+            winnerUids = listOfNotNull(cleanWinnerUid.takeIf { it.isNotBlank() }),
+            winnerName = winnerName,
+            resultReason = resultReason.ifBlank { if (isDraw) "Tied Series" else "Series Complete" },
+            isDraw = isDraw,
+            isLegacyRecord = false,
+            hasDetailedReplay = events.isNotEmpty(),
+            keyInsights = insights,
+            highlights = highlights,
+            metrics = mapOf(
+                "xWins" to xWins.toLong(),
+                "oWins" to oWins.toLong(),
+                "draws" to draws.toLong(),
+                "totalRounds" to totalRounds.toLong(),
+                "boardSize" to boardSize.toLong(),
+                "winLength" to winLength.toLong(),
+                "longestXStreak" to longestXStreak.toLong(),
+                "longestOStreak" to longestOStreak.toLong(),
+                "quickestWinMoves" to quickestWinMoves.toLong(),
+                "xOpenerWinRatePct" to xOpenerWinRatePct.toLong(),
+                "oOpenerWinRatePct" to oOpenerWinRatePct.toLong(),
+                "leadChanges" to leadChanges.toLong()
+            ),
+            scoreDiffCurve = diffCurve,
+            configLabel = effectiveConfig,
+            savedByUid = savedByUid
+        )
+    }
+
     /**
      * Strictly non-fabricated legacy match summary builder for backfilling finished rooms
      * or profile summaries that do not contain move-by-move logs.

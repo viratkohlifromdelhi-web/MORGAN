@@ -304,7 +304,7 @@ private fun TactileKeypadButton(
         isDark -> Color(0xFF1A1818)
         else -> Color(0xFFFFFFFF).copy(alpha = 0.86f)
     }
-    val pressedBg = if (colors.isNothing) nothingTokens.surfaceElevated else accentColor.copy(alpha = if (isDark) 0.24f else 0.15f)
+    val pressedBg = if (colors.isNothing) nothingTokens.surfaceLow else accentColor.copy(alpha = if (isDark) 0.24f else 0.15f)
     val backgroundBrush = Brush.verticalGradient(
         colors = listOf(
             if (isPressed && enabled) pressedBg else if (isDark) restingBg.copy(alpha = 0.96f) else restingBg,

@@ -174,6 +174,8 @@ fun MorganWorkspaceScreen(
     onSelectHeaderArtwork: (String) -> Unit = {},
     onToggleShowGlyphStrip: (Boolean) -> Unit = {},
     onToggleGlyphAutoCycle: (Boolean) -> Unit = {},
+    onToggleGlyphGreetingOnOpen: (Boolean) -> Unit = {},
+    onToggleGlyphAutoSwitchMode: (Boolean) -> Unit = {},
     pendingDeepLink: com.example.DeepLinkTarget? = null,
     onDeepLinkConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -305,7 +307,10 @@ fun MorganWorkspaceScreen(
     val typingByChatForGlyph by viewModel.homeTypingByChatId.collectAsStateWithLifecycle()
     val glyphDismissedKeys by com.example.ui.components.GlyphDismissStore.dismissedKeys.collectAsStateWithLifecycle()
     val glyphSoloMusicState by com.example.data.SoloMusicPlayer.state.collectAsStateWithLifecycle()
+    val glyphVoiceState by com.example.data.VoiceCallManager.state.collectAsStateWithLifecycle()
+    val glyphRecSession by com.example.audio.GameAudioRecorder.sessionState.collectAsStateWithLifecycle()
     var glyphPeekItemKey by remember { mutableStateOf<String?>(null) }
+    var glyphQuickHubMode by remember { mutableStateOf<com.example.ui.components.GlyphMode?>(null) }
     val glyphGameInviteBanners = remember(inAppNotificationBanner) {
         val banner = inAppNotificationBanner
         if (banner != null && banner.kind != com.example.data.InAppBannerKind.CHAT_MESSAGE) {
@@ -489,6 +494,126 @@ fun MorganWorkspaceScreen(
     val strikePitchLobbyState by strikePitchViewModel.lobbyState.collectAsStateWithLifecycle()
     val strikePitchUiState by strikePitchViewModel.uiState.collectAsStateWithLifecycle()
 
+    val ticTacToeViewModel: com.example.tictactoe.TicTacToeViewModel = viewModel(
+        key = "ttt_${viewModel.currentUserId}",
+        factory = viewModelFactory {
+            initializer {
+                com.example.tictactoe.TicTacToeViewModel(
+                    repository = com.example.tictactoe.TicTacToeRepository(),
+                    currentUserId = viewModel.currentUserId
+                )
+            }
+        }
+    )
+    val tttLobbyState by ticTacToeViewModel.lobbyState.collectAsStateWithLifecycle()
+    val tttUiState by ticTacToeViewModel.uiState.collectAsStateWithLifecycle()
+
+    val glyphMediaSnapshot = remember(glyphSoloMusicState) {
+        val t = glyphSoloMusicState.activeTrack
+        com.example.ui.components.GlyphMediaSnapshot(
+            isActive = glyphSoloMusicState.isActive && t != null,
+            isPlaying = glyphSoloMusicState.isPlaying,
+            isBuffering = glyphSoloMusicState.isBuffering,
+            title = t?.title.orEmpty(),
+            subtitle = t?.subtitle.orEmpty(),
+            source = if (glyphSoloMusicState.isRoomSynced) "DJ" else "SOLO",
+            canSkip = false
+        )
+    }
+    val glyphGameSnapshot = remember(
+        ludoBoardState.activeRoomCode,
+        ludoBoardState.game.turnSeat,
+        ludoBoardState.players,
+        snakesUiState.activeRoomCode,
+        chessUiState.activeRoomCode,
+        dotsUiState.activeRoomCode,
+        strikePitchUiState.activeRoomCode,
+        tttUiState.activeRoomCode,
+        tttUiState.room?.game?.currentRound,
+        tttUiState.room?.game?.totalRounds,
+        tttUiState.room?.game?.turn,
+        tttUiState.room?.game?.xUid,
+        tttUiState.room?.game?.oUid,
+        viewModel.currentUserId
+    ) {
+        val tttCode = tttUiState.activeRoomCode
+        val tttRoom = tttUiState.room
+        val myUid = viewModel.currentUserId
+        when {
+            !tttCode.isNullOrBlank() -> {
+                val isMyTurn = (tttRoom?.game?.turn == "X" && tttRoom.game.xUid == myUid) ||
+                    (tttRoom?.game?.turn == "O" && tttRoom.game.oUid == myUid)
+                com.example.ui.components.GlyphGameSnapshot(
+                    hasOngoingMatch = true,
+                    isMyTurn = isMyTurn,
+                    gameKind = com.example.ui.components.GlyphGameKind.TICTACTOE,
+                    roomCode = tttCode,
+                    label = if (isMyTurn) "YOUR TURN • TIC TAC TOE" else "TIC TAC TOE LIVE",
+                    roundBadge = tttRoom?.let { "RD ${it.game.currentRound}/${it.game.totalRounds}" }.orEmpty()
+                )
+            }
+            !ludoBoardState.activeRoomCode.isNullOrBlank() -> com.example.ui.components.GlyphGameSnapshot(
+                hasOngoingMatch = true,
+                gameKind = com.example.ui.components.GlyphGameKind.LUDO,
+                roomCode = ludoBoardState.activeRoomCode.orEmpty(),
+                label = "LUDO MATCH LIVE"
+            )
+            !chessUiState.activeRoomCode.isNullOrBlank() -> com.example.ui.components.GlyphGameSnapshot(
+                hasOngoingMatch = true,
+                gameKind = com.example.ui.components.GlyphGameKind.CHESS,
+                roomCode = chessUiState.activeRoomCode.orEmpty(),
+                label = "CHESS MATCH LIVE"
+            )
+            !dotsUiState.activeRoomCode.isNullOrBlank() -> com.example.ui.components.GlyphGameSnapshot(
+                hasOngoingMatch = true,
+                gameKind = com.example.ui.components.GlyphGameKind.DOTS,
+                roomCode = dotsUiState.activeRoomCode.orEmpty(),
+                label = "DOTS MATCH LIVE"
+            )
+            !snakesUiState.activeRoomCode.isNullOrBlank() -> com.example.ui.components.GlyphGameSnapshot(
+                hasOngoingMatch = true,
+                gameKind = com.example.ui.components.GlyphGameKind.SNAKES,
+                roomCode = snakesUiState.activeRoomCode.orEmpty(),
+                label = "SNAKES MATCH LIVE"
+            )
+            !strikePitchUiState.activeRoomCode.isNullOrBlank() -> com.example.ui.components.GlyphGameSnapshot(
+                hasOngoingMatch = true,
+                gameKind = com.example.ui.components.GlyphGameKind.STRIKE,
+                roomCode = strikePitchUiState.activeRoomCode.orEmpty(),
+                label = "STRIKE PITCH LIVE"
+            )
+            else -> com.example.ui.components.GlyphGameSnapshot(
+                hasOngoingMatch = false,
+                lastPlayedKind = com.example.ui.components.GlyphGameKind.TICTACTOE
+            )
+        }
+    }
+    val glyphVoiceRecSnapshot = remember(glyphVoiceState, glyphRecSession) {
+        com.example.ui.components.GlyphVoiceRecSnapshot(
+            isInVoice = glyphVoiceState.isInVoice,
+            isMuted = glyphVoiceState.isMuted,
+            participantCount = if (glyphVoiceState.isInVoice) glyphVoiceState.remoteAgoraUids.size + 1 else 0,
+            isRecording = glyphRecSession.isRecording,
+            isRecordingPaused = glyphRecSession.isPaused,
+            statusLabel = when {
+                glyphRecSession.isRecording && glyphRecSession.isPaused -> "REC PAUSED"
+                glyphRecSession.isRecording -> "RECORDING LIVE"
+                glyphVoiceState.isInVoice -> "IN VOICE • ${glyphVoiceState.remoteAgoraUids.size + 1} LIVE"
+                else -> "VOICE READY"
+            }
+        )
+    }
+    val glyphUploadSnapshot = remember(uploadState, glyphUpdateAlert) {
+        com.example.ui.components.GlyphUploadSnapshot(
+            isUploading = uploadState.isUploading,
+            progress = uploadState.progress,
+            statusLabel = uploadState.statusLabel,
+            failedError = uploadState.failedError,
+            updateAvailable = glyphUpdateAlert != null,
+            updateLabel = glyphUpdateAlert?.let { "UPDATE v${it.versionName} • TAP" }.orEmpty()
+        )
+    }
+
     LaunchedEffect(isLudoOverlayOpen, snakesUiState.activeRoomCode) {
         com.example.data.AppNotificationManager.setCurrentlyOpenSnakesRoom(
             if (isLudoOverlayOpen) snakesUiState.activeRoomCode else null
@@ -510,6 +635,15 @@ fun MorganWorkspaceScreen(
     LaunchedEffect(isLudoOverlayOpen, strikePitchUiState.activeRoomCode) {
         com.example.data.AppNotificationManager.setCurrentlyOpenStrikeRoom(
             if (isLudoOverlayOpen) strikePitchUiState.activeRoomCode else null
+        )
+    }
+
+    LaunchedEffect(isLudoOverlayOpen, tttUiState.activeRoomCode) {
+        com.example.data.AppNotificationManager.setCurrentlyOpenTicTacToeRoom(
+            if (isLudoOverlayOpen) tttUiState.activeRoomCode else null
+        )
+        ticTacToeViewModel.setCurrentlyOpenRoom(
+            if (isLudoOverlayOpen) tttUiState.activeRoomCode else null
         )
     }
 
@@ -623,6 +757,18 @@ fun MorganWorkspaceScreen(
                 }
                 onDeepLinkConsumed()
             }
+            is com.example.DeepLinkTarget.OpenTicTacToeRoom -> {
+                isAdminPanelOpen = false
+                isCreateGroupOpen = false
+                isGroupInfoOpen = false
+                selectedGameHub = 5
+                isLudoOverlayOpen = true
+                val normalized = target.roomCode.trim().uppercase()
+                if (normalized.isNotBlank() && tttUiState.activeRoomCode != normalized) {
+                    ticTacToeViewModel.joinRoom(normalized, currentUser)
+                }
+                onDeepLinkConsumed()
+            }
             null -> Unit
         }
     }
@@ -648,6 +794,7 @@ fun MorganWorkspaceScreen(
             chessViewModel.ensureRealtimeConnected()
             dotsViewModel.ensureRealtimeConnected()
             strikePitchViewModel.ensureRealtimeConnected()
+            ticTacToeViewModel.ensureRealtimeConnected()
         }
     }
 
@@ -786,6 +933,7 @@ fun MorganWorkspaceScreen(
         val activeSnakesCode = snakesUiState.room?.meta?.roomCode?.trim()?.uppercase()
             ?.takeIf { it.isNotBlank() && snakesUiState.room?.meta?.isSoloBot != true }
         val activeStrikeCode = strikePitchUiState.activeRoomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val activeTttCode = tttUiState.activeRoomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() && !tttUiState.isSoloMode }
         val activeLudoCode = ludoBoardState.activeRoomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val chat = activeChat
         val dmOtherUid = if (chat != null && !chat.isGroup && !chat.isDemoChat) {
@@ -831,6 +979,17 @@ fun MorganWorkspaceScreen(
                 .filter { it.isNotBlank() && it != viewModel.currentUserId }
                 .forEach { uid ->
                     strikePitchViewModel.sendDirectInvite(
+                        targetUid = uid,
+                        fromName = currentUserDisplayName.ifBlank { "Friend" }
+                    )
+                }
+        } else if (chat != null && activeTttCode != null) {
+            val tttMeta = tttUiState.room?.game?.let { "${it.boardSize}×${it.boardSize} · Set of ${it.totalRounds}" }.orEmpty()
+            viewModel.sendTicTacToeInviteToChat(chat.id, activeTttCode, metaLabel = tttMeta)
+            chat.participantIds
+                .filter { it.isNotBlank() && it != viewModel.currentUserId }
+                .forEach { uid ->
+                    ticTacToeViewModel.sendDirectInvite(
                         targetUid = uid,
                         fromName = currentUserDisplayName.ifBlank { "Friend" }
                     )
@@ -1098,6 +1257,8 @@ fun MorganWorkspaceScreen(
                                     onOpenChatLockFlow = { chat, mode -> activePinFlow = Triple(chat, mode, false) },
                                     onToggleShowGlyphStrip = onToggleShowGlyphStrip,
                                     onToggleGlyphAutoCycle = onToggleGlyphAutoCycle,
+                                    onToggleGlyphGreetingOnOpen = onToggleGlyphGreetingOnOpen,
+                                    onToggleGlyphAutoSwitchMode = onToggleGlyphAutoSwitchMode,
                                     selectedTabIndex = activeTab.ordinal,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -1166,6 +1327,7 @@ fun MorganWorkspaceScreen(
                                                         com.example.ui.components.GlyphGameKind.CHESS -> 2
                                                         com.example.ui.components.GlyphGameKind.DOTS -> 3
                                                         com.example.ui.components.GlyphGameKind.STRIKE -> 4
+                                                        com.example.ui.components.GlyphGameKind.TICTACTOE -> 5
                                                         else -> 0
                                                     }
                                                     isLudoOverlayOpen = true
@@ -1175,6 +1337,7 @@ fun MorganWorkspaceScreen(
                                                         com.example.ui.components.GlyphGameKind.CHESS -> chessViewModel.joinRoom(code, profile)
                                                         com.example.ui.components.GlyphGameKind.DOTS -> dotsViewModel.joinRoom(code, profile)
                                                         com.example.ui.components.GlyphGameKind.STRIKE -> strikePitchViewModel.joinRoom(code, profile)
+                                                        com.example.ui.components.GlyphGameKind.TICTACTOE -> ticTacToeViewModel.joinRoom(code, profile)
                                                         else -> ludoViewModel.joinRoom(code, profile?.username.orEmpty(), profile?.displayName.orEmpty(), profile?.photoURL.orEmpty())
                                                     }
                                                 }
@@ -1188,6 +1351,29 @@ fun MorganWorkspaceScreen(
                                     },
                                     onLongPressGlyphItem = { item -> glyphPeekItemKey = item.key },
                                     onDismissGlyphItem = { item -> com.example.ui.components.GlyphDismissStore.dismiss(item.key) },
+                                    glyphGreetingOnOpen = themeSettings.glyphGreetingOnOpen,
+                                    glyphAutoSwitchMode = themeSettings.glyphAutoSwitchMode,
+                                    glyphMediaSnapshot = glyphMediaSnapshot,
+                                    glyphGameSnapshot = glyphGameSnapshot,
+                                    glyphVoiceRecSnapshot = glyphVoiceRecSnapshot,
+                                    glyphUploadSnapshot = glyphUploadSnapshot,
+                                    onGlyphMediaPlayPause = { com.example.data.SoloMusicPlayer.togglePauseResume() },
+                                    onGlyphResumeGame = { snap ->
+                                        selectedGameHub = when (snap.gameKind) {
+                                            com.example.ui.components.GlyphGameKind.SNAKES -> 1
+                                            com.example.ui.components.GlyphGameKind.CHESS -> 2
+                                            com.example.ui.components.GlyphGameKind.DOTS -> 3
+                                            com.example.ui.components.GlyphGameKind.STRIKE -> 4
+                                            com.example.ui.components.GlyphGameKind.TICTACTOE -> 5
+                                            else -> 0
+                                        }
+                                        isLudoOverlayOpen = true
+                                    },
+                                    onGlyphToggleVoiceMute = { com.example.data.VoiceCallManager.toggleMute() },
+                                    onGlyphToggleRecordingPause = { com.example.audio.GameAudioRecorder.togglePause(context) },
+                                    onGlyphStopRecording = { com.example.audio.GameAudioRecorder.stopAndStage(context) },
+                                    onGlyphOpenUpdate = { com.example.data.UpdateManager.openFromNotification() },
+                                    onGlyphOpenQuickHub = { mode, _ -> glyphQuickHubMode = mode },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -1455,6 +1641,7 @@ fun MorganWorkspaceScreen(
                                                             com.example.ui.components.GlyphGameKind.CHESS -> 2
                                                             com.example.ui.components.GlyphGameKind.DOTS -> 3
                                                             com.example.ui.components.GlyphGameKind.STRIKE -> 4
+                                                            com.example.ui.components.GlyphGameKind.TICTACTOE -> 5
                                                             else -> 0
                                                         }
                                                         isLudoOverlayOpen = true
@@ -1464,6 +1651,7 @@ fun MorganWorkspaceScreen(
                                                             com.example.ui.components.GlyphGameKind.CHESS -> chessViewModel.joinRoom(code, profile)
                                                             com.example.ui.components.GlyphGameKind.DOTS -> dotsViewModel.joinRoom(code, profile)
                                                             com.example.ui.components.GlyphGameKind.STRIKE -> strikePitchViewModel.joinRoom(code, profile)
+                                                            com.example.ui.components.GlyphGameKind.TICTACTOE -> ticTacToeViewModel.joinRoom(code, profile)
                                                             else -> ludoViewModel.joinRoom(code, profile?.username.orEmpty(), profile?.displayName.orEmpty(), profile?.photoURL.orEmpty())
                                                         }
                                                     }
@@ -1479,6 +1667,29 @@ fun MorganWorkspaceScreen(
                                         },
                                         onLongPressGlyphItem = { item -> glyphPeekItemKey = item.key },
                                         onDismissGlyphItem = { item -> com.example.ui.components.GlyphDismissStore.dismiss(item.key) },
+                                        glyphGreetingOnOpen = themeSettings.glyphGreetingOnOpen,
+                                        glyphAutoSwitchMode = themeSettings.glyphAutoSwitchMode,
+                                        glyphMediaSnapshot = glyphMediaSnapshot,
+                                        glyphGameSnapshot = glyphGameSnapshot,
+                                        glyphVoiceRecSnapshot = glyphVoiceRecSnapshot,
+                                        glyphUploadSnapshot = glyphUploadSnapshot,
+                                        onGlyphMediaPlayPause = { com.example.data.SoloMusicPlayer.togglePauseResume() },
+                                        onGlyphResumeGame = { snap ->
+                                            selectedGameHub = when (snap.gameKind) {
+                                                com.example.ui.components.GlyphGameKind.SNAKES -> 1
+                                                com.example.ui.components.GlyphGameKind.CHESS -> 2
+                                                com.example.ui.components.GlyphGameKind.DOTS -> 3
+                                                com.example.ui.components.GlyphGameKind.STRIKE -> 4
+                                                com.example.ui.components.GlyphGameKind.TICTACTOE -> 5
+                                                else -> 0
+                                            }
+                                            isLudoOverlayOpen = true
+                                        },
+                                        onGlyphToggleVoiceMute = { com.example.data.VoiceCallManager.toggleMute() },
+                                        onGlyphToggleRecordingPause = { com.example.audio.GameAudioRecorder.togglePause(context) },
+                                        onGlyphStopRecording = { com.example.audio.GameAudioRecorder.stopAndStage(context) },
+                                        onGlyphOpenUpdate = { com.example.data.UpdateManager.openFromNotification() },
+                                        onGlyphOpenQuickHub = { mode, _ -> glyphQuickHubMode = mode },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1591,6 +1802,8 @@ fun MorganWorkspaceScreen(
                                         onOpenChatLockFlow = { chat, mode -> activePinFlow = Triple(chat, mode, false) },
                                         onToggleShowGlyphStrip = onToggleShowGlyphStrip,
                                         onToggleGlyphAutoCycle = onToggleGlyphAutoCycle,
+                                        onToggleGlyphGreetingOnOpen = onToggleGlyphGreetingOnOpen,
+                                        onToggleGlyphAutoSwitchMode = onToggleGlyphAutoSwitchMode,
                                         selectedTabIndex = activeTab.ordinal,
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -1860,6 +2073,7 @@ fun MorganWorkspaceScreen(
             dotsUiState.activeRoomCode != null ||
             strikePitchUiState.activeRoomCode != null ||
             strikePitchLaunchConfig != null ||
+            tttUiState.activeRoomCode != null ||
             inActiveLudoMatch ||
             isSnakesBoardActive
 
@@ -2000,6 +2214,17 @@ fun MorganWorkspaceScreen(
                 },
                 onStrikePitchDismissError = strikePitchViewModel::clearError,
                 onLaunchStrikePitch = { cfg -> strikePitchLaunchConfig = cfg },
+                tttLobbyState = tttLobbyState,
+                onTttSelectBoardSize = ticTacToeViewModel::selectBoardSize,
+                onTttSelectWinLength = ticTacToeViewModel::selectWinLength,
+                onTttSelectSeriesLength = ticTacToeViewModel::selectSeriesLength,
+                onTttSelectFirstTurnMode = ticTacToeViewModel::selectFirstTurnMode,
+                onTttSelectDifficulty = ticTacToeViewModel::selectDifficulty,
+                onTttJoinCodeChanged = ticTacToeViewModel::onJoinCodeChanged,
+                onTttCreateRoom = { ticTacToeViewModel.createRoom(currentUser) },
+                onTttStartSolo = { diff -> ticTacToeViewModel.startSolo(currentUser, diff) },
+                onTttJoinRoom = { code -> ticTacToeViewModel.joinRoom(code, currentUser) },
+                onTttDismissError = ticTacToeViewModel::clearError,
                 onBack = { isLudoOverlayOpen = false },
                 onSelectMaxPlayers = ludoViewModel::selectMaxPlayers,
                 onSelectGameMode = ludoViewModel::selectGameMode,
@@ -2074,13 +2299,53 @@ fun MorganWorkspaceScreen(
             }
             val shownStrikePitchConfig = retainDuringExit(strikePitchLaunchConfig)
             val shownStrikePitchUiState = retainDuringExit(strikePitchUiState)
+            val shownTttUiState = retainDuringExit(tttUiState)
             val shownChessUiState = retainDuringExit(chessUiState)
             val shownDotsUiState = retainDuringExit(dotsUiState)
             val shownLudoBoardState = retainDuringExit(ludoBoardState)
             val shownSnakesUiState = retainDuringExit(snakesUiState)
             val shownInActiveLudoMatch = retainDuringExit(inActiveLudoMatch)
             val shownIsSnakesBoardActive = retainDuringExit(isSnakesBoardActive)
-            if (shownStrikePitchConfig != null) {
+            if (shownTttUiState.activeRoomCode != null) {
+                val safeActorName = currentUserDisplayName.ifBlank { "Player" }
+                com.example.tictactoe.TicTacToeGameScreen(
+                    uiState = shownTttUiState,
+                    currentUserId = viewModel.currentUserId,
+                    currentUserName = safeActorName,
+                    availableChats = allChats,
+                    directoryUsers = directoryUsers,
+                    onCellTap = ticTacToeViewModel::tapCell,
+                    onAdvanceRound = ticTacToeViewModel::advanceRound,
+                    onRematchSeries = ticTacToeViewModel::rematchSeries,
+                    onUpdateHostConfig = ticTacToeViewModel::updateHostConfig,
+                    onSwapSides = ticTacToeViewModel::swapSides,
+                    onUpdatePlayerColor = ticTacToeViewModel::updatePlayerColor,
+                    onStartMatch = ticTacToeViewModel::startMatch,
+                    onOfferDraw = { ticTacToeViewModel.sendOfferDraw(safeActorName) },
+                    onOfferResign = { ticTacToeViewModel.sendOfferResign(safeActorName) },
+                    onCancelOffer = ticTacToeViewModel::cancelOffer,
+                    onRespondOffer = { accept -> ticTacToeViewModel.respondToOffer(safeActorName, accept) },
+                    onSendChatMessage = { text, stickerId ->
+                        ticTacToeViewModel.sendChatMessage(safeActorName, text, stickerId)
+                    },
+                    onSendReaction = ticTacToeViewModel::sendReaction,
+                    onSendDirectInvite = { targetUid ->
+                        ticTacToeViewModel.sendDirectInvite(targetUid, safeActorName)
+                    },
+                    onSendInviteToChat = { chatId, roomCode, metaLabel ->
+                        viewModel.sendTicTacToeInviteToChat(chatId, roomCode, metaLabel = metaLabel)
+                        val targetChat = allChats.firstOrNull { it.id == chatId }
+                        targetChat?.participantIds
+                            ?.filter { it.isNotBlank() && it != viewModel.currentUserId }
+                            ?.forEach { uid ->
+                                ticTacToeViewModel.sendDirectInvite(uid, safeActorName)
+                            }
+                    },
+                    onLeaveRoom = { ticTacToeViewModel.leaveOrCloseRoom() },
+                    onMinimizeToChat = { isLudoOverlayOpen = false },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (shownStrikePitchConfig != null) {
                 com.example.strikepitch.StrikePitchGameScreen(
                     launchConfig = shownStrikePitchConfig,
                     onExit = { strikePitchLaunchConfig = null },
@@ -3002,6 +3267,19 @@ fun MorganWorkspaceScreen(
                             }
                         }
                     }
+                    com.example.data.InAppBannerKind.TICTACTOE_INVITE -> {
+                        val code = item.roomCode.orEmpty().trim().uppercase()
+                        if (code.isNotBlank()) {
+                            isAdminPanelOpen = false
+                            isCreateGroupOpen = false
+                            isGroupInfoOpen = false
+                            selectedGameHub = 5
+                            isLudoOverlayOpen = true
+                            if (tttUiState.activeRoomCode != code) {
+                                ticTacToeViewModel.joinRoom(code, currentUser)
+                            }
+                        }
+                    }
                 }
             },
             onDismiss = { bannerId ->
@@ -3037,6 +3315,7 @@ fun MorganWorkspaceScreen(
                                         com.example.ui.components.GlyphGameKind.CHESS -> 2
                                         com.example.ui.components.GlyphGameKind.DOTS -> 3
                                         com.example.ui.components.GlyphGameKind.STRIKE -> 4
+                                        com.example.ui.components.GlyphGameKind.TICTACTOE -> 5
                                         else -> 0
                                     }
                                     isLudoOverlayOpen = true
@@ -3046,6 +3325,7 @@ fun MorganWorkspaceScreen(
                                         com.example.ui.components.GlyphGameKind.CHESS -> chessViewModel.joinRoom(code, profile)
                                         com.example.ui.components.GlyphGameKind.DOTS -> dotsViewModel.joinRoom(code, profile)
                                         com.example.ui.components.GlyphGameKind.STRIKE -> strikePitchViewModel.joinRoom(code, profile)
+                                        com.example.ui.components.GlyphGameKind.TICTACTOE -> ticTacToeViewModel.joinRoom(code, profile)
                                         else -> ludoViewModel.joinRoom(code, profile?.username.orEmpty(), profile?.displayName.orEmpty(), profile?.photoURL.orEmpty())
                                     }
                                 }
@@ -3075,6 +3355,105 @@ fun MorganWorkspaceScreen(
             } else {
                 glyphPeekItemKey = null
             }
+        }
+
+        val hubMode = glyphQuickHubMode
+        if (hubMode != null) {
+            val activeAlert = glyphItems.firstOrNull() ?: com.example.ui.components.GlyphNotificationItem(
+                key = "idle",
+                eyebrow = "MORGAN • ONLINE",
+                headline = "ALL CLEAR",
+                pattern = com.example.ui.components.GlyphPattern.IDLE,
+                actionTarget = com.example.ui.components.GlyphActionTarget.NONE,
+                canMarkRead = false
+            )
+            com.example.ui.components.GlyphQuickHubSheet(
+                alertItem = activeAlert,
+                initialMode = hubMode,
+                totalAlertCount = glyphItems.size,
+                mediaSnapshot = glyphMediaSnapshot,
+                gameSnapshot = glyphGameSnapshot,
+                voiceRecSnapshot = glyphVoiceRecSnapshot,
+                uploadSnapshot = glyphUploadSnapshot,
+                onSelectMode = { glyphQuickHubMode = it },
+                onOpen = { target ->
+                    glyphQuickHubMode = null
+                    when (target.actionTarget) {
+                        com.example.ui.components.GlyphActionTarget.OPEN_CHAT -> {
+                            val cid = target.chatId.orEmpty()
+                            if (cid.isNotBlank()) handleSelectChatDebounced(cid)
+                        }
+                        com.example.ui.components.GlyphActionTarget.JOIN_ROOM -> {
+                            val code = target.roomCode.orEmpty().trim().uppercase()
+                            if (code.isNotBlank()) {
+                                selectedGameHub = when (target.gameKind) {
+                                    com.example.ui.components.GlyphGameKind.SNAKES -> 1
+                                    com.example.ui.components.GlyphGameKind.CHESS -> 2
+                                    com.example.ui.components.GlyphGameKind.DOTS -> 3
+                                    com.example.ui.components.GlyphGameKind.STRIKE -> 4
+                                    com.example.ui.components.GlyphGameKind.TICTACTOE -> 5
+                                    else -> 0
+                                }
+                                isLudoOverlayOpen = true
+                            }
+                        }
+                        com.example.ui.components.GlyphActionTarget.OPEN_UPDATE -> {
+                            com.example.data.UpdateManager.openFromNotification()
+                        }
+                        else -> Unit
+                    }
+                },
+                onMarkRead = { target ->
+                    if (!target.isLocked && target.canMarkRead) {
+                        val cid = target.chatId.orEmpty()
+                        if (cid.isNotBlank()) viewModel.markChatRoomRead(cid)
+                    }
+                },
+                onDismissAlert = { target ->
+                    com.example.ui.components.GlyphDismissStore.dismiss(target.key)
+                },
+                onMediaPlayPause = { com.example.data.SoloMusicPlayer.togglePauseResume() },
+                onToggleVoiceMute = { com.example.data.VoiceCallManager.toggleMute() },
+                onToggleRecordingPause = { com.example.audio.GameAudioRecorder.togglePause(context) },
+                onStopRecording = { com.example.audio.GameAudioRecorder.stopAndStage(context) },
+                onOpenGames = {
+                    glyphQuickHubMode = null
+                    isLudoOverlayOpen = true
+                },
+                onResumeGame = { snap ->
+                    glyphQuickHubMode = null
+                    selectedGameHub = when (snap.gameKind) {
+                        com.example.ui.components.GlyphGameKind.SNAKES -> 1
+                        com.example.ui.components.GlyphGameKind.CHESS -> 2
+                        com.example.ui.components.GlyphGameKind.DOTS -> 3
+                        com.example.ui.components.GlyphGameKind.STRIKE -> 4
+                        com.example.ui.components.GlyphGameKind.TICTACTOE -> 5
+                        else -> 0
+                    }
+                    isLudoOverlayOpen = true
+                },
+                onOpenUpdate = {
+                    glyphQuickHubMode = null
+                    com.example.data.UpdateManager.openFromNotification()
+                },
+                onNewChat = {
+                    glyphQuickHubMode = null
+                    viewModel.openNewChatModal()
+                },
+                onJoinCode = {
+                    glyphQuickHubMode = null
+                    isLudoOverlayOpen = true
+                },
+                onToggleTheme = {
+                    val flipped = if (themeSettings.themeMode == ThemeMode.NOTHING_LIGHT) {
+                        ThemeMode.NOTHING
+                    } else {
+                        ThemeMode.NOTHING_LIGHT
+                    }
+                    handleSelectThemeMode(flipped)
+                },
+                onDismissSheet = { glyphQuickHubMode = null }
+            )
         }
 
         SnackbarHost(

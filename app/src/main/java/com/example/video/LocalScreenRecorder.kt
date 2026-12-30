@@ -633,16 +633,18 @@ object LocalScreenRecorder {
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
-            resolver.openOutputStream(uri)?.use { out ->
-                sourceFile.inputStream().use { input -> input.copyTo(out) }
-            } ?: run {
-                resolver.delete(uri, null, null)
-                return@runCatching false
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    sourceFile.inputStream().use { input -> input.copyTo(out) }
+                } ?: error("Could not open MediaStore video stream")
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
             }
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            true
         }.onFailure { err ->
             Log.w(TAG, "MediaStore video export failed", err)
         }.getOrDefault(false)

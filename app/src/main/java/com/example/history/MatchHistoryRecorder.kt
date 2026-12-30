@@ -442,4 +442,148 @@ object MatchHistoryRecorder {
                 .onFailure { Log.w(TAG, "Strike Pitch history save skipped: ${it.message}") }
         }
     }
+
+    /**
+     * Persists a finished Tic Tac Toe series once to Firestore `matchHistory/{matchId}`
+     * and returns the deterministic `matchId` immediately so the UI can open
+     * `MatchDetailAnalysisScreen` directly.
+     */
+    fun saveTicTacToeFinish(
+        roomCode: String,
+        isSolo: Boolean,
+        state: com.example.tictactoe.TicTacToeSeriesState,
+        xDisplayName: String,
+        xUsername: String = "",
+        xPhotoUrl: String = "",
+        oDisplayName: String,
+        oUsername: String = "",
+        oPhotoUrl: String = "",
+        resultReason: String = "",
+        startedAtMs: Long = 0L,
+        rematchNonce: Long = 0L,
+        savedByUid: String = ""
+    ): String {
+        val nowMs = System.currentTimeMillis()
+        val safeStarted = startedAtMs.takeIf { it > 0L } ?: (nowMs - (state.roundHistory.size * 18_000L)).coerceAtLeast(0L)
+        val cleanCode = roomCode.trim().uppercase().removePrefix("TTT_").ifBlank { if (isSolo) "SOLO" else "ONLINE" }
+        val roomKey = if (isSolo) {
+            "ttt_solo_${savedByUid.take(8).ifBlank { "p1" }}_$rematchNonce"
+        } else {
+            "TTT_${cleanCode}_$rematchNonce"
+        }
+        val summary = com.example.tictactoe.TicTacToeEngine.computeSeriesSummary(state)
+        val xIsWinner = !summary.isTied && summary.winnerSymbol == "X"
+        val oIsWinner = !summary.isTied && summary.winnerSymbol == "O"
+        val players = listOf(
+            MatchPlayerEntry(
+                uid = state.xUid.ifBlank { "ttt_x" },
+                displayName = xDisplayName.ifBlank { "Player X" },
+                username = xUsername,
+                photoUrl = xPhotoUrl,
+                seat = 0,
+                colorHex = state.xColorHex,
+                rank = if (xIsWinner || summary.isTied) 1 else 2,
+                score = state.xWins,
+                isBot = state.xUid.startsWith("bot_"),
+                isWinner = xIsWinner,
+                stats = mapOf(
+                    "longestStreak" to summary.longestXStreak.toLong(),
+                    "draws" to state.draws.toLong()
+                )
+            ),
+            MatchPlayerEntry(
+                uid = state.oUid.ifBlank { "ttt_o" },
+                displayName = oDisplayName.ifBlank { "Player O" },
+                username = oUsername,
+                photoUrl = oPhotoUrl,
+                seat = 1,
+                colorHex = state.oColorHex,
+                rank = if (oIsWinner || summary.isTied) 1 else 2,
+                score = state.oWins,
+                isBot = state.oUid.startsWith("bot_"),
+                isWinner = oIsWinner,
+                stats = mapOf(
+                    "longestStreak" to summary.longestOStreak.toLong(),
+                    "draws" to state.draws.toLong()
+                )
+            )
+        )
+        val events = state.roundHistory.sortedBy { it.round }.mapIndexed { idx, r ->
+            val wUpper = r.winner.uppercase()
+            val actorUid = when (wUpper) {
+                "X" -> state.xUid
+                "O" -> state.oUid
+                else -> ""
+            }
+            val actorName = when (wUpper) {
+                "X" -> xDisplayName.ifBlank { "X" }
+                "O" -> oDisplayName.ifBlank { "O" }
+                else -> "Draw"
+            }
+            val evType = when (wUpper) {
+                "X" -> "ROUND_WIN_X"
+                "O" -> "ROUND_WIN_O"
+                else -> "ROUND_DRAW"
+            }
+            val desc = when (wUpper) {
+                "X", "O" -> "Round ${r.round}: $actorName ($wUpper) won in ${r.moves} moves (starter: ${r.starter})"
+                else -> "Round ${r.round}: Draw after ${r.moves} moves (starter: ${r.starter})"
+            }
+            MatchReplayEvent(
+                seq = idx + 1,
+                tsOffsetMs = (idx + 1) * 15_000L,
+                actorUid = actorUid,
+                actorName = actorName,
+                type = evType,
+                summary = desc,
+                isKeyMoment = (wUpper == "X" || wUpper == "O") &&
+                    (r.round == summary.clutchDeciderRound || (summary.quickestWinMoves > 0 && r.moves == summary.quickestWinMoves)),
+                scoreDelta = when (wUpper) {
+                    "X" -> 1
+                    "O" -> -1
+                    else -> 0
+                }
+            )
+        }
+        val finalReason = resultReason.ifBlank {
+            when (state.phase) {
+                com.example.tictactoe.TicTacToePhase.DRAW -> "Series Drawn (Agreed)"
+                com.example.tictactoe.TicTacToePhase.RESIGNED -> "Resignation (Accepted)"
+                else -> if (summary.isTied) "Tied Series" else "Series Complete (${state.xWins}–${state.oWins})"
+            }
+        }
+        val record = MatchAnalyzer.analyzeTicTacToe(
+            roomId = roomKey,
+            roomCode = cleanCode,
+            mode = if (isSolo) MatchMode.SOLO else MatchMode.ONLINE,
+            startedAtMs = safeStarted,
+            endedAtMs = nowMs,
+            players = players,
+            winnerUid = summary.winnerUid,
+            isDraw = summary.isTied,
+            resultReason = finalReason,
+            events = events,
+            xWins = state.xWins,
+            oWins = state.oWins,
+            draws = state.draws,
+            totalRounds = state.totalRounds,
+            boardSize = state.boardSize,
+            winLength = state.winLength,
+            longestXStreak = summary.longestXStreak,
+            longestOStreak = summary.longestOStreak,
+            quickestWinMoves = summary.quickestWinMoves,
+            quickestWinSymbol = summary.quickestWinSymbol,
+            xOpenerWinRatePct = summary.xOpenerWinRatePct,
+            oOpenerWinRatePct = summary.oOpenerWinRatePct,
+            clutchDeciderRound = summary.clutchDeciderRound,
+            leadChanges = summary.leadChanges,
+            configLabel = "${state.boardSize}×${state.boardSize} (${state.winLength}-in-row) • ${state.totalRounds} Rd",
+            savedByUid = savedByUid
+        )
+        scope.launch {
+            MatchHistoryRepository.saveMatchOnce(record, events)
+                .onFailure { Log.w(TAG, "Tic Tac Toe history save skipped: ${it.message}") }
+        }
+        return record.matchId
+    }
 }

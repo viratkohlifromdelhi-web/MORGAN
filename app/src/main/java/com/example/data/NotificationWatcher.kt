@@ -802,6 +802,16 @@ object NotificationWatcher {
                         title = "⚽ Strike Pitch Invite from $fromName",
                         body = "Jump straight into room #$roomCode ($stadiumLabel)"
                     )
+                } else if (gameType == "TICTACTOE") {
+                    val boardSize = ((snapshot.child("boardSize").value as? Number)?.toInt() ?: 3).let {
+                        if (it == 5) 5 else 3
+                    }
+                    val totalRounds = ((snapshot.child("totalRounds").value as? Number)?.toInt() ?: 10).coerceAtLeast(1)
+                    AppNotificationManager.showTicTacToeRoomNotification(
+                        roomCode = roomCode,
+                        title = "✕○ Tic Tac Toe Invite from $fromName",
+                        body = "Jump straight into room #$roomCode (${boardSize}×${boardSize} · Set of $totalRounds)"
+                    )
                 } else {
                     val gridRaw = (snapshot.child("gridSize").value as? String)?.trim().orEmpty()
                     val gridLabel = com.example.dots.DotsGridSize.fromWire(gridRaw).label

@@ -28,7 +28,8 @@ enum class ChatPreviewBadgeKind {
     LUDO,
     SNAKES,
     CHESS,
-    DOTS
+    DOTS,
+    TICTACTOE
 }
 
 @Immutable
@@ -691,6 +692,9 @@ object UiDisplayModelMapper {
             lower.contains("join my dots") ||
                 lower.contains("dots & boxes room") ||
                 lower.contains("invited you to dots") -> ChatPreviewBadgeKind.DOTS
+            lower.contains("join my tic tac toe") ||
+                lower.contains("tic tac toe room") ||
+                lower.contains("invited you to tic tac toe") -> ChatPreviewBadgeKind.TICTACTOE
             else -> null
         }
 

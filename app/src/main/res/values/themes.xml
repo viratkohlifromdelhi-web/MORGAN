@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <color name="espresso_splash_canvas">#FF0C111B</color>
+    <!-- Ceramic matte canvas matching default White Nothing OS (no dark cold-start flash). -->
+    <color name="espresso_splash_canvas">#FFF3F3EE</color>
 
     <style name="Theme.Morgan" parent="android:Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">@color/espresso_splash_canvas</item>
         <item name="android:statusBarColor">@color/espresso_splash_canvas</item>
         <item name="android:navigationBarColor">@color/espresso_splash_canvas</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 
     <style name="Theme.MyApplication" parent="Theme.Morgan" />

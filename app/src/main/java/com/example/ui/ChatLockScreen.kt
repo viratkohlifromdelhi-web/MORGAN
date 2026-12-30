@@ -425,12 +425,14 @@ fun ChatLockScreen(
         label = "vault_state_accent"
     )
 
-    val subtleBackdropBrush = Brush.radialGradient(
-        colors = listOf(
-            stateAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f),
-            vaultBg.copy(alpha = 0.0f)
+    val subtleBackdropBrush = remember(stateAccent, vaultBg, colors.isDark) {
+        Brush.radialGradient(
+            colors = listOf(
+                stateAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f),
+                vaultBg.copy(alpha = 0.0f)
+            )
         )
-    )
+    }
 
     Box(
         modifier = modifier

@@ -62,12 +62,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.FeedbackManager
 import com.example.data.GifItem
 import com.example.data.GifRepository
@@ -407,7 +411,11 @@ fun GifStickerSheet(
                                 .fillMaxWidth()
                                 .heightIn(min = 310.dp, max = 420.dp)
                         ) {
-                            items(SHIMMER_ASPECT_RATIOS.size) { index ->
+                            items(
+                                count = SHIMMER_ASPECT_RATIOS.size,
+                                key = { index -> "gif_shimmer_$index" },
+                                contentType = { "gif_shimmer" }
+                            ) { index ->
                                 val shimmer = rememberShimmerModifier()
                                 Box(
                                     modifier = Modifier
@@ -496,6 +504,9 @@ fun GifStickerSheet(
                     }
 
                     else -> {
+                        val gifContext = LocalContext.current
+                        val gifDensity = LocalDensity.current
+                        val cellWidthPx = remember(gifDensity) { with(gifDensity) { 184.dp.roundToPx() } }
                         // Gap-free 2-Column Staggered Masonry Wall using each GIF's real aspectRatio (0.65f..1.8f)
                         LazyVerticalStaggeredGrid(
                             columns = StaggeredGridCells.Fixed(2),
@@ -507,9 +518,23 @@ fun GifStickerSheet(
                                 .heightIn(min = 310.dp, max = 420.dp)
                                 .testTag("gif_remote_grid")
                         ) {
-                            items(state.items, key = { it.id }) { gif ->
+                            items(
+                                items = state.items,
+                                key = { it.id },
+                                contentType = { "gif_item" }
+                            ) { gif ->
                                 val cardShape = RoundedCornerShape(14.dp)
                                 val clampedRatio = gif.aspectRatio.coerceIn(0.65f, 1.8f)
+                                val previewUrl = gif.previewUrl.ifBlank { gif.url }
+                                val cellHeightPx = (cellWidthPx / clampedRatio).toInt().coerceIn(120, 420)
+                                val gifRequest = remember(gifContext, previewUrl, cellWidthPx, cellHeightPx) {
+                                    ImageRequest.Builder(gifContext)
+                                        .data(previewUrl)
+                                        .size(cellWidthPx, cellHeightPx)
+                                        .precision(Precision.INEXACT)
+                                        .crossfade(false)
+                                        .build()
+                                }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -522,21 +547,12 @@ fun GifStickerSheet(
                                         }
                                         .testTag("gif_grid_item_${gif.id}")
                                 ) {
-                                    SubcomposeAsyncImage(
-                                        model = gif.previewUrl.ifBlank { gif.url },
+                                    AsyncImage(
+                                        model = gifRequest,
                                         imageLoader = gifImageLoader,
                                         contentDescription = gif.title.ifBlank { "Animated GIF" },
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                        loading = {
-                                            val shimmer = rememberShimmerModifier()
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(sheetElevated)
-                                                    .then(shimmer)
-                                            )
-                                        }
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }
@@ -617,7 +633,11 @@ fun GifStickerSheet(
                             .fillMaxWidth()
                             .heightIn(min = 280.dp, max = 390.dp)
                     ) {
-                        items(filteredStickers, key = { it.id }) { sticker ->
+                        items(
+                            items = filteredStickers,
+                            key = { it.id },
+                            contentType = { "kinetic_sticker" }
+                        ) { sticker ->
                             KineticStickerCard(
                                 sticker = sticker,
                                 compact = true,

@@ -12,7 +12,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,7 +62,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -83,6 +84,7 @@ import kotlinx.coroutines.launch
  * - Upload progress and failed-upload Retry overlay are driven exclusively by caller-provided
  *   isolated state so `HomeScreen` never re-renders during uploads.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoNoteBubble(
     message: ChatMessage,
@@ -188,33 +190,33 @@ fun VideoNoteBubble(
         Box(
             modifier = Modifier
                 .size(bubbleSize)
-                .pointerInput(message.id, isExpanded, uploadFailed) {
-                    detectTapGestures(
-                        onLongPress = { onLongPress() },
-                        onTap = {
-                            if (uploadFailed) {
-                                onRetryUpload?.invoke()
-                            } else if (!isExpanded) {
-                                onToggleExpand()
-                            } else {
-                                val player = VideoNotePlayerPool.getPlayer(message.id)
-                                if (player != null) {
-                                    if (player.isPlaying) {
-                                        player.pause()
-                                        isPausedByUser = true
-                                        showCenterControl = true
-                                    } else {
-                                        player.play()
-                                        isPausedByUser = false
-                                        showCenterControl = false
-                                    }
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onLongClick = { onLongPress() },
+                    onClick = {
+                        if (uploadFailed) {
+                            onRetryUpload?.invoke()
+                        } else if (!isExpanded) {
+                            onToggleExpand()
+                        } else {
+                            val player = VideoNotePlayerPool.getPlayer(message.id)
+                            if (player != null) {
+                                if (player.isPlaying) {
+                                    player.pause()
+                                    isPausedByUser = true
+                                    showCenterControl = true
                                 } else {
-                                    onToggleExpand()
+                                    player.play()
+                                    isPausedByUser = false
+                                    showCenterControl = false
                                 }
+                            } else {
+                                onToggleExpand()
                             }
                         }
-                    )
-                },
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             // Circular video & poster frame
@@ -243,6 +245,9 @@ fun VideoNoteBubble(
                         factory = { ctx ->
                             TextureView(ctx).apply {
                                 isOpaque = false
+                                isClickable = false
+                                isFocusable = false
+                                setOnTouchListener { _, _ -> false }
                                 textureViewRef = this
                             }
                         },

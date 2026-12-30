@@ -308,6 +308,7 @@ private fun KeyAnalysisTabContent(
                                 Text(
                                     text = when (match.gameEnum) {
                                         MatchGameType.CHESS -> if (player.isWinner) "Winner" else if (match.isDraw) "Draw" else "—"
+                                        MatchGameType.TICTACTOE -> "${player.score} win${if (player.score == 1) "" else "s"}"
                                         else -> "${player.score} pts"
                                     },
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
@@ -471,15 +472,15 @@ private fun KeyAnalysisTabContent(
                     )
                 }
             }
-            if ((match.gameEnum == MatchGameType.DOTS || match.gameEnum == MatchGameType.STRIKE) &&
+            if ((match.gameEnum == MatchGameType.DOTS || match.gameEnum == MatchGameType.STRIKE || match.gameEnum == MatchGameType.TICTACTOE) &&
                 match.scoreDiffCurve.size >= 2
             ) {
                 item {
                     SignedAdvantageCurveChart(
                         curve = match.scoreDiffCurve,
-                        title = "Score Differential",
-                        positiveLabel = match.players.firstOrNull()?.labelName ?: "Player 1",
-                        negativeLabel = match.players.getOrNull(1)?.labelName ?: "Opponent"
+                        title = if (match.gameEnum == MatchGameType.TICTACTOE) "Series Lead Curve (X − O)" else "Score Differential",
+                        positiveLabel = if (match.gameEnum == MatchGameType.TICTACTOE) "X ahead" else match.players.firstOrNull()?.labelName ?: "Player 1",
+                        negativeLabel = if (match.gameEnum == MatchGameType.TICTACTOE) "O ahead" else match.players.getOrNull(1)?.labelName ?: "Opponent"
                     )
                 }
             }

@@ -636,7 +636,8 @@ fun MusicVaultTab(
             ) {
                 itemsIndexed(
                     items = filteredTracks,
-                    key = { _, it -> it.id }
+                    key = { _, it -> it.id },
+                    contentType = { _, _ -> "vault_track_row" }
                 ) { index, track ->
                     val isCurrentVoice = isInActiveVoice && (
                         localDj.activeTrack?.id == track.id ||

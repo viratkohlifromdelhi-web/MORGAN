@@ -4254,26 +4254,61 @@ class ChatRepository(
         }
     }
 
-    suspend fun fetchChatMediaMessages(chatId: String, limit: Long = 60L): List<ChatMessage> = withContext(Dispatchers.IO) {
+    private fun isVisualSharedMediaMessage(msg: ChatMessage): Boolean {
+        if (msg.isDeletedEffective) return false
+        return when (msg.messageType) {
+            MessageType.IMAGE, MessageType.VIDEO, MessageType.VIDEO_NOTE -> msg.resolvedMediaItems().isNotEmpty()
+            MessageType.TEXT -> msg.mediaItems.any { it.url.isNotBlank() }
+            else -> false
+        }
+    }
+
+    suspend fun fetchChatMediaMessages(chatId: String, limit: Long = 300L): List<ChatMessage> = withContext(Dispatchers.IO) {
         val cleanChatId = chatId.trim()
         if (cleanChatId.isBlank()) return@withContext emptyList()
+        val targetMediaCount = limit.toInt().coerceIn(30, 500)
         val cached = AppPreloader.cachedMessagesByChatId.value[cleanChatId]
             .orEmpty()
-            .filter { !it.isDeletedEffective && (it.messageType == MessageType.IMAGE || it.messageType == MessageType.VIDEO || it.resolvedMediaItems().isNotEmpty()) }
+            .filter(::isVisualSharedMediaMessage)
+        val remoteCollected = ArrayList<ChatMessage>(minOf(targetMediaCount, 128))
+        runCatching {
+            val pageSize = 100L
+            val maxPages = 15 // Scans up to 1,500 newest messages using automatic single-field createdAt index
+            var lastDoc: DocumentSnapshot? = null
+            var pagesScanned = 0
+            while (pagesScanned < maxPages && remoteCollected.size < targetMediaCount) {
+                var query: Query = db.collection("chats")
+                    .document(cleanChatId)
+                    .collection("messages")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(pageSize)
+                if (lastDoc != null) {
+                    query = query.startAfter(lastDoc)
+                }
+                val snap = query.get().await()
+                if (snap.isEmpty) break
+                for (doc in snap.documents) {
+                    val msg = runCatching { doc.toChatMessage() }.getOrNull() ?: continue
+                    if (isVisualSharedMediaMessage(msg)) {
+                        remoteCollected.add(msg)
+                        if (remoteCollected.size >= targetMediaCount) break
+                    }
+                }
+                if (snap.size() < pageSize) break
+                lastDoc = snap.documents.lastOrNull()
+                pagesScanned++
+            }
+        }
+        val mergedById = LinkedHashMap<String, ChatMessage>()
+        remoteCollected.forEach { if (it.id.isNotBlank()) mergedById[it.id] = it }
+        cached.forEach { msg ->
+            if (msg.id.isNotBlank() && !mergedById.containsKey(msg.id)) {
+                mergedById[msg.id] = msg
+            }
+        }
+        mergedById.values
             .sortedByDescending { it.serverTimestampMs }
-        val remote = runCatching {
-            val snap = db.collection("chats")
-                .document(cleanChatId)
-                .collection("messages")
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(limit)
-                .get()
-                .await()
-            snap.documents
-                .mapNotNull { runCatching { it.toChatMessage() }.getOrNull() }
-                .filter { !it.isDeletedEffective && (it.messageType == MessageType.IMAGE || it.messageType == MessageType.VIDEO || it.resolvedMediaItems().isNotEmpty()) }
-        }.getOrDefault(emptyList())
-        if (remote.isNotEmpty()) remote else cached
+            .take(targetMediaCount)
     }
 
     suspend fun fetchUsersByIds(uids: List<String>): List<UserProfile> = withContext(Dispatchers.IO) {

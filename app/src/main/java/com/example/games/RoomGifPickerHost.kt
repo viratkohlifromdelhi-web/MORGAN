@@ -124,20 +124,37 @@ private suspend fun uploadRoomGif(
     chatId: String,
     uri: Uri
 ): String? = withContext(Dispatchers.IO) {
-    val bytes = runCatching {
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            val raw = stream.readBytes()
-            if (raw.isEmpty() || raw.size > 8 * 1024 * 1024) null else raw
-        }
-    }.getOrNull() ?: return@withContext null
-
+    val maxBytes = 8L * 1024L * 1024L
     val safeChatId = chatId.ifBlank { "game_room_chat" }
         .replace(Regex("[^a-zA-Z0-9_-]"), "_")
-    storageService.uploadMedia(
-        chatId = safeChatId,
-        fileName = "room_gif_${System.currentTimeMillis()}.gif",
-        contentType = "image/gif",
-        bytes = bytes,
-        preferHeavyStorage = false
-    ).getOrNull()?.publicUrl
+    val fileName = "room_gif_${System.currentTimeMillis()}.gif"
+    val tempFile = java.io.File(context.cacheDir, "tmp_$fileName")
+    try {
+        val copiedBytes = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                tempFile.outputStream().use { out ->
+                    val buffer = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) return@use -1L
+                        out.write(buffer, 0, read)
+                    }
+                    total
+                }
+            } ?: -1L
+        }.getOrDefault(-1L)
+        if (copiedBytes <= 0L) return@withContext null
+
+        storageService.uploadFileStream(
+            chatId = safeChatId,
+            objectPath = "chats/$safeChatId/$fileName",
+            file = tempFile,
+            contentType = "image/gif"
+        ).getOrNull()?.publicUrl
+    } finally {
+        runCatching { if (tempFile.exists()) tempFile.delete() }
+    }
 }

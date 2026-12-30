@@ -13,9 +13,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -52,10 +54,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
@@ -84,6 +89,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -94,11 +100,16 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,10 +119,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.FeedbackManager
 import com.example.ui.components.DockedTypingIndicatorPill
 import com.example.ui.components.KineticStickerCard
 import com.example.ui.components.KineticStickerPack
+import com.example.ui.components.MessageActionPopup
+import com.example.ui.components.MessagePopupAction
 import com.example.ui.components.ScrollToBottomActionCluster
 import com.example.ui.components.UnreadMessagePreview
 import com.example.ui.components.distanceFromBottomPxReversed
@@ -119,6 +134,7 @@ import com.example.ui.components.rememberMorganGifImageLoader
 import com.example.ui.components.scrollToTrueBottomReversed
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.NothingLightTokens
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.withTabularDigits
 import java.text.SimpleDateFormat
@@ -189,6 +205,9 @@ fun ModernRoomChatSheet(
     replyTargetSnippet: String? = null,
     onCancelReply: (() -> Unit)? = null,
     onMessageTapForReply: ((ModernRoomChatMessage) -> Unit)? = null,
+    onReactMessage: ((ModernRoomChatMessage, String) -> Unit)? = null,
+    onDeleteMessage: ((ModernRoomChatMessage) -> Unit)? = null,
+    onSaveMedia: ((ModernRoomChatMessage) -> Unit)? = null,
     onSendMessage: (text: String) -> Unit,
     onSendGif: ((urlOrSticker: String) -> Unit)? = null,
     gifUploadChatId: String = "game_room_chat",
@@ -199,6 +218,7 @@ fun ModernRoomChatSheet(
     val colors = MorganTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val clipboardManager = LocalClipboardManager.current
     val view = LocalView.current
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
@@ -213,6 +233,15 @@ fun ModernRoomChatSheet(
     var draft by remember { mutableStateOf("") }
     var showQuickTray by remember { mutableStateOf(false) }
     var showGifPicker by remember { mutableStateOf(false) }
+    var actionTarget by remember(sheetTestTag) { mutableStateOf<Pair<ModernRoomChatMessage, Rect?>?>(null) }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling && actionTarget != null) {
+                actionTarget = null
+            }
+        }
+    }
 
     val isImeVisible = WindowInsets.isImeVisible
     val ime = WindowInsets.ime
@@ -434,9 +463,7 @@ fun ModernRoomChatSheet(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = { dismissClean() }
-            )
-            .safeCutoutTopPadding(extraTop = 8.dp)
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+            ),
         contentAlignment = Alignment.BottomCenter
     ) {
         Surface(
@@ -445,6 +472,8 @@ fun ModernRoomChatSheet(
             border = BorderStroke(1.dp, topHighlight),
             shadowElevation = 22.dp,
             modifier = Modifier
+                .safeCutoutTopPadding(extraTop = 8.dp)
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .fillMaxWidth()
                 .widthIn(max = 580.dp)
                 .fillMaxHeight(if (isImeVisible) 0.94f else 0.62f)
@@ -635,7 +664,8 @@ fun ModernRoomChatSheet(
                         ) {
                             itemsIndexed(
                                 items = presenceSnapshot.members,
-                                key = { _, m -> "presence_${m.uid}" }
+                                key = { _, m -> "presence_${m.uid}" },
+                                contentType = { _, _ -> "presence_member" }
                             ) { _, member ->
                                 val ringColor = parseAccentColor(member.colorHex, emeraldTint)
                                 Surface(
@@ -740,7 +770,8 @@ fun ModernRoomChatSheet(
                         ) {
                             itemsIndexed(
                                 items = orderedReversed,
-                                key = { idx, m -> m.id.ifBlank { "msg_$idx" } }
+                                key = { idx, m -> m.id.ifBlank { "msg_$idx" } },
+                                contentType = { _, m -> if (m.isSystem) "room_system" else "room_bubble" }
                             ) { idx, msg ->
                                 // In reverseLayout: index+1 is OLDER (above), index-1 is NEWER (below)
                                 val older = orderedReversed.getOrNull(idx + 1)
@@ -789,7 +820,11 @@ fun ModernRoomChatSheet(
                                             isMine = isMine,
                                             showHeaderAndAvatar = !sameAsOlder,
                                             isGroupedBelow = sameAsNewer,
-                                            onTapReply = onMessageTapForReply
+                                            isSelectedForMenu = actionTarget?.first?.id == msg.id,
+                                            onTapReply = onMessageTapForReply,
+                                            onLongPress = { targetMsg, bounds ->
+                                                actionTarget = targetMsg to bounds
+                                            }
                                         )
                                     }
                                 }
@@ -906,7 +941,8 @@ fun ModernRoomChatSheet(
                     ) {
                         itemsIndexed(
                             items = quickTaunts,
-                            key = { idx, t -> "taunt_${idx}_$t" }
+                            key = { idx, t -> "taunt_${idx}_$t" },
+                            contentType = { _, _ -> "quick_taunt" }
                         ) { _, taunt ->
                             Surface(
                                 onClick = {
@@ -1091,6 +1127,80 @@ fun ModernRoomChatSheet(
                 }
             }
         }
+
+        val activePopupMsg = actionTarget?.first
+        val retainedPopupMsg = remember { mutableStateOf(activePopupMsg) }
+        if (activePopupMsg != null) {
+            androidx.compose.runtime.SideEffect { retainedPopupMsg.value = activePopupMsg }
+        }
+        val popupMsg = activePopupMsg ?: retainedPopupMsg.value
+        val popupIsOwn = popupMsg != null && currentUserId.isNotBlank() && popupMsg.senderUid == currentUserId
+        val popupCopyPayload = popupMsg?.let { m ->
+            m.text.ifBlank { m.mediaUrl.ifBlank { m.stickerId } }
+        }.orEmpty()
+        val popupActions = if (popupMsg != null && !popupMsg.isSystem) {
+            buildList {
+                if (onMessageTapForReply != null) {
+                    add(
+                        MessagePopupAction(
+                            id = "reply",
+                            label = "Reply",
+                            icon = Icons.AutoMirrored.Outlined.Reply,
+                            testTag = "room_msg_action_reply",
+                            isHighlighted = true,
+                            onClick = { onMessageTapForReply(popupMsg) }
+                        )
+                    )
+                }
+                if (popupCopyPayload.isNotBlank()) {
+                    add(
+                        MessagePopupAction(
+                            id = "copy",
+                            label = "Copy",
+                            icon = Icons.Outlined.ContentCopy,
+                            testTag = "room_msg_action_copy",
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(popupCopyPayload))
+                            }
+                        )
+                    )
+                }
+                val isSaveable = popupMsg.mediaUrl.startsWith("http://") || popupMsg.mediaUrl.startsWith("https://")
+                if (onSaveMedia != null && isSaveable) {
+                    add(
+                        MessagePopupAction(
+                            id = "save",
+                            label = "Save",
+                            icon = Icons.Rounded.Download,
+                            testTag = "room_msg_action_save",
+                            onClick = { onSaveMedia(popupMsg) }
+                        )
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
+        MessageActionPopup(
+            visible = activePopupMsg != null && popupMsg != null,
+            itemKey = popupMsg?.id ?: "room_none",
+            targetBoundsInRoot = actionTarget?.second,
+            isOwn = popupIsOwn,
+            isLight = !colors.isDark,
+            isNothing = colors.isNothing,
+            accentColor = colors.primary,
+            showReactions = onReactMessage != null && popupMsg != null && !popupMsg.isSystem,
+            onReact = if (onReactMessage != null && popupMsg != null) { emoji ->
+                onReactMessage(popupMsg, emoji)
+            } else null,
+            actions = popupActions,
+            showDeleteSection = onDeleteMessage != null && popupIsOwn && popupMsg != null && !popupMsg.isSystem,
+            canDeleteForEveryone = false,
+            onDeleteForMe = if (onDeleteMessage != null && popupMsg != null) {
+                { onDeleteMessage(popupMsg) }
+            } else null,
+            onDismiss = { actionTarget = null }
+        )
     }
 
     if (showGifPicker) {
@@ -1115,17 +1225,31 @@ fun ModernRoomChatSheet(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ModernRoomBubbleRow(
     message: ModernRoomChatMessage,
     isMine: Boolean,
     showHeaderAndAvatar: Boolean,
     isGroupedBelow: Boolean,
-    onTapReply: ((ModernRoomChatMessage) -> Unit)?
+    isSelectedForMenu: Boolean = false,
+    onTapReply: ((ModernRoomChatMessage) -> Unit)?,
+    onLongPress: ((ModernRoomChatMessage, Rect?) -> Unit)? = null
 ) {
     val colors = MorganTheme.colors
     val senderAccent = parseAccentColor(message.accentColorHex, colors.primary)
     val timeLabel = remember(message.timestampMs) { formatShortClock(message.timestampMs) }
+    var bubbleBounds by remember(message.id) { mutableStateOf<Rect?>(null) }
+    val selectionScale by animateFloatAsState(
+        targetValue = if (isSelectedForMenu) 1.02f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
+        label = "room_msg_menu_scale"
+    )
+    val selectionRimColor = if (colors.isNothing && !colors.isDark) {
+        NothingLightTokens.hairlineStrong
+    } else {
+        colors.primary
+    }
 
     val bubbleShape = if (isMine) {
         RoundedCornerShape(
@@ -1147,7 +1271,18 @@ private fun ModernRoomBubbleRow(
     val incomingBg = if (colors.isDark) Color.White.copy(alpha = 0.065f) else colors.surfaceElevated
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isSelectedForMenu) {
+                    Modifier.graphicsLayer {
+                        scaleX = selectionScale
+                        scaleY = selectionScale
+                    }
+                } else {
+                    Modifier
+                }
+            ),
         horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top
     ) {
@@ -1185,7 +1320,11 @@ private fun ModernRoomBubbleRow(
 
         Column(
             horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
-            modifier = Modifier.widthIn(max = 280.dp)
+            modifier = Modifier
+                .widthIn(max = 280.dp)
+                .onGloballyPositioned { coords ->
+                    bubbleBounds = coords.boundsInRoot()
+                }
         ) {
             if (!isMine && showHeaderAndAvatar) {
                 Text(
@@ -1201,6 +1340,10 @@ private fun ModernRoomBubbleRow(
                 )
             }
 
+            val context = LocalContext.current
+            val density = LocalDensity.current
+            val gifWidthPx = remember(density) { with(density) { 196.dp.roundToPx() } }
+            val gifHeightPx = remember(density) { with(density) { 148.dp.roundToPx() } }
             val gifImageLoader = rememberMorganGifImageLoader()
             val resolvedMediaUrl = remember(message.mediaUrl, message.stickerId, message.text) {
                 val trimmedText = message.text.trim()
@@ -1230,11 +1373,25 @@ private fun ModernRoomBubbleRow(
                 }
             }
 
+            val bubbleInteractionModifier = Modifier.combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { onTapReply?.invoke(message) },
+                onLongClick = {
+                    if (onLongPress != null) {
+                        FeedbackManager.playUiTap()
+                        onLongPress(message, bubbleBounds)
+                    }
+                }
+            )
+
             if (matchedSticker != null) {
                 KineticStickerCard(
                     sticker = matchedSticker,
                     compact = true,
-                    modifier = Modifier.size(78.dp)
+                    modifier = Modifier
+                        .size(78.dp)
+                        .then(bubbleInteractionModifier)
                 )
             } else if (resolvedMediaUrl.isNotEmpty()) {
                 val isGifMedia = remember(resolvedMediaUrl) {
@@ -1243,15 +1400,23 @@ private fun ModernRoomBubbleRow(
                         resolvedMediaUrl.contains("tenor", ignoreCase = true) ||
                         resolvedMediaUrl.contains("gif", ignoreCase = true)
                 }
+                val gifRequest = remember(context, resolvedMediaUrl, gifWidthPx, gifHeightPx) {
+                    ImageRequest.Builder(context)
+                        .data(resolvedMediaUrl)
+                        .size(gifWidthPx, gifHeightPx)
+                        .precision(Precision.INEXACT)
+                        .crossfade(false)
+                        .build()
+                }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = if (colors.isDark) Color(0xFF1F1D1B) else colors.surfaceElevated,
-                    border = BorderStroke(0.8.dp, senderAccent.copy(alpha = 0.25f)),
-                    modifier = if (onTapReply != null) {
-                        Modifier.clickable { onTapReply(message) }
+                    border = if (isSelectedForMenu) {
+                        BorderStroke(1.5.dp, selectionRimColor)
                     } else {
-                        Modifier
-                    }
+                        BorderStroke(0.8.dp, senderAccent.copy(alpha = 0.25f))
+                    },
+                    modifier = bubbleInteractionModifier
                 ) {
                     Box(
                         modifier = Modifier
@@ -1259,7 +1424,7 @@ private fun ModernRoomBubbleRow(
                             .heightIn(min = 104.dp, max = 180.dp)
                     ) {
                         AsyncImage(
-                            model = resolvedMediaUrl,
+                            model = gifRequest,
                             imageLoader = gifImageLoader,
                             contentDescription = if (isGifMedia) "Animated GIF" else "Room media",
                             contentScale = ContentScale.Crop,
@@ -1311,16 +1476,12 @@ private fun ModernRoomBubbleRow(
                 Surface(
                     shape = bubbleShape,
                     color = if (isMine) outgoingBg else incomingBg,
-                    border = if (isMine) {
-                        BorderStroke(0.7.dp, colors.primary.copy(alpha = 0.30f))
-                    } else {
-                        BorderStroke(0.7.dp, senderAccent.copy(alpha = 0.16f))
+                    border = when {
+                        isSelectedForMenu -> BorderStroke(1.5.dp, selectionRimColor)
+                        isMine -> BorderStroke(0.7.dp, colors.primary.copy(alpha = 0.30f))
+                        else -> BorderStroke(0.7.dp, senderAccent.copy(alpha = 0.16f))
                     },
-                    modifier = if (onTapReply != null) {
-                        Modifier.clickable { onTapReply(message) }
-                    } else {
-                        Modifier
-                    }
+                    modifier = bubbleInteractionModifier
                 ) {
                     val stripeColor = senderAccent.copy(alpha = 0.78f)
                     Column(

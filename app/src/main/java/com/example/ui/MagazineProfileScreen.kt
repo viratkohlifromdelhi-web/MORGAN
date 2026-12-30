@@ -242,6 +242,8 @@ fun MagazineProfileScreen(
     onOpenChatLockFlow: (com.example.data.ChatRoom, com.example.data.PinFlowMode) -> Unit = { _, _ -> },
     onToggleShowGlyphStrip: (Boolean) -> Unit = {},
     onToggleGlyphAutoCycle: (Boolean) -> Unit = {},
+    onToggleGlyphGreetingOnOpen: (Boolean) -> Unit = {},
+    onToggleGlyphAutoSwitchMode: (Boolean) -> Unit = {},
     selectedTabIndex: Int = 3,
     modifier: Modifier = Modifier
 ) {
@@ -1231,7 +1233,7 @@ fun MagazineProfileScreen(
                     ) {
                         AppearancePillCard(
                             title = ThemeMode.NOTHING.fullTitle,
-                            subtitle = "OLED black · Default",
+                            subtitle = "OLED black",
                             swatchBg = nothingPalette.canvas,
                             swatchSurface = nothingPalette.surfaceElevated,
                             swatchAccent = nothingPalette.primary,
@@ -1244,7 +1246,7 @@ fun MagazineProfileScreen(
                         )
                         AppearancePillCard(
                             title = ThemeMode.NOTHING_LIGHT.fullTitle,
-                            subtitle = "Matte ceramic light",
+                            subtitle = "Ceramic matte light · Default",
                             swatchBg = nothingLightPalette.canvas,
                             swatchSurface = nothingLightPalette.surfaceElevated,
                             swatchAccent = nothingLightPalette.primary,
@@ -1256,23 +1258,23 @@ fun MagazineProfileScreen(
                                 .testTag("profile_theme_nothing_light_card")
                         )
                     }
-                    if (!themeSettings.themeMode.isNothingFamily || themeSettings.chatThemeOverridesGlobal) {
+                    if (themeSettings.themeMode != ThemeMode.NOTHING_LIGHT || themeSettings.chatThemeOverridesGlobal) {
                         Surface(
                             onClick = {
                                 FeedbackManager.playUiSelect()
-                                selectTheme(ThemeMode.NOTHING)
+                                selectTheme(ThemeMode.NOTHING_LIGHT)
                             },
                             shape = RoundedCornerShape(999.dp),
-                            color = colors.surfaceElevated,
+                            color = colors.surfaceSubtle,
                             border = BorderStroke(1.dp, colors.hairline),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 42.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("profile_theme_reset_default_button")
                         ) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                                 Text(
-                                    text = "RESET TO DEFAULT (NOTHING OS)",
+                                    text = "RESET TO DEFAULT (WHITE NOTHING OS)",
                                     style = com.example.ui.theme.NothingTextStyles.MonoPill,
                                     color = colors.textPrimary,
                                     maxLines = 1
@@ -1444,7 +1446,11 @@ fun MagazineProfileScreen(
                 showGlyphStrip = themeSettings.showGlyphStrip,
                 glyphAutoCycle = themeSettings.glyphAutoCycle,
                 onToggleShowGlyphStrip = onToggleShowGlyphStrip,
-                onToggleGlyphAutoCycle = onToggleGlyphAutoCycle
+                onToggleGlyphAutoCycle = onToggleGlyphAutoCycle,
+                greetingOnOpen = themeSettings.glyphGreetingOnOpen,
+                onToggleGreetingOnOpen = onToggleGlyphGreetingOnOpen,
+                autoSwitchMode = themeSettings.glyphAutoSwitchMode,
+                onToggleAutoSwitchMode = onToggleGlyphAutoSwitchMode
             )
 
             // 6. Inset Grouped Settings Block: Account & Security

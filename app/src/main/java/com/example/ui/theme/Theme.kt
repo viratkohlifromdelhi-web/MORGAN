@@ -51,8 +51,8 @@ val NothingSignalRed = Color(0xFFD71921)
 
 /**
  * Curated semantic design tokens for Morgan's palettes:
- * - Global App Themes: Espresso Dark (Default) & Oat Paper Light
- * - Chat-Window-Only Theme: Midnight Carnival (Default inside active chat windows)
+ * - Global App Themes: White Nothing OS (`NOTHING_LIGHT`, Default), Nothing OS Dark, Ran, Oat Paper & Cinematic themes
+ * - Chat-Window-Only Theme: defaults to White Nothing OS (`NOTHING_LIGHT`) synced with global theme
  */
 @Immutable
 data class MorganColors(
@@ -77,7 +77,7 @@ data class MorganColors(
     val isDoomsday: Boolean = false,
     val isNothing: Boolean = false,
     val focus: Color = accentGold,
-    val themeMode: ThemeMode = ThemeMode.ESPRESSO_DARK
+    val themeMode: ThemeMode = ThemeMode.NOTHING_LIGHT
 ) {
     val gold: Color get() = accentGold
     val isCinematicTheme: Boolean get() = isDoomsday || themeMode.isCinematic
@@ -219,7 +219,7 @@ val NothingColors = MorganColors(
     canvas = NothingDarkTokens.bgBase,
     surface = NothingDarkTokens.surfaceCard,
     surfaceElevated = NothingDarkTokens.surfaceElevated,
-    surfaceSubtle = Color(0xFF070709),
+    surfaceSubtle = NothingDarkTokens.surfaceLow,
     primary = NothingDarkTokens.inkPrimary,
     primaryContainer = NothingDarkTokens.surfaceElevated,
     onPrimary = NothingDarkTokens.bgBase,
@@ -242,10 +242,11 @@ val NothingLightColors = MorganColors(
     isNothing = true,
     canvas = NothingLightTokens.bgBase,
     surface = NothingLightTokens.surfaceCard,
-    surfaceElevated = NothingLightTokens.surfaceElevated,
-    surfaceSubtle = Color(0xFFEBEBE5),
+    // Keep borderless tonal pills/chips/cards visibly distinct against #FFFFFF surface cards.
+    surfaceElevated = NothingLightTokens.surfaceLow,
+    surfaceSubtle = NothingLightTokens.surfaceLow,
     primary = NothingLightTokens.inkPrimary,
-    primaryContainer = NothingLightTokens.surfaceElevated,
+    primaryContainer = NothingLightTokens.surfaceLow,
     onPrimary = NothingLightTokens.surfaceCard,
     secondary = NothingLightTokens.nothingRed,
     secondaryContainer = NothingLightTokens.nothingRedDim,
@@ -711,14 +712,14 @@ val NothingOverlayColors = MorganOverlayColors(
 )
 
 val NothingLightOverlayColors = MorganOverlayColors(
-    scrim = Color(0x33141416),
-    base = Color(0xFAFFFFFF),
-    sheetBase = Color(0xFFFFFFFF),
-    elevated = Color(0xFFF2F2EE),
-    stageRecessed = Color(0xFFE6E6E0),
+    scrim = Color(0x24000000), // whisper-light 14% scrim for White Nothing OS
+    base = Color(0xF5F9F9F6),
+    sheetBase = NothingLightTokens.surfaceCard,
+    elevated = NothingLightTokens.bgBase,
+    stageRecessed = NothingLightTokens.surfaceLow,
     hairline = NothingLightTokens.hairline,
-    insetDivider = Color(0xFFE2E2DC),
-    pillSurface = Color(0xFFECECE6),
+    insetDivider = Color(0xFFE0E0D8),
+    pillSurface = NothingLightTokens.surfaceLow,
     accent = NothingSignalRed,
     textPrimary = NothingLightTokens.inkPrimary,
     textSecondary = NothingLightTokens.inkSecondary,
@@ -1191,34 +1192,34 @@ fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when (chatTh
         bubbleFontFamily = GeistSansFontFamily,
         hairlineBorder = NothingLightTokens.hairline,
         outgoingBubble = Color(0xFF141416),
-        outgoingBubbleGradient = listOf(Color(0xFF1D1D20), Color(0xFF0F0F11)),
+        outgoingBubbleGradient = listOf(Color(0xFF1D1D20), Color(0xFF111113)),
         onOutgoingBubble = Color(0xFFFFFFFF),
-        outgoingTimestamp = Color(0xFFA1A1A6),
+        outgoingTimestamp = Color(0xFFC2C2C7),
         outgoingReadTick = NothingLightTokens.nothingRed,
         outgoingReplyBg = Color(0x20FFFFFF),
         outgoingReplyBar = NothingLightTokens.nothingRed,
         incomingBubble = NothingLightTokens.surfaceCard,
         onIncomingBubble = NothingLightTokens.inkPrimary,
         incomingTimestamp = NothingLightTokens.inkTertiary,
-        incomingReplyBg = NothingLightTokens.surfaceElevated,
+        incomingReplyBg = NothingLightTokens.surfaceLow,
         incomingReplyBar = NothingLightTokens.nothingRed,
-        quotedBubbleBg = NothingLightTokens.surfaceElevated,
+        quotedBubbleBg = NothingLightTokens.surfaceLow,
         quotedAccentBar = NothingLightTokens.nothingRed,
         composerBarBg = NothingLightTokens.bgBase,
         composerPillBg = NothingLightTokens.surfaceGlass,
-        selectedChatRow = NothingLightTokens.surfaceElevated,
+        selectedChatRow = NothingLightTokens.surfaceLow,
         chatFeedCanvas = NothingLightTokens.bgBase,
         datePillBg = NothingLightTokens.surfaceCard,
         datePillText = NothingLightTokens.inkSecondary,
         translucentBarBg = NothingLightTokens.surfaceGlass,
         opaqueBarBg = NothingLightTokens.bgBase,
         barHairline = NothingLightTokens.hairline,
-        shimmerBase = Color(0xFFE5E5DF),
+        shimmerBase = Color(0xFFE6E6DE),
         shimmerHighlight = Color(0xFFFFFFFF),
         scallopedBadgeBg = NothingLightTokens.nothingRed,
         scallopedBadgeText = Color(0xFFFFFFFF),
         displayAccent = NothingLightTokens.nothingRed,
-        ctaGradientColors = listOf(Color(0xFF1A1A1C), Color(0xFF0B0B0D)),
+        ctaGradientColors = listOf(Color(0xFF17171A), Color(0xFF111113)),
         pastelFolders = CandyPastelFolders,
         dockBackground = NothingLightTokens.surfaceGlass,
         dockBorder = NothingLightTokens.hairline,
@@ -1283,9 +1284,9 @@ fun accentSwatchColor(accent: AccentPalette, isDark: Boolean): Color = when (acc
     AccentPalette.DYNAMIC -> if (isDark) EspressoAccentGold else OatSecondary
 }
 
-private val FallbackNothingChatColors = buildChatColors(MorganChatTheme.NOTHING)
+private val FallbackNothingChatColors = buildChatColors(MorganChatTheme.NOTHING_LIGHT)
 
-val LocalMorganColors = staticCompositionLocalOf { NothingColors }
+val LocalMorganColors = staticCompositionLocalOf { NothingLightColors }
 val LocalMorganChatColors = staticCompositionLocalOf { FallbackNothingChatColors }
 val LocalMorganHeaderArtworkMode = staticCompositionLocalOf { HeaderArtworkModes.AUTO }
 
@@ -1324,7 +1325,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /**
- * Global root App Theme — strictly Espresso Dark (default) or Oat Paper Light.
+ * Global root App Theme — defaults to White Nothing OS (`NOTHING_LIGHT`).
  * Never applies Midnight Carnival globally.
  */
 @Composable
@@ -1421,7 +1422,7 @@ fun MorganTheme(
  */
 @Composable
 fun MorganChatWindowTheme(
-    chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL,
+    chatTheme: MorganChatTheme = MorganChatTheme.NOTHING_LIGHT,
     updateSystemBars: Boolean = false,
     content: @Composable () -> Unit
 ) {

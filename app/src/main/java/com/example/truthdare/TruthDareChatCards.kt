@@ -1,8 +1,10 @@
 package com.example.truthdare
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,12 +36,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,6 +71,7 @@ internal fun formatSecondsMmSs(totalSec: Int): String {
 /**
  * Compact announcement pill posted into the GC the instant the selected player chooses TRUTH or DARE.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TruthDareChoiceChatPill(
     parsed: ParsedTruthDareChoicePill,
@@ -90,9 +93,12 @@ fun TruthDareChoiceChatPill(
         border = BorderStroke(1.1.dp, accent.copy(alpha = 0.60f)),
         shadowElevation = 2.dp,
         modifier = modifier
-            .pointerInput(parsed) {
-                detectTapGestures(onLongPress = { onLongPress() })
-            }
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+                onLongClick = { onLongPress() }
+            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
@@ -130,6 +136,7 @@ fun TruthDareChoiceChatPill(
  * Styled editorial Truth & Dare Challenge Card rendered inside the Group Chat timeline,
  * supporting both typed prompts and inline playable Voice Note prompts.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TruthDareChallengeChatCard(
     messageId: String,
@@ -163,9 +170,12 @@ fun TruthDareChallengeChatCard(
             .widthIn(min = 238.dp, max = 308.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(Brush.verticalGradient(listOf(bgTop, bgBottom)))
-            .pointerInput(parsed) {
-                detectTapGestures(onLongPress = { onLongPress() })
-            }
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+                onLongClick = { onLongPress() }
+            )
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -338,6 +348,7 @@ internal fun TruthDareVoicePromptPill(
 /**
  * Compact styled Round Result milestone pill auto-posted into the chat timeline.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TruthDareResultChatPill(
     parsed: ParsedTruthDareResult,
@@ -355,9 +366,12 @@ fun TruthDareResultChatPill(
         shadowElevation = 2.dp,
         modifier = modifier
             .widthIn(min = 210.dp, max = 300.dp)
-            .pointerInput(parsed) {
-                detectTapGestures(onLongPress = { onLongPress() })
-            }
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+                onLongClick = { onLongPress() }
+            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -402,6 +416,7 @@ fun TruthDareResultChatPill(
  * Permanent Editorial Leaderboard Card rendered for `type = "td_leaderboard"` messages
  * saved directly into the Group Chat's Firestore history.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TruthDareLeaderboardChatCard(
     parsed: ParsedTruthDareLeaderboard,
@@ -425,9 +440,12 @@ fun TruthDareLeaderboardChatCard(
             .widthIn(min = 264.dp, max = 324.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(Brush.verticalGradient(listOf(bgTop, bgBottom)))
-            .pointerInput(parsed) {
-                detectTapGestures(onLongPress = { onLongPress() })
-            }
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+                onLongClick = { onLongPress() }
+            )
             .testTag("td_saved_leaderboard_card")
     ) {
         Column(

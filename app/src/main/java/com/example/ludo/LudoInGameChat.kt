@@ -118,9 +118,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import coil.size.Size
+import coil.size.Precision
 import com.example.R
 import com.example.data.FeedbackManager
 import com.example.data.MediaStorageService
@@ -145,7 +145,6 @@ import java.util.Locale
 
 import android.os.SystemClock
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -826,11 +825,7 @@ fun LudoInGameChatModalSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier
-                                            .padding(top = 4.dp, start = 4.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(tokens.surfaceCard)
-                                            .border(1.dp, tokens.hairline, RoundedCornerShape(14.dp))
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            .padding(top = 4.dp, start = 6.dp, bottom = 2.dp)
                                             .testTag("typing_indicator_bubble")
                                     ) {
                                         com.example.ui.components.NothingTypingWaveBubble(tokens = tokens, compact = true)
@@ -926,7 +921,11 @@ fun LudoInGameChatModalSheet(
                         .height(36.dp)
                         .testTag("ludo_chat_quick_bar")
                 ) {
-                    items(gameEmojis) { emoji ->
+                    items(
+                        items = gameEmojis,
+                        key = { "quick_emoji_$it" },
+                        contentType = { "quick_emoji" }
+                    ) { emoji ->
                         Surface(
                             onClick = {
                                 FeedbackManager.playEmojiPop()
@@ -945,7 +944,8 @@ fun LudoInGameChatModalSheet(
                     }
                     items(
                         items = ludoBanterStickers,
-                        key = { "taunt_${it.id}" }
+                        key = { "taunt_${it.id}" },
+                        contentType = { "quick_taunt" }
                     ) { sticker ->
                         Surface(
                             onClick = {
@@ -1318,14 +1318,19 @@ private fun LudoChatRow(
                 }
                 isRemoteMedia -> {
                     val gifLoader = rememberMorganGifImageLoader()
-                    val imageRequest = remember(mediaUrl, retryNonce) {
+                    val density = LocalDensity.current
+                    val gifWidthPx = remember(density) { with(density) { 164.dp.roundToPx() } }
+                    val gifHeightPx = remember(density) { with(density) { 126.dp.roundToPx() } }
+                    val imageRequest = remember(context, mediaUrl, retryNonce, gifWidthPx, gifHeightPx) {
                         ImageRequest.Builder(context)
                             .data(mediaUrl)
-                            .size(Size.ORIGINAL)
+                            .size(gifWidthPx, gifHeightPx)
+                            .precision(Precision.INEXACT)
                             .crossfade(false)
                             .setParameter("retry", retryNonce, memoryCacheKey = null)
                             .build()
                     }
+                    var loadFailed by remember(mediaUrl, retryNonce) { mutableStateOf(false) }
                     Box(
                         modifier = Modifier
                             .size(width = 164.dp, height = 126.dp)
@@ -1333,36 +1338,31 @@ private fun LudoChatRow(
                             .background(Color.Black.copy(alpha = 0.16f))
                             .testTag("ludo_gif_message_${message.id}")
                     ) {
-                        SubcomposeAsyncImage(
-                            model = imageRequest,
-                            imageLoader = gifLoader,
-                            contentDescription = "GIF",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                            loading = {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .then(rememberShimmerModifier())
+                        if (loadFailed) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clickable { retryNonce++ }
+                                    .padding(8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "GIF\nTap to retry",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                    textAlign = TextAlign.Center
                                 )
-                            },
-                            error = {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clickable { retryNonce++ }
-                                        .padding(8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "GIF\nTap to retry",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textSecondary,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
                             }
-                        )
+                        } else {
+                            AsyncImage(
+                                model = imageRequest,
+                                imageLoader = gifLoader,
+                                contentDescription = "GIF",
+                                contentScale = ContentScale.Crop,
+                                onError = { loadFailed = true },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                         if (timeLabel.isNotBlank()) {
                             Box(
                                 modifier = Modifier
@@ -1582,7 +1582,11 @@ fun LudoDockedChatPanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(chatMessages, key = { it.id }) { msg ->
+                        items(
+                            items = chatMessages,
+                            key = { it.id },
+                            contentType = { "ludo_chat_msg" }
+                        ) { msg ->
                             LudoChatRow(
                                 message = msg,
                                 currentUserUid = currentUserUid,
@@ -1599,7 +1603,11 @@ fun LudoDockedChatPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(ludoBanterStickers, key = { it.id }) { sticker ->
+                    items(
+                        items = ludoBanterStickers,
+                        key = { it.id },
+                        contentType = { "ludo_sticker_pill" }
+                    ) { sticker ->
                         KineticStickerMiniPill(
                             sticker = sticker,
                             modifier = Modifier.clickable {
@@ -1822,18 +1830,36 @@ private suspend fun uploadLudoGifToSupabase(
     storageService: MediaStorageService,
     uri: Uri
 ): String? = withContext(Dispatchers.IO) {
-    val bytes = runCatching {
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            val raw = stream.readBytes()
-            if (raw.isEmpty() || raw.size > 8 * 1024 * 1024) null else raw
-        }
-    }.getOrNull() ?: return@withContext null
+    val maxBytes = 8L * 1024L * 1024L
+    val fileName = "ludo_${System.currentTimeMillis()}.gif"
+    val tempFile = java.io.File(context.cacheDir, "tmp_$fileName")
+    try {
+        val copiedBytes = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                tempFile.outputStream().use { out ->
+                    val buffer = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        total += read
+                        if (total > maxBytes) return@use -1L
+                        out.write(buffer, 0, read)
+                    }
+                    total
+                }
+            } ?: -1L
+        }.getOrDefault(-1L)
+        if (copiedBytes <= 0L) return@withContext null
 
-    storageService.uploadMedia(
-        chatId = "ludo_chat",
-        fileName = "ludo_${System.currentTimeMillis()}.gif",
-        contentType = "image/gif",
-        bytes = bytes,
-        preferHeavyStorage = false
-    ).getOrNull()?.publicUrl
+        storageService.uploadFileStream(
+            chatId = "ludo_chat",
+            objectPath = "chats/ludo_chat/$fileName",
+            file = tempFile,
+            contentType = "image/gif"
+        ).getOrNull()?.publicUrl
+    } finally {
+        runCatching { if (tempFile.exists()) tempFile.delete() }
+    }
 }

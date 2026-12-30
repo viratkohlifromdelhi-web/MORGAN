@@ -54,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -114,32 +115,35 @@ fun ScallopedStickerBadge(
         modifier = modifier.rotate(tiltDegrees),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val rx = size.width / 2f - 2f
-            val ry = size.height / 2f - 2f
-            val lobes = if (compact) 16 else 18
-            val amplitude = if (compact) 0.085f else 0.075f
-            val steps = 144
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .drawWithCache {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val rx = size.width / 2f - 2f
+                    val ry = size.height / 2f - 2f
+                    val lobes = if (compact) 16 else 18
+                    val amplitude = if (compact) 0.085f else 0.075f
+                    val steps = 144
 
-            val path = Path()
-            for (i in 0..steps) {
-                val theta = (i.toFloat() / steps.toFloat()) * (2f * PI.toFloat())
-                val wave = 1f + amplitude * sin(lobes * theta)
-                val x = cx + rx * wave * cos(theta)
-                val y = cy + ry * wave * sin(theta)
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            }
-            path.close()
-
-            drawPath(path = path, color = fillColor)
-            drawPath(
-                path = path,
-                color = inkColor.copy(alpha = 0.24f),
-                style = Stroke(width = 1.5f)
-            )
-        }
+                    val path = Path()
+                    for (i in 0..steps) {
+                        val theta = (i.toFloat() / steps.toFloat()) * (2f * PI.toFloat())
+                        val wave = 1f + amplitude * sin(lobes * theta)
+                        val x = cx + rx * wave * cos(theta)
+                        val y = cy + ry * wave * sin(theta)
+                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    path.close()
+                    val stroke = Stroke(width = 1.5f)
+                    val borderInk = inkColor.copy(alpha = 0.24f)
+                    onDrawBehind {
+                        drawPath(path = path, color = fillColor)
+                        drawPath(path = path, color = borderInk, style = stroke)
+                    }
+                }
+        )
 
         Text(
             text = label.uppercase(),
@@ -621,7 +625,7 @@ private fun DockTabChip(
                     .size(4.5.dp)
                     .clip(CircleShape)
                     .background(
-                        if (selected) com.example.ui.theme.NothingDarkTokens.nothingRed
+                        if (selected) com.example.ui.theme.nothingTokensFor(colors.isDark).nothingRed
                         else Color.Transparent
                     )
             )
@@ -722,52 +726,56 @@ fun NoirMoodyWallpaperBackdrop(
 ) {
     val colors = MorganTheme.colors
 
-    Canvas(modifier = modifier.fillMaxSize()) {
-        drawRect(color = colors.canvas)
-
-        // Subtle warm ambient wash for non-minimal wallpapers (zero neon blue/purple)
-        if (wallpaper != ChatWallpaper.CLEAN_MINIMAL) {
-            val washColor = when (wallpaper) {
-                ChatWallpaper.CRIMSON_NOIR -> colors.primary
-                ChatWallpaper.MIDNIGHT_INK -> colors.secondary
-                ChatWallpaper.VIOLET_HAZE -> colors.accentGold
-                ChatWallpaper.CLEAN_MINIMAL -> Color.Transparent
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val washColor = when (wallpaper) {
+                    ChatWallpaper.CRIMSON_NOIR -> colors.primary
+                    ChatWallpaper.MIDNIGHT_INK -> colors.secondary
+                    ChatWallpaper.VIOLET_HAZE -> colors.accentGold
+                    ChatWallpaper.CLEAN_MINIMAL -> Color.Transparent
+                }
+                val alphaTop = if (colors.isDark) 0.07f else 0.06f
+                val topCenter = Offset(size.width * 0.85f, size.height * 0.14f)
+                val topRadius = (size.maxDimension * 0.55f).coerceAtLeast(1f)
+                val bottomCenter = Offset(size.width * 0.12f, size.height * 0.82f)
+                val bottomRadius = (size.maxDimension * 0.50f).coerceAtLeast(1f)
+                val topBrush = if (wallpaper != ChatWallpaper.CLEAN_MINIMAL) {
+                    Brush.radialGradient(
+                        colors = listOf(washColor.copy(alpha = alphaTop), Color.Transparent),
+                        center = topCenter,
+                        radius = topRadius
+                    )
+                } else null
+                val bottomBrush = if (wallpaper != ChatWallpaper.CLEAN_MINIMAL) {
+                    Brush.radialGradient(
+                        colors = listOf(colors.secondary.copy(alpha = alphaTop * 0.8f), Color.Transparent),
+                        center = bottomCenter,
+                        radius = bottomRadius
+                    )
+                } else null
+                val spacing = 22.dp.toPx()
+                val dotRadius = 1.dp.toPx()
+                val dotColor = colors.textPrimary.copy(alpha = 0.025f)
+                onDrawBehind {
+                    drawRect(color = colors.canvas)
+                    if (topBrush != null && bottomBrush != null) {
+                        drawCircle(brush = topBrush, radius = topRadius, center = topCenter)
+                        drawCircle(brush = bottomBrush, radius = bottomRadius, center = bottomCenter)
+                    }
+                    var y = spacing * 0.5f
+                    var row = 0
+                    while (y < size.height) {
+                        var x = if (row % 2 == 0) spacing * 0.5f else spacing
+                        while (x < size.width) {
+                            drawCircle(color = dotColor, radius = dotRadius, center = Offset(x, y))
+                            x += spacing
+                        }
+                        y += spacing
+                        row++
+                    }
+                }
             }
-            val alphaTop = if (colors.isDark) 0.07f else 0.06f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(washColor.copy(alpha = alphaTop), Color.Transparent),
-                    center = Offset(size.width * 0.85f, size.height * 0.14f),
-                    radius = size.maxDimension * 0.55f
-                ),
-                radius = size.maxDimension * 0.55f,
-                center = Offset(size.width * 0.85f, size.height * 0.14f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(colors.secondary.copy(alpha = alphaTop * 0.8f), Color.Transparent),
-                    center = Offset(size.width * 0.12f, size.height * 0.82f),
-                    radius = size.maxDimension * 0.50f
-                ),
-                radius = size.maxDimension * 0.50f,
-                center = Offset(size.width * 0.12f, size.height * 0.82f)
-            )
-        }
-
-        // Ultra-subtle 2.5% micro-dot linen pattern
-        val spacing = 22.dp.toPx()
-        val dotRadius = 1.dp.toPx()
-        val dotColor = colors.textPrimary.copy(alpha = 0.025f)
-        var y = spacing * 0.5f
-        var row = 0
-        while (y < size.height) {
-            var x = if (row % 2 == 0) spacing * 0.5f else spacing
-            while (x < size.width) {
-                drawCircle(color = dotColor, radius = dotRadius, center = Offset(x, y))
-                x += spacing
-            }
-            y += spacing
-            row++
-        }
-    }
+    )
 }

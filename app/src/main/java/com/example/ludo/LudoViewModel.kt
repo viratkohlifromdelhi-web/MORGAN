@@ -2073,11 +2073,6 @@ class LudoViewModel(
                 val isSixPlayer = state.isSixPlayerBoard
                 if (action.toStep == LudoEngine.homeStep(isSixPlayer)) {
                     showBanner("✨ $moverName reached Home! +1 Roll", kind = LudoBannerKind.HOME, durationMs = 1_800L)
-                } else {
-                    val landedGlobal = LudoEngine.toGlobalOuterIndex(action.seat, action.toStep, isSixPlayer)
-                    if (landedGlobal != null && landedGlobal in LudoEngine.starGlobalIndices(isSixPlayer)) {
-                        showBanner("⭐ $moverName landed on Safe Star!", kind = LudoBannerKind.EVENT, durationMs = 1_800L)
-                    }
                 }
             }
             LudoActionType.SKIP -> {

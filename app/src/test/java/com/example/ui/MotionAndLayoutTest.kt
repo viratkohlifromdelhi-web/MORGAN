@@ -132,7 +132,7 @@ class MotionAndLayoutTest {
                 com.example.ui.theme.GameBanners(selected.intValue) { selected.intValue = it }
             }
         }
-        listOf("snakes", "chess", "dots", "strike", "ludo").forEach { tag ->
+        listOf("snakes", "chess", "dots", "strike", "ttt", "ludo").forEach { tag ->
             compose.onNodeWithTag("hub_tab_$tag").assertIsDisplayed().performClick().assertIsSelected()
         }
     }

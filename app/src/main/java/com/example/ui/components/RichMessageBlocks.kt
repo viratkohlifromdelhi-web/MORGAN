@@ -52,7 +52,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,12 +68,15 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.AudioPlaybackUiState
 import com.example.data.ChatMessage
 import com.example.data.ChatSchemaConstants
@@ -903,6 +908,20 @@ fun GifMessageBlock(
         val tileHeight = (228f / clampedAspect).coerceIn(144f, 310f).dp
         val shape = RoundedCornerShape(18.dp)
 
+        val context = LocalContext.current
+        val density = LocalDensity.current
+        val widthPx = remember(density, tileWidth) { with(density) { tileWidth.roundToPx() } }
+        val heightPx = remember(density, tileHeight) { with(density) { tileHeight.roundToPx() } }
+        val gifRequest = remember(context, url, widthPx, heightPx) {
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(widthPx, heightPx)
+                .precision(Precision.INEXACT)
+                .crossfade(false)
+                .build()
+        }
+        var isGifLoading by remember(url) { mutableStateOf(true) }
+
         Box(
             modifier = Modifier
                 .width(tileWidth)
@@ -912,20 +931,21 @@ fun GifMessageBlock(
                 .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
                 .testTag("gif_message_${message.id}")
         ) {
-            SubcomposeAsyncImage(
-                model = url,
+            if (isGifLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f))
+                )
+            }
+            AsyncImage(
+                model = gifRequest,
                 imageLoader = gifLoader,
                 contentDescription = message.text.ifBlank { "Animated GIF" },
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                loading = {
-                    val shimmer = rememberShimmerModifier()
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(shimmer)
-                    )
-                }
+                onSuccess = { isGifLoading = false },
+                onError = { isGifLoading = false },
+                modifier = Modifier.fillMaxSize()
             )
 
             // Crisp translucent GIF badge pill at TopStart

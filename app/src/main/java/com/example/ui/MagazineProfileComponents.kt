@@ -390,15 +390,17 @@ internal fun SettingsSwitchRow(
                 color = colors.textSecondary
             )
         }
+        val isNothingLight = colors.isNothing && !colors.isDark
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onPrimary,
-                checkedTrackColor = colors.primary,
-                uncheckedThumbColor = colors.textSecondary,
-                uncheckedTrackColor = colors.surfaceElevated,
-                uncheckedBorderColor = Color.Transparent
+                checkedThumbColor = if (colors.isNothing) Color.White else colors.onPrimary,
+                checkedTrackColor = if (colors.isNothing) com.example.ui.theme.NothingSignalRed else colors.primary,
+                checkedBorderColor = Color.Transparent,
+                uncheckedThumbColor = if (isNothingLight) Color.White else colors.textSecondary,
+                uncheckedTrackColor = if (isNothingLight) Color(0xFFDCDCD4) else colors.surfaceSubtle,
+                uncheckedBorderColor = if (isNothingLight) Color(0xFF767670) else colors.hairline
             ),
             modifier = Modifier.testTag(switchTag)
         )

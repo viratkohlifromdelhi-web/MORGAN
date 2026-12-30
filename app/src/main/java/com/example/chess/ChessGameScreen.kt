@@ -508,7 +508,11 @@ fun ChessGameScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(ChessTimeControl.entries) { tc ->
+                        items(
+                            items = ChessTimeControl.entries,
+                            key = { it.name },
+                            contentType = { "chess_time_control" }
+                        ) { tc ->
                             val active = room.meta.timeControlEnum == tc
                             Surface(
                                 onClick = {
@@ -1160,7 +1164,11 @@ fun ChessGameScreen(
                             .weight(1f)
                             .fillMaxHeight()
                     ) {
-                        itemsIndexed(pairs) { index, pair ->
+                        itemsIndexed(
+                            items = pairs,
+                            key = { index, _ -> "chess_move_pair_$index" },
+                            contentType = { _, _ -> "chess_move_pair" }
+                        ) { index, pair ->
                             val whiteMove = pair.getOrNull(0).orEmpty()
                             val blackMove = pair.getOrNull(1).orEmpty()
                             val isLatest = index == pairs.lastIndex && !isReviewingHistory

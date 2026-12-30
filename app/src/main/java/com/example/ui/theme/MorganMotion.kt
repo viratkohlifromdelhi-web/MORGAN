@@ -537,12 +537,21 @@ fun SlidingFilterPillBar(
     val scrollState = rememberScrollState()
     val safeSelected = selectedIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
 
-    val activeFill = colors.primary
-    val unselectedFill = colors.surfaceElevated
-    val unselectedBorder = if (colors.isDark) Color(0x1AFFFFFF) else Color(0x14000000)
+    val isNothingLight = colors.isNothing && !colors.isDark
+    val activeFill = if (isNothingLight) Color(0xFF141416) else colors.primary
+    val activeFg = if (isNothingLight) Color.White else colors.onPrimary
+    val unselectedFill = if (isNothingLight) colors.surfaceSubtle else colors.surfaceElevated
+    val unselectedFg = if (isNothingLight) Color(0xFF3E3E44) else colors.textSecondary
+    val unselectedBorder = when {
+        colors.isNothing -> colors.hairline
+        colors.isDark -> Color(0x1AFFFFFF)
+        else -> Color(0x14000000)
+    }
+    val containerHeight = maxOf(48.dp, pillHeight)
+    val verticalInset = ((containerHeight - pillHeight) / 2f).coerceAtLeast(0.dp)
 
     Box(
-        modifier = modifier.height(44.dp),
+        modifier = modifier.height(containerHeight),
         contentAlignment = Alignment.CenterStart
     ) {
         Row(
@@ -554,6 +563,7 @@ fun SlidingFilterPillBar(
                     selectedIndex = safeSelected,
                     indicatorColor = activeFill,
                     cornerRadius = 999.dp,
+                    verticalInset = verticalInset,
                     unselectedSlotFill = unselectedFill,
                     unselectedSlotBorder = unselectedBorder,
                     pagerProgressProvider = pagerProgressProvider,
@@ -565,10 +575,7 @@ fun SlidingFilterPillBar(
             items.forEachIndexed { index, item ->
                 val selected = index == safeSelected
                 val fg by animateColorAsState(
-                    targetValue = when {
-                        selected -> colors.onPrimary
-                        else -> colors.textSecondary
-                    },
+                    targetValue = if (selected) activeFg else unselectedFg,
                     animationSpec = tween(durationMillis = 120),
                     label = "sliding_filter_fg_${item.key}"
                 )
@@ -591,7 +598,7 @@ fun SlidingFilterPillBar(
                 Box(
                     modifier = Modifier
                         .measureSlidingPillTab(deckState, index)
-                        .height(pillHeight)
+                        .height(containerHeight)
                         .clip(RoundedCornerShape(999.dp))
                         .morganBounceClick(
                             pressedScale = 0.968f,

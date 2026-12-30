@@ -1500,7 +1500,11 @@ private fun StrikePitchInGameChatOverlay(
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    items(reversed, key = { it.id }) { msg ->
+                    items(
+                        items = reversed,
+                        key = { it.id },
+                        contentType = { if (it.isSystem) "strike_sys" else "strike_msg" }
+                    ) { msg ->
                         val isMine = msg.senderUid == currentUserId
                         val align = if (msg.isSystem) Alignment.CenterHorizontally else if (isMine) Alignment.End else Alignment.Start
                         Column(
@@ -1556,7 +1560,11 @@ private fun StrikePitchInGameChatOverlay(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(KineticStickerPack.all.take(8), key = { it.id }) { st ->
+                        items(
+                            items = KineticStickerPack.all.take(8),
+                            key = { it.id },
+                            contentType = { "strike_sticker" }
+                        ) { st ->
                             Box(
                                 modifier = Modifier
                                     .size(58.dp)
@@ -1577,7 +1585,11 @@ private fun StrikePitchInGameChatOverlay(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(STRIKE_QUICK_BANTER) { banter ->
+                    items(
+                        items = STRIKE_QUICK_BANTER,
+                        key = { "strike_banter_$it" },
+                        contentType = { "strike_banter" }
+                    ) { banter ->
                         Surface(
                             onClick = {
                                 FeedbackManager.playEmojiPop()

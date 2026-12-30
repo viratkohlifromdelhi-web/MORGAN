@@ -14,12 +14,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -49,12 +46,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -70,10 +69,16 @@ import com.example.R
 import com.example.ui.theme.CinematicTabHeaderBackdrop
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.NothingLightTokens
 import com.example.ui.theme.homeSky
 import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.morganDisplayFont
+import com.example.ui.theme.nothingTokensFor
 import com.example.ui.theme.safeCutoutTopPadding
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -389,46 +394,63 @@ fun TabHeaderArtwork(
             .height(totalHeight)
             .clipToBounds()
             .background(if (isDarkSurface) HeaderBackdropDark else bottomFadeColor)
-            .pointerInput(maxDragPx) {
-                detectDragGestures(
-                    onDragStart = { },
-                    onDragEnd = {
-                        scope.launch {
-                            dragX.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
-                        }
-                        scope.launch {
-                            dragY.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
-                        }
-                    },
-                    onDragCancel = {
-                        scope.launch {
-                            dragX.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
-                        }
-                        scope.launch {
-                            dragY.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
-                        }
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val targetX = (dragX.value + dragAmount.x * 0.45f).coerceIn(-maxDragPx, maxDragPx)
-                        val targetY = (dragY.value + dragAmount.y * 0.45f).coerceIn(-maxDragPx, maxDragPx)
-                        scope.launch { dragX.snapTo(targetX) }
-                        scope.launch { dragY.snapTo(targetY) }
-                    }
-                )
-            }
-            .pointerInput(doubleTapDistPx) {
+            .pointerInput(maxDragPx, doubleTapDistPx, activeEntry.accentColor) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val up = waitForUpOrCancellation()
-                    if (up != null && !up.isConsumed) {
-                        val moveDist = (up.position - down.position).getDistance()
-                        if (moveDist <= viewConfiguration.touchSlop * 1.6f) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    var gestureMode = 0 // 0 = undecided, 1 = horizontal parallax drag, 2 = yielded to vertical scroll
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var lastUpPos: Offset? = null
+                    var lastUpConsumed = false
+                    var lastPos = down.position
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            lastUpPos = change.position
+                            lastUpConsumed = change.isConsumed
+                            break
+                        }
+                        val delta = change.position - lastPos
+                        lastPos = change.position
+                        totalDx += delta.x
+                        totalDy += delta.y
+
+                        if (gestureMode == 0) {
+                            val absDx = abs(totalDx)
+                            val absDy = abs(totalDy)
+                            if (absDy >= touchSlop && absDy >= absDx) {
+                                // Yield immediately to parent vertical LazyColumn scroll (never consume!).
+                                gestureMode = 2
+                                return@awaitEachGesture
+                            }
+                            if (absDx > touchSlop && absDx > absDy * 1.35f) {
+                                gestureMode = 1
+                            }
+                        }
+                        if (gestureMode == 1) {
+                            change.consume()
+                            val targetX = (dragX.value + delta.x * 0.45f).coerceIn(-maxDragPx, maxDragPx)
+                            scope.launch { dragX.snapTo(targetX) }
+                        }
+                    }
+
+                    if (gestureMode == 1) {
+                        scope.launch {
+                            dragX.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
+                        }
+                        scope.launch {
+                            dragY.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 240f))
+                        }
+                    } else if (gestureMode == 0 && lastUpPos != null && !lastUpConsumed) {
+                        val moveDist = (lastUpPos - down.position).getDistance()
+                        if (moveDist <= touchSlop * 1.6f) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val origin = up.position
                             activeRipples.add(
                                 HeaderTapRipple(
-                                    origin = origin,
+                                    origin = lastUpPos,
                                     createdAtNanos = System.nanoTime(),
                                     color = activeEntry.accentColor
                                 )
@@ -440,7 +462,7 @@ fun TabHeaderArtwork(
 
                             val nowMs = System.currentTimeMillis()
                             val isDoubleTap = nowMs - lastTapMs <= 340L &&
-                                (origin - lastTapPos).getDistance() <= doubleTapDistPx
+                                (lastUpPos - lastTapPos).getDistance() <= doubleTapDistPx
                             if (isDoubleTap) {
                                 lastTapMs = 0L
                                 val next = SessionHeaderManager.cycleThemeInteractive(context)
@@ -448,7 +470,7 @@ fun TabHeaderArtwork(
                                 transientPillTrigger++
                             } else {
                                 lastTapMs = nowMs
-                                lastTapPos = origin
+                                lastTapPos = lastUpPos
                             }
                         }
                     }
@@ -532,7 +554,7 @@ fun TabHeaderArtwork(
                 }
 
                 // Foreground 2.5D glow & ambient particle layer shifting faster than backdrop
-                Canvas(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
@@ -545,64 +567,82 @@ fun TabHeaderArtwork(
                             translationX = tiltX * 16.dp.toPx() + dragX.value * 1.25f
                             translationY = (tiltY * maxShiftY + dragY.value * 0.5f).coerceIn(-maxShiftY, maxShiftY)
                         }
-                ) {
-                    val w = size.width
-                    val h = size.height
-                    val glowCenter = Offset(w * 0.70f, h * 0.28f)
-                    val glowRadius = maxOf(1f, w * 0.42f)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                theme.accentColor.copy(alpha = if (isDarkSurface) 0.14f else 0.10f),
-                                Color.Transparent
-                            ),
-                            center = glowCenter,
-                            radius = glowRadius
-                        ),
-                        radius = glowRadius,
-                        center = glowCenter
-                    )
-                    val smallDot = 1.15.dp.toPx()
-                    val largeDot = 1.85.dp.toPx()
-                    for (i in 0 until 9) {
-                        val fx = ((i * 0.193f + 0.11f) % 0.84f) + 0.08f
-                        val fy = ((i * 0.271f + 0.14f) % 0.54f) + 0.12f
-                        drawCircle(
-                            color = theme.accentColor.copy(alpha = if (i % 3 == 0) 0.24f else 0.14f),
-                            radius = if (i % 3 == 0) largeDot else smallDot,
-                            center = Offset(w * fx, h * fy)
-                        )
-                    }
-                }
+                        .drawWithCache {
+                            val w = size.width
+                            val h = size.height
+                            val glowCenter = Offset(w * 0.70f, h * 0.28f)
+                            val glowRadius = maxOf(1f, w * 0.42f)
+                            val glowBrush = Brush.radialGradient(
+                                colors = listOf(
+                                    theme.accentColor.copy(alpha = if (isDarkSurface) 0.14f else 0.10f),
+                                    Color.Transparent
+                                ),
+                                center = glowCenter,
+                                radius = glowRadius
+                            )
+                            val smallDot = 1.15.dp.toPx()
+                            val largeDot = 1.85.dp.toPx()
+                            val dotStrong = theme.accentColor.copy(alpha = 0.24f)
+                            val dotSoft = theme.accentColor.copy(alpha = 0.14f)
+                            val dots = List(9) { i ->
+                                val fx = ((i * 0.193f + 0.11f) % 0.84f) + 0.08f
+                                val fy = ((i * 0.271f + 0.14f) % 0.54f) + 0.12f
+                                Offset(w * fx, h * fy)
+                            }
+                            onDrawBehind {
+                                drawCircle(brush = glowBrush, radius = glowRadius, center = glowCenter)
+                                dots.forEachIndexed { i, pt ->
+                                    drawCircle(
+                                        color = if (i % 3 == 0) dotStrong else dotSoft,
+                                        radius = if (i % 3 == 0) largeDot else smallDot,
+                                        center = pt
+                                    )
+                                }
+                            }
+                        }
+                )
 
                 // Subtle tab-switch shimmer sweep & tap glow/ripple overlay (stays aligned with finger)
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val glowAlpha = pulseGlow.value
-                    if (glowAlpha > 0.005f) {
-                        drawRect(
-                            color = theme.accentColor.copy(alpha = glowAlpha * 0.35f)
-                        )
-                    }
-                    val sweep = shimmerSweep.value
-                    if (sweep in -0.4f..1.4f) {
-                        val beamX = size.width * sweep
-                        drawRect(
-                            brush = Brush.linearGradient(
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val halfBeam = size.width * 0.25f
+                            val shimmerBrush = Brush.linearGradient(
                                 colors = listOf(
                                     Color.Transparent,
                                     theme.accentColor.copy(alpha = 0.16f),
                                     Color.White.copy(alpha = 0.10f),
                                     Color.Transparent
                                 ),
-                                start = Offset(beamX - size.width * 0.25f, 0f),
-                                end = Offset(beamX + size.width * 0.25f, size.height)
+                                start = Offset(-halfBeam, 0f),
+                                end = Offset(halfBeam, size.height)
                             )
-                        )
-                    }
-                    if (activeRipples.isNotEmpty() && rippleClockNanos > 0L) {
-                        drawTapRipples(activeRipples, rippleClockNanos)
-                    }
-                }
+                            val rippleRingStroke = Stroke(width = 2.dp.toPx())
+                            onDrawBehind {
+                                val glowAlpha = pulseGlow.value
+                                if (glowAlpha > 0.005f) {
+                                    drawRect(
+                                        color = theme.accentColor.copy(alpha = glowAlpha * 0.35f)
+                                    )
+                                }
+                                val sweep = shimmerSweep.value
+                                if (sweep in -0.4f..1.4f) {
+                                    val beamX = size.width * sweep
+                                    translate(left = beamX) {
+                                        drawRect(
+                                            brush = shimmerBrush,
+                                            topLeft = Offset(-halfBeam, 0f),
+                                            size = androidx.compose.ui.geometry.Size(halfBeam * 2f, size.height)
+                                        )
+                                    }
+                                }
+                                if (activeRipples.isNotEmpty() && rippleClockNanos > 0L) {
+                                    drawTapRipples(activeRipples, rippleClockNanos, rippleRingStroke)
+                                }
+                            }
+                        }
+                )
             }
         }
 
@@ -643,31 +683,40 @@ fun TabHeaderArtwork(
         if (isMountainTheme) {
             // Strict safeTop-anchored fade for Light & Dark Mountain theme:
             // Begins at safeTop + 88.dp and reaches 100% solid bgColor at safeTop + 132.dp.
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val fadeStartY = (safeTopPx + 88.dp.toPx()).coerceAtMost(size.height)
-                val fadeEndY = (safeTopPx + 132.dp.toPx()).coerceAtMost(size.height)
-                if (fadeEndY > fadeStartY) {
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.00f to Color.Transparent,
-                            0.42f to bgFade.copy(alpha = 0.52f),
-                            0.78f to bgFade.copy(alpha = 0.92f),
-                            1.00f to bgFade,
-                            startY = fadeStartY,
-                            endY = fadeEndY
-                        ),
-                        topLeft = Offset(0f, fadeStartY),
-                        size = androidx.compose.ui.geometry.Size(size.width, fadeEndY - fadeStartY)
-                    )
-                }
-                if (size.height > fadeEndY) {
-                    drawRect(
-                        color = bgFade,
-                        topLeft = Offset(0f, fadeEndY),
-                        size = androidx.compose.ui.geometry.Size(size.width, size.height - fadeEndY)
-                    )
-                }
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val fadeStartY = (safeTopPx + 88.dp.toPx()).coerceAtMost(size.height)
+                        val fadeEndY = (safeTopPx + 132.dp.toPx()).coerceAtMost(size.height)
+                        val fadeBrush = if (fadeEndY > fadeStartY) {
+                            Brush.verticalGradient(
+                                0.00f to Color.Transparent,
+                                0.42f to bgFade.copy(alpha = 0.52f),
+                                0.78f to bgFade.copy(alpha = 0.92f),
+                                1.00f to bgFade,
+                                startY = fadeStartY,
+                                endY = fadeEndY
+                            )
+                        } else null
+                        onDrawBehind {
+                            if (fadeBrush != null) {
+                                drawRect(
+                                    brush = fadeBrush,
+                                    topLeft = Offset(0f, fadeStartY),
+                                    size = androidx.compose.ui.geometry.Size(size.width, fadeEndY - fadeStartY)
+                                )
+                            }
+                            if (size.height > fadeEndY) {
+                                drawRect(
+                                    color = bgFade,
+                                    topLeft = Offset(0f, fadeEndY),
+                                    size = androidx.compose.ui.geometry.Size(size.width, size.height - fadeEndY)
+                                )
+                            }
+                        }
+                    }
+            )
         } else {
             // Seamless 5-stop bottom fade into 100% solid background for Doom & cinematic artwork
             Box(
@@ -729,7 +778,8 @@ fun TabHeaderArtwork(
 
 private fun DrawScope.drawTapRipples(
     ripples: List<HeaderTapRipple>,
-    nowNanos: Long
+    nowNanos: Long,
+    ringStroke: Stroke
 ) {
     ripples.forEach { ripple ->
         val elapsed = (nowNanos - ripple.createdAtNanos).coerceAtLeast(0L)
@@ -739,28 +789,26 @@ private fun DrawScope.drawTapRipples(
         val ringRadius = (10f + 52f * eased).dp.toPx()
 
         drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    ripple.color.copy(alpha = 0.28f * fade),
-                    Color.Transparent
-                ),
-                center = ripple.origin,
-                radius = ringRadius
-            ),
+            color = ripple.color.copy(alpha = 0.14f * fade),
             radius = ringRadius,
+            center = ripple.origin
+        )
+        drawCircle(
+            color = ripple.color.copy(alpha = 0.08f * fade),
+            radius = ringRadius * 0.62f,
             center = ripple.origin
         )
         drawCircle(
             color = ripple.color.copy(alpha = 0.65f * fade),
             radius = ringRadius,
             center = ripple.origin,
-            style = Stroke(width = (2.0f * fade + 0.5f).dp.toPx())
+            style = ringStroke
         )
     }
 }
 
 /**
- * Translucent dark glass circular header button (`#0E0D0D @ 72%`, `1.dp` `White @ 12%` border)
+ * Translucent glass circular header button that adapts cleanly to light and dark surfaces
  * with preserved 48.dp minimum accessibility hit area.
  */
 @Composable
@@ -771,11 +819,14 @@ fun TabHeaderGlassIconButton(
     accentFill: Color? = null,
     content: @Composable () -> Unit
 ) {
-    val bg = accentFill ?: HeaderGlassSurfaceColor
-    val border = if (highlighted) {
-        Color.White.copy(alpha = 0.28f)
-    } else {
-        HeaderGlassBorderColor
+    val colors = MorganTheme.colors
+    val tokens = nothingTokensFor(colors.isDark)
+    val bg = accentFill ?: if (colors.isDark) HeaderGlassSurfaceColor else tokens.surfaceGlass
+    val border = when {
+        highlighted && colors.isDark -> Color.White.copy(alpha = 0.28f)
+        highlighted -> tokens.hairlineStrong
+        colors.isDark -> HeaderGlassBorderColor
+        else -> tokens.hairline
     }
     Surface(
         shape = CircleShape,
@@ -800,9 +851,9 @@ fun TabHeaderGlassIconButton(
 }
 
 /**
- * Pure OLED black Nothing OS Glyph Matrix animated header artwork featuring a monochrome micro dot
- * grid, concentric segmented Glyph LED arcs, a calm sweeping white arc segment, and a breathing
- * signal-red telemetry dot.
+ * Nothing OS Glyph Matrix animated header artwork featuring a monochrome micro dot grid,
+ * concentric segmented Glyph LED arcs, a calm sweeping arc segment, and a breathing signal-red
+ * telemetry dot. Adapts cleanly between OLED dark and Ceramic White Nothing OS (`bgBase`).
  */
 @Composable
 private fun NothingGlyphHeaderBackdrop(
@@ -819,109 +870,128 @@ private fun NothingGlyphHeaderBackdrop(
         ),
         label = "nothing_glyph_phase"
     )
-    val baseBg = if (isDark) Color(0xFF000000) else Color(0xFFF2F2EE)
+    val baseBg = if (isDark) Color(0xFF000000) else NothingLightTokens.bgBase
     val dotColor = if (isDark) Color(0xFF26262A) else Color(0xFFD2D2CA)
     val dotActive = if (isDark) Color(0xFF5C5C62) else Color(0xFF8C8C84)
-    val arcInk = if (isDark) Color.White else Color(0xFF0B0B0D)
-    Canvas(modifier = modifier.background(baseBg)) {
-        val w = size.width
-        val h = size.height
-        val step = 18.dp.toPx()
-        val dotR = 1.25.dp.toPx()
-        val redDot = Color(0xFFD71921)
-        val center = Offset(w * 0.78f, h * 0.44f)
-        val maxR = minOf(w, h) * 0.44f
-        val sweep = pulse * (2f * kotlin.math.PI.toFloat())
-        val breath: Float = (0.5f + 0.5f * kotlin.math.sin(sweep * 2f).toFloat())
+    val arcInk = if (isDark) Color.White else NothingLightTokens.inkPrimary
+    val redDot = if (isDark) Color(0xFFD71921) else NothingLightTokens.nothingRed
+    Box(
+        modifier = modifier
+            .background(baseBg)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val step = 18.dp.toPx()
+                val dotR = 1.25.dp.toPx()
+                val center = Offset(w * 0.78f, h * 0.44f)
+                val maxR = minOf(w, h) * 0.44f
+                val ringRect = androidx.compose.ui.geometry.Size(maxR * 2f, maxR * 2f)
+                val ringTopLeft = Offset(center.x - maxR, center.y - maxR)
+                val whiteStroke = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                val dimStroke = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round)
+                val innerStroke = Stroke(width = 1.dp.toPx())
+                val innerR = maxR * 0.46f
+                val barStartX = 18.dp.toPx()
+                val barY = h * 0.78f
+                val barEndX = w * 0.36f
+                val barStroke = 1.dp.toPx()
+                val staticDots = mutableListOf<Offset>()
+                val ringDots = mutableListOf<Offset>()
+                var y = step * 0.6f
+                while (y < h) {
+                    var x = step * 0.6f
+                    while (x < w) {
+                        val dx = x - center.x
+                        val dy = y - center.y
+                        val dist = sqrt(dx * dx + dy * dy)
+                        if (abs(dist - maxR) < step * 0.85f) {
+                            ringDots.add(Offset(x, y))
+                        } else {
+                            staticDots.add(Offset(x, y))
+                        }
+                        x += step
+                    }
+                    y += step
+                }
+                val dimArc20 = arcInk.copy(alpha = 0.20f)
+                val dimArc14 = arcInk.copy(alpha = 0.14f)
+                val innerRingColor = arcInk.copy(alpha = 0.16f)
+                val redCoreRadius = 4.5.dp.toPx()
+                val redHaloBase = 12.dp.toPx()
+                val redHaloAmp = 4.dp.toPx()
+                val barPipRadius = 2.6.dp.toPx()
+                onDrawBehind {
+                    val sweep = pulse * (2f * PI.toFloat())
+                    val breath = 0.5f + 0.5f * sin(sweep * 2f)
+                    val activeRingDotColor = dotActive.copy(alpha = 0.42f + 0.28f * breath)
 
-        var y = step * 0.6f
-        while (y < h) {
-            var x = step * 0.6f
-            while (x < w) {
-                val dx = x - center.x
-                val dy = y - center.y
-                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
-                val nearRing = kotlin.math.abs(dist - maxR) < step * 0.85f
-                drawCircle(
-                    color = if (nearRing) dotActive.copy(alpha = 0.42f + 0.28f * breath) else dotColor,
-                    radius = dotR,
-                    center = Offset(x, y)
-                )
-                x += step
+                    for (i in staticDots.indices) {
+                        drawCircle(color = dotColor, radius = dotR, center = staticDots[i])
+                    }
+                    for (i in ringDots.indices) {
+                        drawCircle(color = activeRingDotColor, radius = dotR, center = ringDots[i])
+                    }
+
+                    // Outer segmented Glyph ring arcs
+                    drawArc(
+                        color = dimArc20,
+                        startAngle = -70f,
+                        sweepAngle = 110f,
+                        useCenter = false,
+                        topLeft = ringTopLeft,
+                        size = ringRect,
+                        style = dimStroke
+                    )
+                    drawArc(
+                        color = dimArc14,
+                        startAngle = 80f,
+                        sweepAngle = 160f,
+                        useCenter = false,
+                        topLeft = ringTopLeft,
+                        size = ringRect,
+                        style = dimStroke
+                    )
+                    drawArc(
+                        color = arcInk.copy(alpha = if (isDark) 0.58f + 0.26f * breath else 0.42f + 0.24f * breath),
+                        startAngle = pulse * 360f,
+                        sweepAngle = 46f,
+                        useCenter = false,
+                        topLeft = ringTopLeft,
+                        size = ringRect,
+                        style = whiteStroke
+                    )
+
+                    // Inner micro matrix ring & signature red telemetry dot
+                    drawCircle(
+                        color = innerRingColor,
+                        radius = innerR,
+                        center = center,
+                        style = innerStroke
+                    )
+                    drawCircle(
+                        color = redDot.copy(alpha = 0.28f + 0.20f * breath),
+                        radius = redHaloBase + redHaloAmp * breath,
+                        center = center
+                    )
+                    drawCircle(
+                        color = redDot,
+                        radius = redCoreRadius,
+                        center = center
+                    )
+
+                    // Lower-left hairline registration bar & red accent pip
+                    drawLine(
+                        color = dimArc14,
+                        start = Offset(barStartX, barY),
+                        end = Offset(barEndX, barY),
+                        strokeWidth = barStroke
+                    )
+                    drawCircle(
+                        color = redDot.copy(alpha = 0.65f + 0.35f * breath),
+                        radius = barPipRadius,
+                        center = Offset(barStartX, barY)
+                    )
+                }
             }
-            y += step
-        }
-
-        // Outer segmented Glyph ring arcs
-        val ringRect = androidx.compose.ui.geometry.Size(maxR * 2f, maxR * 2f)
-        val ringTopLeft = Offset(center.x - maxR, center.y - maxR)
-        val whiteStroke = androidx.compose.ui.graphics.drawscope.Stroke(
-            width = 2.6.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        val dimStroke = androidx.compose.ui.graphics.drawscope.Stroke(
-            width = 2.0.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawArc(
-            color = arcInk.copy(alpha = 0.20f),
-            startAngle = -70f,
-            sweepAngle = 110f,
-            useCenter = false,
-            topLeft = ringTopLeft,
-            size = ringRect,
-            style = dimStroke
-        )
-        drawArc(
-            color = arcInk.copy(alpha = 0.14f),
-            startAngle = 80f,
-            sweepAngle = 160f,
-            useCenter = false,
-            topLeft = ringTopLeft,
-            size = ringRect,
-            style = dimStroke
-        )
-        drawArc(
-            color = arcInk.copy(alpha = if (isDark) 0.58f + 0.26f * breath else 0.42f + 0.24f * breath),
-            startAngle = pulse * 360f,
-            sweepAngle = 46f,
-            useCenter = false,
-            topLeft = ringTopLeft,
-            size = ringRect,
-            style = whiteStroke
-        )
-
-        // Inner micro matrix ring & signature red telemetry dot
-        val innerR = maxR * 0.46f
-        drawCircle(
-            color = arcInk.copy(alpha = 0.16f),
-            radius = innerR,
-            center = center,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
-        )
-        drawCircle(
-            color = redDot.copy(alpha = 0.28f + 0.20f * breath),
-            radius = 12.dp.toPx() + 4.dp.toPx() * breath,
-            center = center
-        )
-        drawCircle(
-            color = redDot,
-            radius = 4.5.dp.toPx(),
-            center = center
-        )
-
-        // Lower-left hairline registration bar & red accent pip
-        val barY = h * 0.78f
-        drawLine(
-            color = arcInk.copy(alpha = 0.14f),
-            start = Offset(18.dp.toPx(), barY),
-            end = Offset(w * 0.36f, barY),
-            strokeWidth = 1.dp.toPx()
-        )
-        drawCircle(
-            color = redDot.copy(alpha = 0.65f + 0.35f * breath),
-            radius = 2.6.dp.toPx(),
-            center = Offset(18.dp.toPx(), barY)
-        )
-    }
+    )
 }

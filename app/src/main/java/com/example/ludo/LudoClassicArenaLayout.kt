@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,9 +85,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
-import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
-import coil.size.Size as CoilSize
+import coil.size.Precision
 import com.example.data.FeedbackManager
 import com.example.data.VoiceCallManager
 import com.example.data.feedback.FeedbackEventKind
@@ -729,13 +729,17 @@ private fun ClassicArenaFloatingBubbleContent(
         }
         isRemoteMedia -> {
             val gifLoader = rememberMorganGifImageLoader()
-            val imageRequest = remember(mediaUrl) {
+            val density = LocalDensity.current
+            val reactionPx = remember(density) { with(density) { 84.dp.roundToPx() } }
+            val imageRequest = remember(context, mediaUrl, reactionPx) {
                 ImageRequest.Builder(context)
                     .data(mediaUrl)
-                    .size(CoilSize.ORIGINAL)
+                    .size(reactionPx, reactionPx)
+                    .precision(Precision.INEXACT)
                     .crossfade(false)
                     .build()
             }
+            var failedLoad by remember(mediaUrl) { mutableStateOf(false) }
             Surface(
                 onClick = onClick,
                 shape = RoundedCornerShape(14.dp),
@@ -746,34 +750,29 @@ private fun ClassicArenaFloatingBubbleContent(
                     .size(84.dp)
                     .testTag("classic_arena_gif_bubble_$seat")
             ) {
-                SubcomposeAsyncImage(
-                    model = imageRequest,
-                    imageLoader = gifLoader,
-                    contentDescription = "Sticker — tap to reply",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(4.dp),
-                    loading = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(rememberShimmerModifier())
+                if (failedLoad) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Sticker",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
                         )
-                    },
-                    error = {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Sticker",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
-                        }
                     }
-                )
+                } else {
+                    AsyncImage(
+                        model = imageRequest,
+                        imageLoader = gifLoader,
+                        contentDescription = "Sticker — tap to reply",
+                        contentScale = ContentScale.Fit,
+                        onError = { failedLoad = true },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(4.dp)
+                    )
+                }
             }
         }
         isPureEmoji -> {

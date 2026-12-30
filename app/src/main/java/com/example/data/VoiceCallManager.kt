@@ -2048,23 +2048,32 @@ object VoiceCallManager {
         return runCatching {
             val resolver = context.contentResolver
             val folder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Recordings/Morgan" else "Music/Morgan"
+            val mimeType = when (sourceFile.extension.lowercase()) {
+                "m4a", "mp4" -> "audio/mp4"
+                "wav" -> "audio/wav"
+                "mp3" -> "audio/mpeg"
+                "ogg" -> "audio/ogg"
+                else -> "audio/aac"
+            }
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, sourceFile.name)
-                put(MediaStore.Audio.Media.MIME_TYPE, "audio/aac")
+                put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
                 put(MediaStore.Audio.Media.RELATIVE_PATH, folder)
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
-            resolver.openOutputStream(uri)?.use { out ->
-                sourceFile.inputStream().use { input -> input.copyTo(out) }
-            } ?: run {
-                resolver.delete(uri, null, null)
-                return@runCatching false
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    sourceFile.inputStream().use { input -> input.copyTo(out) }
+                } ?: error("Could not open MediaStore audio stream")
+                values.clear()
+                values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
             }
-            values.clear()
-            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            true
         }.onFailure { err ->
             Log.w(TAG, "MediaStore recording export failed", err)
         }.getOrDefault(false)

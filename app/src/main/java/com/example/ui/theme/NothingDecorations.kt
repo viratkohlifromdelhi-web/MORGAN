@@ -50,14 +50,16 @@ fun morganCardShape(): Shape =
     RoundedCornerShape(morganCardCornerRadius())
 
 /**
- * Subtle cached OLED micro dot-matrix background modifier (zero allocations on scroll/redraw).
+ * Subtle cached micro dot-matrix background modifier (zero allocations on scroll/redraw).
  */
 fun Modifier.nothingDotGridBackground(
     enabled: Boolean,
-    dotColor: Color = Color(0xFF1E1E22),
+    dotColor: Color = Color.Unspecified,
     spacing: Dp = 18.dp,
-    dotRadius: Dp = 1.1.dp
+    dotRadius: Dp = 1.1.dp,
+    isDark: Boolean = false
 ): Modifier = if (!enabled) this else this.drawWithCache {
+    val resolvedDot = if (dotColor != Color.Unspecified) dotColor else nothingTokensFor(isDark).dotGridColor
     val step = spacing.toPx().coerceAtLeast(8f)
     val radius = dotRadius.toPx().coerceAtLeast(0.8f)
     onDrawBehind {
@@ -65,11 +67,44 @@ fun Modifier.nothingDotGridBackground(
         while (y < size.height) {
             var x = step * 0.5f
             while (x < size.width) {
-                drawCircle(color = dotColor, radius = radius, center = Offset(x, y))
+                drawCircle(color = resolvedDot, radius = radius, center = Offset(x, y))
                 x += step
             }
             y += step
         }
+    }
+}
+
+/**
+ * Subtle corner blueprint registration ticks drawn via `drawWithCache` (zero per-frame allocations).
+ */
+fun Modifier.nothingRegistrationTicks(
+    enabled: Boolean,
+    isDark: Boolean = false,
+    cornerInset: Dp = 7.dp,
+    tickLength: Dp = 6.dp,
+    color: Color = Color.Unspecified
+): Modifier = if (!enabled) this else this.drawWithCache {
+    val resolved = if (color != Color.Unspecified) color else nothingTokensFor(isDark).inkTertiary.copy(alpha = 0.28f)
+    val inset = cornerInset.toPx()
+    val len = tickLength.toPx()
+    val stroke = 1.dp.toPx()
+    onDrawWithContent {
+        drawContent()
+        val r = size.width - inset
+        val b = size.height - inset
+        // Top-left
+        drawLine(resolved, Offset(inset, inset), Offset(inset + len, inset), stroke)
+        drawLine(resolved, Offset(inset, inset), Offset(inset, inset + len), stroke)
+        // Top-right
+        drawLine(resolved, Offset(r - len, inset), Offset(r, inset), stroke)
+        drawLine(resolved, Offset(r, inset), Offset(r, inset + len), stroke)
+        // Bottom-left
+        drawLine(resolved, Offset(inset, b), Offset(inset + len, b), stroke)
+        drawLine(resolved, Offset(inset, b - len), Offset(inset, b), stroke)
+        // Bottom-right
+        drawLine(resolved, Offset(r - len, b), Offset(r, b), stroke)
+        drawLine(resolved, Offset(r, b - len), Offset(r, b), stroke)
     }
 }
 
@@ -79,15 +114,19 @@ fun Modifier.nothingDotGridBackground(
 fun Modifier.nothingWireframeBox(
     enabled: Boolean,
     cornerRadius: Dp = 14.dp,
-    borderColor: Color = Color(0xFF2A2A2E),
-    fillColor: Color = Color(0xFF0C0C0C)
+    borderColor: Color = Color.Unspecified,
+    fillColor: Color = Color.Unspecified,
+    isDark: Boolean = false
 ): Modifier {
     if (!enabled) return this
+    val tokens = nothingTokensFor(isDark)
+    val resolvedBorder = if (borderColor != Color.Unspecified) borderColor else tokens.hairline
+    val resolvedFill = if (fillColor != Color.Unspecified) fillColor else tokens.surfaceCard
     val shape = RoundedCornerShape(cornerRadius)
     return this
         .clip(shape)
-        .background(fillColor, shape)
-        .border(1.dp, borderColor, shape)
+        .background(resolvedFill, shape)
+        .border(1.dp, resolvedBorder, shape)
 }
 
 /**
@@ -96,7 +135,7 @@ fun Modifier.nothingWireframeBox(
 @Composable
 fun NothingDotDivider(
     modifier: Modifier = Modifier,
-    dotColor: Color = Color(0xFF2E2E32),
+    dotColor: Color = nothingTokensFor(MorganTheme.colors.isDark).hairline,
     leadingRedDot: Boolean = false
 ) {
     Canvas(
@@ -131,7 +170,7 @@ fun NothingDotMatrixBadge(
     cols: Int = 3,
     activeIndices: Set<Int> = setOf(0, 2, 4, 6, 8),
     activeColor: Color = NothingSignalRed,
-    inactiveColor: Color = Color(0xFF2C2C30),
+    inactiveColor: Color = nothingTokensFor(MorganTheme.colors.isDark).dotMatrixInactive,
     dotSize: Dp = 3.dp,
     gap: Dp = 2.dp,
     modifier: Modifier = Modifier

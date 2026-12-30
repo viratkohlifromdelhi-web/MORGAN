@@ -14,7 +14,8 @@ enum class MatchGameType(
     SNAKES("SNAKES", "Snakes & Ladders", "Snakes"),
     CHESS("CHESS", "Chess", "Chess"),
     DOTS("DOTS", "Dots & Boxes", "Dots"),
-    STRIKE("STRIKE", "Strike Pitch", "Strike");
+    STRIKE("STRIKE", "Strike Pitch", "Strike"),
+    TICTACTOE("TICTACTOE", "Tic Tac Toe", "TTT");
 
     companion object {
         fun fromWire(raw: String?): MatchGameType =

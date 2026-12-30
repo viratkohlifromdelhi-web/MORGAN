@@ -451,15 +451,7 @@ fun SnakesGameScreen(
     var lockedShakeUid by remember { mutableStateOf<String?>(null) }
     val lockedShakeAnim = remember { Animatable(0f) }
 
-    var displayedTickerText by remember(meta.roomCode) {
-        mutableStateOf(
-            when {
-                isLocalPassAndPlay -> "${activeTurnPlayer?.bestName ?: "Player 1"}'s Turn • Roll 1 to unlock"
-                isMyTurn -> "Your Turn • Roll 1 to unlock"
-                else -> "${activeTurnPlayer?.bestName ?: "Player"}'s Turn"
-            }
-        )
-    }
+    var displayedTickerText by remember(meta.roomCode) { mutableStateOf("") }
     var displayedEventType by remember(meta.roomCode) { mutableStateOf<SnakesEventType?>(SnakesEventType.NORMAL) }
     val reducedMotion = LocalReducedMotion.current
     var lastAnimatedRollId by remember(meta.roomCode) { mutableStateOf(game.lastRoll?.rollId.orEmpty()) }
@@ -602,12 +594,8 @@ fun SnakesGameScreen(
                 val turnName = room.players[game.turnUid]?.bestName ?: "Player"
                 displayedTickerText = when {
                     isFinished -> "🏆 ${room.players[game.winnerUid]?.bestName ?: "Winner"} Wins!"
-                    isLocalPassAndPlay && activePos == 0 -> "$turnName's Turn • Roll 1 to unlock"
-                    isLocalPassAndPlay -> "$turnName's Turn • Tap Dice"
-                    isMyTurn && activePos == 0 -> "Your Turn • Roll 1 to unlock"
-                    isMyTurn -> "Your Turn • Tap Dice"
                     uiState.isSoloMode && game.turnUid == SnakesViewModel.BOT_VIPER_UID -> "Viper Bot is thinking..."
-                    else -> "$turnName's Turn"
+                    else -> ""
                 }
             }
         }
@@ -782,7 +770,7 @@ fun SnakesGameScreen(
                     // Online RTDB transaction failed/aborted or stalled: cleanly stop spinning instead of spinning 4-5s.
                     isDiceRolling = false
                     isDiceRollingFast = false
-                    displayedTickerText = if (isMyTurn) "Your Turn • Tap Dice" else displayedTickerText
+                    displayedTickerText = if (isMyTurn) "" else displayedTickerText
                     break
                 }
                 if (nowMs - lastDecoyAtMs >= com.example.ludo.LUDO_DICE_DECOY_INTERVAL_MS) {
@@ -1285,15 +1273,9 @@ fun SnakesGameScreen(
 
             displayedTickerText = when {
                 freshFinished -> "🏆 ${freshRoom.players[freshGame.winnerUid]?.bestName ?: "Winner"} Wins!"
-                nextUid == currentUserId && roll.rollerUid == currentUserId ->
-                    "Bonus Roll! • Tap Dice"
-                nextUid == currentUserId && myPosNow == 0 ->
-                    "Your Turn • Roll 1 to unlock"
-                nextUid == currentUserId ->
-                    "Your Turn • Tap Dice"
                 uiState.isSoloMode && nextUid == SnakesViewModel.BOT_VIPER_UID ->
                     "Viper Bot is thinking..."
-                else -> "$nextPlayerName's Turn"
+                else -> ""
             }
             displayedEventType = SnakesEventType.NORMAL
             if (!freshFinished && freshGame.phase == SnakesGamePhase.ROLLING) {
@@ -2478,6 +2460,7 @@ private fun SnakesStatusTicker(
     eventType: SnakesEventType?,
     modifier: Modifier = Modifier
 ) {
+    if (statusText.isBlank()) return
     val colors = MorganTheme.colors
     val accent = when (eventType) {
         SnakesEventType.LADDER -> Color(0xFF315DA8) // cobalt: upward move
@@ -3064,7 +3047,17 @@ private fun SnakesChatDrawerOverlay(
                                 }
                             }
                         } else {
-                            items(reversedMessages, key = { it.id }) { msg ->
+                            items(
+                                items = reversedMessages,
+                                key = { it.id },
+                                contentType = {
+                                    if (it.senderUid.isBlank() || it.senderUid.equals("system", ignoreCase = true) || it.senderName.equals("System", ignoreCase = true)) {
+                                        "snakes_sys"
+                                    } else {
+                                        "snakes_msg"
+                                    }
+                                }
+                            ) { msg ->
                                 val isMine = msg.senderUid == currentUserId
                                 val isSystem = msg.senderUid.isBlank() ||
                                     msg.senderUid.equals("system", ignoreCase = true) ||
@@ -3227,7 +3220,11 @@ private fun SnakesChatDrawerOverlay(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(KineticStickerCategory.entries) { cat ->
+                            items(
+                                items = KineticStickerCategory.entries,
+                                key = { it.name },
+                                contentType = { "snakes_sticker_cat" }
+                            ) { cat ->
                                 val active = cat == selectedStickerCategory
                                 Surface(
                                     onClick = { selectedStickerCategory = cat },
@@ -3252,7 +3249,11 @@ private fun SnakesChatDrawerOverlay(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            items(stickers, key = { it.id }) { sticker ->
+                            items(
+                                items = stickers,
+                                key = { it.id },
+                                contentType = { "snakes_sticker" }
+                            ) { sticker ->
                                 KineticStickerCard(
                                     sticker = sticker,
                                     compact = true,
@@ -3282,7 +3283,11 @@ private fun SnakesChatDrawerOverlay(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(gameEmojis) { emoji ->
+                        items(
+                            items = gameEmojis,
+                            key = { "snakes_emoji_$it" },
+                            contentType = { "snakes_emoji" }
+                        ) { emoji ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()
@@ -3297,7 +3302,11 @@ private fun SnakesChatDrawerOverlay(
                                 }
                             }
                         }
-                        items(QUICK_SNAKES_BANTER) { banter ->
+                        items(
+                            items = QUICK_SNAKES_BANTER,
+                            key = { "snakes_banter_$it" },
+                            contentType = { "snakes_banter" }
+                        ) { banter ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()

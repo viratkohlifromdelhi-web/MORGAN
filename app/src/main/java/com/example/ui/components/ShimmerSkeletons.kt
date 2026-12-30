@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import android.net.Uri
-import android.os.Build
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -35,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -312,15 +310,7 @@ fun UploadingMediaBubble(
                             model = previewUri,
                             contentDescription = "Uploading media preview",
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        Modifier.blur(10.dp)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
+                            modifier = Modifier.fillMaxSize()
                         )
                     } else {
                         Icon(
@@ -334,7 +324,7 @@ fun UploadingMediaBubble(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = if (isFailed) 0.56f else 0.38f))
+                            .background(Color.Black.copy(alpha = if (isFailed) 0.60f else 0.46f))
                     )
 
                     if (isFailed) {

@@ -208,7 +208,11 @@ fun GameRecordingsColumn(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(filtered, key = { it.id }) { rec ->
+                items(
+                    items = filtered,
+                    key = { it.id },
+                    contentType = { "recording_card" }
+                ) { rec ->
                     val isActive = playback.activeRecordingId == rec.id
                     val isPlaying = isActive && playback.isPlaying
                     val canManage = VaultRecordingRepository.canManage(rec, currentUid)
@@ -350,7 +354,11 @@ fun GameRecordingsColumn(
                             .heightIn(max = 280.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(rooms, key = { it.id }) { room ->
+                        items(
+                            items = rooms,
+                            key = { it.id },
+                            contentType = { "share_chat_room" }
+                        ) { room ->
                             val title = room.displayTitle(currentUid)
                             Surface(
                                 onClick = {

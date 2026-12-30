@@ -12,8 +12,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +52,7 @@ import com.example.ui.theme.NothingPaletteTokens
 import com.example.ui.theme.NothingTextStyles
 import com.example.ui.theme.nothingTokensFor
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -186,15 +187,38 @@ fun NothingSeekSlider(
                 .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
-                    detectTapGestures { offset ->
-                        onSeek((offset.x / trackWidthPx).coerceIn(0f, 1f))
-                    }
-                }
-                .pointerInput(enabled) {
-                    if (!enabled) return@pointerInput
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        onSeek((change.position.x / trackWidthPx).coerceIn(0f, 1f))
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val touchSlop = viewConfiguration.touchSlop
+                        var draggingHorizontal = false
+                        var released = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                released = true
+                                if (!draggingHorizontal && !change.isConsumed) {
+                                    onSeek((change.position.x / trackWidthPx).coerceIn(0f, 1f))
+                                }
+                                break
+                            }
+                            val dx = change.position.x - down.position.x
+                            val dy = change.position.y - down.position.y
+                            if (!draggingHorizontal) {
+                                if (abs(dy) >= touchSlop && abs(dy) >= abs(dx)) {
+                                    // Yield immediately to parent vertical scroll.
+                                    return@awaitEachGesture
+                                }
+                                if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.35f) {
+                                    draggingHorizontal = true
+                                }
+                            }
+                            if (draggingHorizontal) {
+                                change.consume()
+                                onSeek((change.position.x / trackWidthPx).coerceIn(0f, 1f))
+                            }
+                        }
+                        if (!released) return@awaitEachGesture
                     }
                 }
         ) {
@@ -255,22 +279,41 @@ fun NothingToggleSwitch(
 ) {
     val haptic = LocalHapticFeedback.current
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 22.dp else 4.dp,
+        targetValue = if (checked) 26.dp else 4.dp,
         animationSpec = NothingMotion.mechanicalSpring(),
         label = "nothing_switch_offset"
     )
     val rimColor by animateColorAsState(
         targetValue = when {
-            checked && useRedAccent -> tokens.nothingRed.copy(alpha = 0.72f)
-            checked -> tokens.hairlineStrong
-            else -> tokens.hairline
+            checked && useRedAccent -> tokens.nothingRed
+            checked && !tokens.isDark -> Color(0xFF141416)
+            checked -> tokens.inkPrimary
+            !tokens.isDark -> Color(0xFF9A9A92)
+            else -> tokens.hairlineStrong
         },
         label = "nothing_switch_rim"
     )
     val trackColor by animateColorAsState(
-        targetValue = if (checked && useRedAccent) tokens.nothingRedDim else tokens.surfaceCard,
+        targetValue = when {
+            checked && useRedAccent -> tokens.nothingRed
+            checked && !tokens.isDark -> Color(0xFF141416)
+            checked -> tokens.inkPrimary
+            !tokens.isDark -> Color(0xFFDCDCD4)
+            else -> tokens.surfaceLow
+        },
         label = "nothing_switch_track"
     )
+    val thumbFill = when {
+        checked && !useRedAccent && tokens.isDark -> tokens.bgBase
+        checked -> Color.White
+        !tokens.isDark -> Color.White
+        else -> Color.Transparent
+    }
+    val thumbBorderColor = when {
+        checked -> Color.Transparent
+        !tokens.isDark -> Color(0xFF767670)
+        else -> tokens.inkTertiary
+    }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -297,16 +340,10 @@ fun NothingToggleSwitch(
                     .offset(x = thumbOffset)
                     .size(18.dp)
                     .clip(CircleShape)
-                    .background(
-                        when {
-                            checked && useRedAccent -> tokens.nothingRed
-                            checked -> tokens.inkPrimary
-                            else -> Color.Transparent
-                        }
-                    )
+                    .background(thumbFill)
                     .border(
                         width = if (checked) 0.dp else 1.5.dp,
-                        color = if (checked) Color.Transparent else tokens.inkTertiary,
+                        color = thumbBorderColor,
                         shape = CircleShape
                     )
             )

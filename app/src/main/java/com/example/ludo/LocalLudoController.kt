@@ -795,9 +795,6 @@ class LocalLudoController(
                 showBanner(cutMsg, kind = LudoBannerKind.CAPTURE, durationMs = 2_200L)
             }
             outcome.reachedHome -> showBanner("✨ $moverName reached Home! +1 Roll", kind = LudoBannerKind.HOME, durationMs = 1_800L)
-            landedGlobal != null && landedGlobal in LudoEngine.starGlobalIndices(isSix) -> {
-                showBanner("⭐ $moverName landed on Safe Star!", kind = LudoBannerKind.EVENT, durationMs = 1_800L)
-            }
         }
 
         scheduleBotIfNeeded()

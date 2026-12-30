@@ -109,7 +109,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.ChatSchemaConstants
 import com.example.data.GifItem
@@ -758,7 +758,7 @@ fun GifPickerModalSheet(
                                 .testTag("gif_item_${item.id}")
                         ) {
                             if (item.url.startsWith("http")) {
-                                SubcomposeAsyncImage(
+                                AsyncImage(
                                     model = item.url,
                                     contentDescription = item.title,
                                     contentScale = ContentScale.Crop,
@@ -1090,7 +1090,7 @@ fun PhotoLightboxDialog(
                 }
         ) {
             val gifLoader = com.example.ui.components.rememberMorganGifImageLoader()
-            SubcomposeAsyncImage(
+            AsyncImage(
                 model = imageUrl,
                 imageLoader = gifLoader,
                 contentDescription = "Full-screen photo",

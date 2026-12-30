@@ -253,10 +253,16 @@ fun ContactProfileScreen(
         }
     }
 
-    LaunchedEffect(isOverlayActive, chat?.id) {
+    val isMediaTabOpen = selectedProfileTab == 1
+    LaunchedEffect(isOverlayActive, chat?.id, isMediaTabOpen) {
         if (isOverlayActive && chat != null) {
-            isLoadingMedia = true
-            mediaMessages = runCatching { onLoadSharedMedia() }.getOrDefault(emptyList())
+            if (mediaMessages.isEmpty()) {
+                isLoadingMedia = true
+            }
+            val loaded = runCatching { onLoadSharedMedia() }.getOrNull()
+            if (loaded != null) {
+                mediaMessages = loaded
+            }
             isLoadingMedia = false
         }
     }
@@ -1379,61 +1385,73 @@ fun ContactProfileScreen(
                                         )
                                     }
                                 } else {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    val gridRows = remember(flatSharedMedia) { flatSharedMedia.chunked(3) }
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        flatSharedMedia.take(10).forEachIndexed { idx, (item, _, _) ->
-                                            val thumbUrl = item.thumbnailUrl.ifBlank { item.url }
-                                            val decodeVideoFrame = item.isVideo && item.thumbnailUrl.isBlank()
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(70.dp)
-                                                    .clip(RoundedCornerShape(13.dp))
-                                                    .background(colors.surfaceElevated)
-                                                    .morganBounceClick(
-                                                        pressedScale = 0.968f,
-                                                        haptic = false,
-                                                        playSound = true
-                                                    ) {
-                                                        viewerStartIndex = idx
-                                                    }
-                                                    .testTag("contact_shared_media_thumb_$idx")
+                                        gridRows.forEachIndexed { rowIdx, rowItems ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
-                                                MorganCachedImage(
-                                                    url = thumbUrl,
-                                                    targetSizeDp = 70.dp,
-                                                    contentDescription = if (item.isVideo) "Shared video" else "Shared photo",
-                                                    contentScale = ContentScale.Crop,
-                                                    enableVideoFrameDecoder = decodeVideoFrame,
-                                                    fallback = {
-                                                        Icon(
-                                                            imageVector = if (item.isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.BrokenImage,
-                                                            contentDescription = null,
-                                                            tint = colors.textSecondary.copy(alpha = 0.45f),
-                                                            modifier = Modifier.size(22.dp)
-                                                        )
-                                                    },
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                                if (item.isVideo) {
+                                                rowItems.forEachIndexed { colIdx, (item, _, _) ->
+                                                    val idx = rowIdx * 3 + colIdx
+                                                    val thumbUrl = item.thumbnailUrl.ifBlank { item.url }
+                                                    val decodeVideoFrame = item.isVideo && item.thumbnailUrl.isBlank()
                                                     Box(
-                                                        contentAlignment = Alignment.Center,
                                                         modifier = Modifier
-                                                            .align(Alignment.Center)
-                                                            .size(26.dp)
-                                                            .clip(CircleShape)
-                                                            .background(Color.Black.copy(alpha = 0.56f))
+                                                            .weight(1f)
+                                                            .aspectRatio(1f)
+                                                            .clip(RoundedCornerShape(11.dp))
+                                                            .background(colors.surfaceElevated)
+                                                            .morganBounceClick(
+                                                                pressedScale = 0.968f,
+                                                                haptic = false,
+                                                                playSound = true
+                                                            ) {
+                                                                viewerStartIndex = idx
+                                                            }
+                                                            .testTag("contact_shared_media_thumb_$idx")
                                                     ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.PlayArrow,
-                                                            contentDescription = null,
-                                                            tint = Color.White,
-                                                            modifier = Modifier.size(16.dp)
+                                                        MorganCachedImage(
+                                                            url = thumbUrl,
+                                                            fallbackUrl = if (item.thumbnailUrl.isNotBlank() && !item.isVideo) item.url else "",
+                                                            targetSizeDp = 120.dp,
+                                                            contentDescription = if (item.isVideo) "Shared video" else "Shared photo",
+                                                            contentScale = ContentScale.Crop,
+                                                            enableVideoFrameDecoder = decodeVideoFrame,
+                                                            fallback = {
+                                                                Icon(
+                                                                    imageVector = if (item.isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.BrokenImage,
+                                                                    contentDescription = null,
+                                                                    tint = colors.textSecondary.copy(alpha = 0.45f),
+                                                                    modifier = Modifier.size(22.dp)
+                                                                )
+                                                            },
+                                                            modifier = Modifier.fillMaxSize()
                                                         )
+                                                        if (item.isVideo) {
+                                                            Box(
+                                                                contentAlignment = Alignment.Center,
+                                                                modifier = Modifier
+                                                                    .align(Alignment.Center)
+                                                                    .size(26.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(Color.Black.copy(alpha = 0.56f))
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                                    contentDescription = null,
+                                                                    tint = Color.White,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                            }
+                                                        }
                                                     }
+                                                }
+                                                repeat(3 - rowItems.size) {
+                                                    Spacer(modifier = Modifier.weight(1f))
                                                 }
                                             }
                                         }
@@ -1679,7 +1697,11 @@ fun ContactProfileScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(flatSharedMedia) { index, (item, _, _) ->
+                    itemsIndexed(
+                        items = flatSharedMedia,
+                        key = { index, triple -> "${triple.first.url}_$index" },
+                        contentType = { _, triple -> if (triple.first.isVideo) "shared_video" else "shared_image" }
+                    ) { index, (item, _, _) ->
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
@@ -1694,6 +1716,7 @@ fun ContactProfileScreen(
                             val gridDecodeVideo = item.isVideo && item.thumbnailUrl.isBlank()
                             MorganCachedImage(
                                 url = gridThumbUrl,
+                                fallbackUrl = if (item.thumbnailUrl.isNotBlank() && !item.isVideo) item.url else "",
                                 targetSizeDp = 128.dp,
                                 contentDescription = if (item.isVideo) "Video" else "Photo",
                                 contentScale = ContentScale.Crop,

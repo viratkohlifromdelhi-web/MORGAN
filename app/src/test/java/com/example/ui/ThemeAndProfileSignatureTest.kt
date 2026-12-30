@@ -47,9 +47,9 @@ class ThemeAndProfileSignatureTest {
         assertEquals(ThemeMode.OAT_LIGHT, ThemeMode.fromStored("light"))
         assertEquals(ThemeMode.NOTHING, ThemeMode.fromStored("nothing_os"))
         assertEquals(ThemeMode.NOTHING_LIGHT, ThemeMode.fromStored("nothing_light"))
-        assertEquals(ThemeMode.NOTHING, ThemeMode.fromStored("stale_unknown_value"))
-        assertEquals(ThemeMode.NOTHING, ThemeMode.fromStored(null))
-        assertEquals(ThemeMode.NOTHING, com.example.data.ThemeSettings().themeMode)
+        assertEquals(ThemeMode.NOTHING_LIGHT, ThemeMode.fromStored("stale_unknown_value"))
+        assertEquals(ThemeMode.NOTHING_LIGHT, ThemeMode.fromStored(null))
+        assertEquals(ThemeMode.NOTHING_LIGHT, com.example.data.ThemeSettings().themeMode)
     }
 
     @Test
@@ -99,8 +99,8 @@ class ThemeAndProfileSignatureTest {
         assertEquals(MorganChatTheme.OAT_LIGHT, MorganChatTheme.fromStored("light"))
         assertEquals(MorganChatTheme.NOTHING, MorganChatTheme.fromStored("nothing_os"))
         assertEquals(MorganChatTheme.NOTHING_LIGHT, MorganChatTheme.fromStored("nothing_light"))
-        assertEquals(MorganChatTheme.NOTHING, MorganChatTheme.fromStored("unknown"))
-        assertEquals(MorganChatTheme.NOTHING, MorganChatTheme.fromStored(null))
+        assertEquals(MorganChatTheme.NOTHING_LIGHT, MorganChatTheme.fromStored("unknown"))
+        assertEquals(MorganChatTheme.NOTHING_LIGHT, MorganChatTheme.fromStored(null))
 
         val expectedLightThemes = setOf(
             MorganChatTheme.OAT_LIGHT,

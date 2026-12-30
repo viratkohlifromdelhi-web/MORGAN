@@ -12,13 +12,16 @@ import androidx.compose.ui.unit.dp
  * - Extra Dark OLED ([NothingDarkTokens]): true `#000000` AMOLED base, matte `#0D0D0F` tiles,
  *   translucent frosted `#141416` @ 82% glass layers, crisp `1.dp` `#262629` hairline rims, and
  *   disciplined `#D71921` Nothing Red reserved strictly for high-signal live moments.
- * - Matte Ceramic Light ([NothingLightTokens]): warm tactile `#F2F2EE` paper ceramic base with
- *   crisp `#FFFFFF` tiles, `#D4D4CE` hairlines, `#0B0B0D` ink, and `#D71921` Nothing Red.
+ * - Matte Ceramic Light ([NothingLightTokens]): 7-layer Ceramic & Lucent Glass ladder — warm
+ *   tactile `#F3F3EE` canvas, recessed `#EAEAE3` trays (`surfaceLow`), crisp `#FFFFFF` lifted
+ *   cards (`surfaceCard`/`surfaceElevated`), frosted `#F9F9F6` @ 86% glass, `#D4D4CC`/`#17171A`
+ *   hairlines, `#111113`/`#4C4C52`/`#717178` inks, and disciplined `#D71921` Nothing Red.
  */
 @Immutable
 data class NothingPaletteTokens(
     val isDark: Boolean,
     val bgBase: Color,
+    val surfaceLow: Color,
     val surfaceCard: Color,
     val surfaceGlass: Color,
     val surfaceElevated: Color,
@@ -39,6 +42,7 @@ data class NothingPaletteTokens(
 val NothingDarkTokens = NothingPaletteTokens(
     isDark = true,
     bgBase = Color(0xFF000000),
+    surfaceLow = Color(0xFF111113),
     surfaceCard = Color(0xFF0D0D0F),
     surfaceGlass = Color(0xD1141416), // 82% alpha translucent hardware glass
     surfaceElevated = Color(0xFF18181B),
@@ -58,22 +62,23 @@ val NothingDarkTokens = NothingPaletteTokens(
 
 val NothingLightTokens = NothingPaletteTokens(
     isDark = false,
-    bgBase = Color(0xFFF2F2EE),
+    bgBase = Color(0xFFF3F3EE),
+    surfaceLow = Color(0xFFEAEAE3),
     surfaceCard = Color(0xFFFFFFFF),
-    surfaceGlass = Color(0xD1FFFFFF), // 82% alpha frosted ceramic glass
-    surfaceElevated = Color(0xFFE6E6E0),
-    glassHighlight = Color(0xB3FFFFFF),
-    hairline = Color(0xFFD4D4CE),
-    hairlineStrong = Color(0xFF1A1A1C),
-    inkPrimary = Color(0xFF0B0B0D),
-    inkSecondary = Color(0xFF57575C),
-    inkTertiary = Color(0xFF6E6E73),
-    dotMatrixInactive = Color(0xFFD8D8D2),
-    dotMatrixActive = Color(0xFF0B0B0D),
+    surfaceGlass = Color(0xDBF9F9F6), // 86% alpha frosted ceramic glass
+    surfaceElevated = Color(0xFFFFFFFF),
+    glassHighlight = Color(0xCCFFFFFF), // soft top-edge ceramic highlight
+    hairline = Color(0xFFD4D4CC),
+    hairlineStrong = Color(0xFF17171A),
+    inkPrimary = Color(0xFF111113),
+    inkSecondary = Color(0xFF4C4C52),
+    inkTertiary = Color(0xFF717178),
+    dotMatrixInactive = Color(0xFFDADAD2),
+    dotMatrixActive = Color(0xFF141416),
     nothingRed = Color(0xFFD71921),
-    nothingRedDim = Color(0x1FD71921),
-    monoSuccess = Color(0xFF1A1A1C),
-    dotGridColor = Color(0x140B0B0D) // 8% alpha tactile dot grid
+    nothingRedDim = Color(0x1AD71921), // 10% alpha live signal wash
+    monoSuccess = Color(0xFF17171A),
+    dotGridColor = Color(0x16111113) // ~8.6% alpha blueprint micro-dot texture
 )
 
 /**

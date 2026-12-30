@@ -232,6 +232,11 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
                             title = "✏️ Dots & Boxes Invite from $senderName",
                             body = body
                         )
+                        "tictactoe", "ttt" -> AppNotificationManager.showTicTacToeRoomNotification(
+                            roomCode = roomCode,
+                            title = "✕○ Tic Tac Toe Invite from $senderName",
+                            body = body
+                        )
                         else -> AppNotificationManager.showLudoRoomNotification(
                             roomCode = roomCode,
                             title = "$senderName invited you to Ludo",

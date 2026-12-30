@@ -53,6 +53,7 @@ import com.example.ui.theme.NothingLightTokens
 import com.example.ui.theme.buildChatColors
 import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.morganDisplayFont
+import com.example.ui.theme.resolveContrastForeground
 
 /**
  * Visual 2-column Chat Theme gallery bottom sheet with live miniature previews of each theme's
@@ -463,7 +464,11 @@ private fun ThemeGalleryCard(
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = "Selected theme",
-                            tint = if (option.isLight || palette.isNothing) Color.White else Color(0xFF101318),
+                            tint = resolveContrastForeground(
+                                background = palette.displayAccent,
+                                darkInk = Color(0xFF111113),
+                                lightCream = Color.White
+                            ),
                             modifier = Modifier.size(11.dp)
                         )
                     }
@@ -501,7 +506,7 @@ private fun ThemeGalleryCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            if (option == MorganChatTheme.MIDNIGHT_CARNIVAL) {
+            if (option == MorganChatTheme.NOTHING_LIGHT) {
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = "· Default",

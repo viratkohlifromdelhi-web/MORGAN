@@ -2897,6 +2897,17 @@ class ChatWorkspaceViewModel(
         )
     }
 
+    fun sendTicTacToeInviteToChat(chatId: String, roomCode: String, metaLabel: String = "") {
+        val cleanCode = com.example.tictactoe.TicTacToeRepository.normalizeCode(roomCode)
+        sendGameInviteToChat(
+            chatId = chatId,
+            gameType = GameInviteCodec.TYPE_TICTACTOE,
+            roomCode = cleanCode,
+            roomId = com.example.tictactoe.TicTacToeRepository.roomKey(cleanCode),
+            metaLabel = metaLabel
+        )
+    }
+
     fun sendPhotoUri(context: Context, uri: Uri) {
         sendPhotoUris(context, listOf(uri))
     }
@@ -3344,25 +3355,24 @@ class ChatWorkspaceViewModel(
             )
             try {
                 _uploadState.value = MediaUploadState(true, 0.1f, "Uploading voice note…")
-                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val fileSizeBytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     if (!audioFile.exists() || audioFile.length() <= 0L) {
                         throw IllegalStateException("Recorded voice note file is missing or empty (${audioFile.name}).")
                     }
-                    audioFile.readBytes()
+                    audioFile.length()
                 }
-                if (bytes.isEmpty()) {
+                if (fileSizeBytes <= 0L) {
                     _uploadState.value = MediaUploadState()
                     reportExactError("Read voice note failed", IllegalStateException("Voice note file had 0 bytes."))
                     return@launch
                 }
-                val uploaded = storageService.uploadMedia(
+                val uploaded = storageService.uploadFileStream(
                     chatId = chatId,
-                    fileName = audioFile.name,
+                    objectPath = "chats/$chatId/voice/${System.currentTimeMillis()}_${audioFile.name}",
+                    file = audioFile,
                     contentType = "audio/mp4",
-                    bytes = bytes,
-                    preferHeavyStorage = false,
                     onProgress = { p ->
-                    if (chatId != _selectedChatId.value) return@uploadMedia
+                        if (chatId != _selectedChatId.value) return@uploadFileStream
                         _uploadState.value = MediaUploadState(true, 0.1f + p * 0.85f, "Uploading voice note…")
                     }
                 ).getOrElse { err ->
@@ -3380,7 +3390,7 @@ class ChatWorkspaceViewModel(
                     text = "",
                     mediaUrl = uploaded.publicUrl,
                     fileName = audioFile.name,
-                    fileSize = bytes.size.toLong(),
+                    fileSize = fileSizeBytes,
                     durationSec = durationSec.toLong(),
                     replyTo = reply
                 )
@@ -3697,16 +3707,34 @@ class ChatWorkspaceViewModel(
 
         activeUploadJob = viewModelScope.launch {
             _uploadState.value = MediaUploadState(true, 0.1f, "Reading GIF…", uri)
-            val bytes = runCatching {
+            val tempGifFile = runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val raw = stream.readBytes()
-                        if (raw.isEmpty()) throw IllegalStateException("Selected GIF file is empty.")
-                        if (raw.size > 8 * 1024 * 1024) {
-                            throw IllegalArgumentException("GIF is larger than 8 MB. Pick a smaller GIF.")
+                    val fileName = "custom_${System.currentTimeMillis()}.gif"
+                    val tempFile = java.io.File(context.cacheDir, "upload_$fileName")
+                    try {
+                        val input = context.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("Unable to open selected GIF.")
+                        var total = 0L
+                        val buf = ByteArray(16 * 1024)
+                        input.use { stream ->
+                            tempFile.outputStream().use { out ->
+                                while (true) {
+                                    val read = stream.read(buf)
+                                    if (read <= 0) break
+                                    total += read
+                                    if (total > 8L * 1024L * 1024L) {
+                                        throw IllegalArgumentException("GIF is larger than 8 MB. Pick a smaller GIF.")
+                                    }
+                                    out.write(buf, 0, read)
+                                }
+                            }
                         }
-                        raw
-                    } ?: throw IllegalStateException("Unable to open selected GIF.")
+                        if (total <= 0L) throw IllegalStateException("Selected GIF file is empty.")
+                        tempFile
+                    } catch (e: Throwable) {
+                        tempFile.delete()
+                        throw e
+                    }
                 }
             }.getOrElse { err ->
                 if (err is CancellationException) throw err
@@ -3715,25 +3743,28 @@ class ChatWorkspaceViewModel(
                 return@launch
             }
 
-            val uploaded = storageService.uploadMedia(
-                chatId = chatId,
-                fileName = "custom_${System.currentTimeMillis()}.gif",
-                contentType = "image/gif",
-                bytes = bytes,
-                preferHeavyStorage = false,
-                onProgress = { p ->
-                    if (chatId != _selectedChatId.value) return@uploadMedia
-                    _uploadState.value = MediaUploadState(
-                        isUploading = true,
-                        progress = (0.15f + p * 0.8f).coerceIn(0.15f, 0.98f),
-                        statusLabel = "Uploading GIF…",
-                        previewUri = uri
-                    )
+            val uploaded = try {
+                storageService.uploadFileStream(
+                    chatId = chatId,
+                    objectPath = "chats/$chatId/gifs/${tempGifFile.name}",
+                    file = tempGifFile,
+                    contentType = "image/gif",
+                    onProgress = { p ->
+                        if (chatId != _selectedChatId.value) return@uploadFileStream
+                        _uploadState.value = MediaUploadState(
+                            isUploading = true,
+                            progress = (0.15f + p * 0.8f).coerceIn(0.15f, 0.98f),
+                            statusLabel = "Uploading GIF…",
+                            previewUri = uri
+                        )
+                    }
+                ).getOrElse { err ->
+                    _uploadState.value = MediaUploadState()
+                    reportExactError("GIF upload failed", err)
+                    return@launch
                 }
-            ).getOrElse { err ->
-                _uploadState.value = MediaUploadState()
-                reportExactError("GIF upload failed", err)
-                return@launch
+            } finally {
+                runCatching { tempGifFile.delete() }
             }
 
             _uploadState.value = MediaUploadState()
@@ -5077,7 +5108,7 @@ class ChatWorkspaceViewModel(
     suspend fun loadChatMediaMessages(chatId: String): List<ChatMessage> {
         val clean = chatId.trim()
         if (clean.isBlank()) return emptyList()
-        return repository.fetchChatMediaMessages(clean, limit = 60L)
+        return repository.fetchChatMediaMessages(clean, limit = 300L)
     }
 
     fun blockUser(

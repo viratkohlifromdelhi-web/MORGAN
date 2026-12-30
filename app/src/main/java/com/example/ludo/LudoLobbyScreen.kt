@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -178,6 +179,17 @@ fun LudoLobbyScreen(
     ) -> Unit = { _, _, _ -> },
     onStrikePitchDismissError: () -> Unit = {},
     onLaunchStrikePitch: (com.example.strikepitch.StrikePitchLaunchConfig) -> Unit = {},
+    tttLobbyState: com.example.tictactoe.TicTacToeLobbyUiState = com.example.tictactoe.TicTacToeLobbyUiState(),
+    onTttSelectBoardSize: (com.example.tictactoe.TicTacToeBoardSize) -> Unit = {},
+    onTttSelectWinLength: (Int) -> Unit = {},
+    onTttSelectSeriesLength: (com.example.tictactoe.TicTacToeSeriesLength) -> Unit = {},
+    onTttSelectFirstTurnMode: (com.example.tictactoe.TicTacToeFirstTurnMode) -> Unit = {},
+    onTttSelectDifficulty: (com.example.tictactoe.TicTacToeDifficulty) -> Unit = {},
+    onTttJoinCodeChanged: (String) -> Unit = {},
+    onTttCreateRoom: () -> Unit = {},
+    onTttStartSolo: (com.example.tictactoe.TicTacToeDifficulty) -> Unit = {},
+    onTttJoinRoom: (String) -> Unit = {},
+    onTttDismissError: () -> Unit = {},
     rivalryBadgeText: String? = null,
     onLudoAssignColor: (targetUid: String, targetSeat: Int) -> Unit = { _, _ -> },
     onLudoSwapPlayers: (uidA: String, uidB: String) -> Unit = { _, _ -> },
@@ -490,7 +502,8 @@ fun LudoLobbyScreen(
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f)),
                 modifier = Modifier
-                    .height(38.dp)
+                    .minimumInteractiveComponentSize()
+                    .height(40.dp)
                     .testTag("games_hub_history_button")
             ) {
                 Row(
@@ -527,7 +540,8 @@ fun LudoLobbyScreen(
                 color = colors.primary.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
                 modifier = Modifier
-                    .height(38.dp)
+                    .minimumInteractiveComponentSize()
+                    .height(40.dp)
                     .testTag("games_hub_music_vault_button")
             ) {
                 Row(
@@ -655,6 +669,20 @@ fun LudoLobbyScreen(
                         onCreateOnlineRoom = onStrikePitchCreateRoom,
                         onJoinOnlineRoom = onStrikePitchJoinRoom,
                         onDismissOnlineError = onStrikePitchDismissError
+                    )
+                } else if (effectiveHub == 5) {
+                    com.example.tictactoe.TicTacToeLobbySection(
+                        lobbyState = tttLobbyState,
+                        onSelectBoardSize = onTttSelectBoardSize,
+                        onSelectWinLength = onTttSelectWinLength,
+                        onSelectSeriesLength = onTttSelectSeriesLength,
+                        onSelectFirstTurnMode = onTttSelectFirstTurnMode,
+                        onSelectDifficulty = onTttSelectDifficulty,
+                        onJoinCodeChanged = onTttJoinCodeChanged,
+                        onCreateRoom = onTttCreateRoom,
+                        onStartSolo = onTttStartSolo,
+                        onJoinRoom = onTttJoinRoom,
+                        onDismissError = onTttDismissError
                     )
                 } else {
                 if (boardState.debugBanner != null) {

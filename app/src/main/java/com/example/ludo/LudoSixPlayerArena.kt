@@ -279,14 +279,12 @@ internal fun LudoSixPlayerArenaContent(
                             text = when {
                                 centerPlayer?.isLeft == true -> "Left"
                                 centerPlayer != null && !centerPlayer.isEffectivelyOnline -> "Offline · AI"
-                                isMyRollPhase -> "Tap Dice"
                                 else -> "🏠 $homeCount/$tokensToWin"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                             color = when {
                                 centerPlayer?.isLeft == true -> Color(0xFF94A3B8)
                                 centerPlayer != null && !centerPlayer.isEffectivelyOnline -> Color(0xFFFBBF24)
-                                isMyRollPhase -> Color(0xFFFFE57F)
                                 else -> centerPal.highlight
                             },
                             maxLines = 1

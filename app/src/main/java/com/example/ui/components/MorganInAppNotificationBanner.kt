@@ -130,8 +130,10 @@ fun MorganInAppNotificationBanner(
         val isChess = item.kind == InAppBannerKind.CHESS_INVITE
         val isDots = item.kind == InAppBannerKind.DOTS_INVITE
         val isStrike = item.kind == InAppBannerKind.STRIKE_INVITE
-        val isGameInvite = isLudo || isSnakes || isChess || isDots || isStrike
+        val isTicTacToe = item.kind == InAppBannerKind.TICTACTOE_INVITE
+        val isGameInvite = isLudo || isSnakes || isChess || isDots || isStrike || isTicTacToe
         val accentStart = when {
+            isTicTacToe -> Color(0xFFD71921)
             isStrike -> if (isLight) Color(0xFF15803D) else Color(0xFF4ADE80)
             isChess -> if (isLight) Color(0xFF9A6B16) else Color(0xFFE6B555)
             isDots -> if (isLight) Color(0xFFC5411A) else Color(0xFFE06B58)
@@ -140,6 +142,7 @@ fun MorganInAppNotificationBanner(
             else -> colors.primary
         }
         val accentEnd = when {
+            isTicTacToe -> if (isLight) Color(0xFF141416) else Color(0xFFF5F5F7)
             isStrike -> Color(0xFFF5B041)
             isChess -> Color(0xFFB57C2A)
             isDots -> Color(0xFFF29E6E)
@@ -170,24 +173,61 @@ fun MorganInAppNotificationBanner(
             else -> Color.White.copy(alpha = 0.14f)
         }
         val gameEmblemBg = when {
+            isLight && isTicTacToe -> listOf(Color(0xFFFCE9EA), Color(0xFFF3F3EE))
             isLight && (isSnakes || isStrike) -> listOf(Color(0xFFE3F5EC), Color(0xFFD1EDE0))
             isLight -> listOf(Color(0xFFF5EFE6), Color(0xFFEBE2D5))
+            isTicTacToe -> listOf(Color(0xFF281214), Color(0xFF141416))
             isSnakes || isStrike -> listOf(Color(0xFF132A23), Color(0xFF0C1A16))
             else -> listOf(Color(0xFF2E2218), Color(0xFF1A1410))
         }
         val badgeTextColor = when {
+            isLight && isTicTacToe -> Color(0xFFB31217)
             isLight && isChess -> Color(0xFF7C520C)
             isLight && isDots -> Color(0xFF9A2F11)
             isLight && (isSnakes || isStrike) -> Color(0xFF065F46)
             isLight && isLudo -> Color(0xFF9A3412)
             isLight && isNothing -> colors.secondary
             isLight -> colors.primary
+            isTicTacToe -> Color(0xFFFF8A8F)
             isChess -> Color(0xFFF5D07A)
             isDots -> Color(0xFFFFA58A)
             isSnakes -> Color(0xFF6EE7B7)
             isLudo -> Color(0xFFF8C864)
             isNothing -> Color(0xFFF5F5F7)
             else -> Color(0xFFFFA57A)
+        }
+
+        val borderBrush = remember(accentStart, accentEnd, borderMidColor, isLight) {
+            Brush.linearGradient(
+                listOf(
+                    accentStart.copy(alpha = if (isLight) 0.55f else 0.75f),
+                    borderMidColor,
+                    accentEnd.copy(alpha = if (isLight) 0.35f else 0.45f)
+                )
+            )
+        }
+        val cardBgBrush = remember(cardBgStart, cardBgEnd) {
+            Brush.linearGradient(
+                colors = listOf(cardBgStart, cardBgEnd),
+                start = Offset(0f, 0f),
+                end = Offset(600f, 200f)
+            )
+        }
+        val topEdgeBrush = remember(accentStart, accentEnd) {
+            Brush.horizontalGradient(
+                listOf(
+                    Color.Transparent,
+                    accentStart.copy(alpha = 0.70f),
+                    accentEnd.copy(alpha = 0.70f),
+                    Color.Transparent
+                )
+            )
+        }
+        val ringSweepBrush = remember(accentStart, accentEnd) {
+            Brush.sweepGradient(listOf(accentStart, accentEnd, accentStart))
+        }
+        val gameEmblemBrush = remember(gameEmblemBg) {
+            Brush.linearGradient(gameEmblemBg)
         }
 
         val pulseTransition = rememberInfiniteTransition(label = "notif_pulse")
@@ -205,16 +245,7 @@ fun MorganInAppNotificationBanner(
             shape = RoundedCornerShape(if (isNothing) 18.dp else 22.dp),
             color = Color.Transparent,
             shadowElevation = if (isNothing && !isLight) 0.dp else 10.dp,
-            border = BorderStroke(
-                width = 1.dp,
-                brush = Brush.linearGradient(
-                    listOf(
-                        accentStart.copy(alpha = if (isLight) 0.55f else 0.75f),
-                        borderMidColor,
-                        accentEnd.copy(alpha = if (isLight) 0.35f else 0.45f)
-                    )
-                )
-            ),
+            border = BorderStroke(width = 1.dp, brush = borderBrush),
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(0, dragOffsetY.coerceAtMost(0f).roundToInt()) }
@@ -239,27 +270,15 @@ fun MorganInAppNotificationBanner(
                     )
                 }
                 .clip(RoundedCornerShape(if (isNothing) 18.dp else 22.dp))
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(cardBgStart, cardBgEnd),
-                        start = Offset(0f, 0f),
-                        end = Offset(600f, 200f)
-                    )
-                )
+                .background(cardBgBrush)
                 .drawBehind {
-                    // Luminous top-edge accent bar
+                    // Luminous top-edge accent bar (cached brush modulated via alpha)
                     drawRoundRect(
-                        brush = Brush.horizontalGradient(
-                            listOf(
-                                Color.Transparent,
-                                accentStart.copy(alpha = 0.70f * pulseAlpha.value),
-                                accentEnd.copy(alpha = 0.70f * pulseAlpha.value),
-                                Color.Transparent
-                            )
-                        ),
+                        brush = topEdgeBrush,
                         topLeft = Offset(size.width * 0.14f, 0f),
                         size = Size(size.width * 0.72f, 2.5.dp.toPx()),
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                        alpha = pulseAlpha.value
                     )
                 }
                 .clickable {
@@ -284,9 +303,7 @@ fun MorganInAppNotificationBanner(
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawCircle(
-                            brush = Brush.sweepGradient(
-                                listOf(accentStart, accentEnd, accentStart)
-                            ),
+                            brush = ringSweepBrush,
                             radius = size.minDimension / 2f - 1.dp.toPx(),
                             style = Stroke(width = 1.8.dp.toPx())
                         )
@@ -296,10 +313,17 @@ fun MorganInAppNotificationBanner(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(Brush.linearGradient(gameEmblemBg)),
+                                .background(gameEmblemBrush),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (isStrike) {
+                            if (isTicTacToe) {
+                                Text(
+                                    text = "✕○",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = if (isLight) Color(0xFF141416) else Color.White
+                                )
+                            } else if (isStrike) {
                                 Text(
                                     text = "⚽",
                                     fontSize = 18.sp

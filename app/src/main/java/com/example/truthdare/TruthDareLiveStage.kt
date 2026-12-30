@@ -1296,19 +1296,22 @@ private fun Step3AskerPromptingBody(
                         } else {
                             isUploading = true
                             scope.launch {
-                                val bytes = withContext(Dispatchers.IO) {
-                                    runCatching { vnFile.readBytes() }.getOrNull()
+                                val fileReady = withContext(Dispatchers.IO) {
+                                    vnFile.exists() && vnFile.length() > 0L
                                 }
-                                if (bytes == null || bytes.isEmpty()) {
+                                if (!fileReady) {
                                     isUploading = false
                                     onShowToast("Voice note file unavailable. Try recording again.")
                                     return@launch
                                 }
-                                val uploadRes = storageService.uploadMedia(
-                                    chatId = chatId,
-                                    fileName = "td_vn_${System.currentTimeMillis()}.m4a",
-                                    contentType = "audio/mp4",
-                                    bytes = bytes
+                                val safeChatId = chatId.ifBlank { "truth_dare" }
+                                    .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                                val fileName = "td_vn_${System.currentTimeMillis()}.m4a"
+                                val uploadRes = storageService.uploadFileStream(
+                                    chatId = safeChatId,
+                                    objectPath = "chats/$safeChatId/$fileName",
+                                    file = vnFile,
+                                    contentType = "audio/mp4"
                                 )
                                 isUploading = false
                                 uploadRes.onSuccess { uploaded ->

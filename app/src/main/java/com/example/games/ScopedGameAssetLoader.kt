@@ -36,7 +36,8 @@ enum class MorganGameKind(
     LUDO("Ludo Arena", "4-seat pawns, board & dice audio"),
     SNAKES("Snakes & Ladders", "Royal board, serpents & sculpted pawns"),
     DOTS("Dots & Boxes", "Precision grid & tactile audio"),
-    TRUTH_DARE("Truth & Dare", "Spin wheel, avatars & party audio")
+    TRUTH_DARE("Truth & Dare", "Spin wheel, avatars & party audio"),
+    TICTACTOE("Tic Tac Toe", "3×3 & 5×5 series arena")
 }
 
 /**
@@ -211,6 +212,22 @@ object ScopedGameAssetLoader {
                 }
                 onProgress(1f, "Wheel ready")
             }
+
+            MorganGameKind.TICTACTOE -> {
+                onProgress(0.35f, "Preparing Tic Tac Toe rules…")
+                withContext(Dispatchers.Default) {
+                    runCatching { com.example.tictactoe.TicTacToeEngine.winningLines(3, 3) }
+                    runCatching { com.example.tictactoe.TicTacToeEngine.winningLines(5, 4) }
+                    runCatching { com.example.chess.ChessClockEngine.ensureSyncStarted() }
+                }
+                onProgress(0.84f, "Loading mark & series audio…")
+                withContext(Dispatchers.IO) {
+                    runCatching { GameHaptics.warmUp(appCtx) }
+                    runCatching { GameSoundEngine.warmUp(appCtx) }
+                    runCatching { FeedbackManager.ensureSoundPoolLoadedAsync(appCtx) }
+                }
+                onProgress(1f, "Grid ready")
+            }
         }
     }
 
@@ -233,6 +250,7 @@ object ScopedGameAssetLoader {
             }
             MorganGameKind.DOTS -> Unit
             MorganGameKind.TRUTH_DARE -> Unit
+            MorganGameKind.TICTACTOE -> Unit
         }
         runCatching { GameSoundEngine.stopAllStreams() }
         runCatching { FeedbackManager.releaseGameAudioStreams() }

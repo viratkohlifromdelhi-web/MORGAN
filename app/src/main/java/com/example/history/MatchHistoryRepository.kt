@@ -315,12 +315,17 @@ object MatchHistoryRepository {
                                 val status = roomSnap.child("meta/status").value?.toString()?.lowercase().orEmpty()
                                 if (status != "finished") return@forEach
                                 val roomKey = roomSnap.key.orEmpty()
-                                val gameType = if (roomKey.startsWith("SP_")) MatchGameType.STRIKE else defaultType
+                                val gameType = when {
+                                    roomKey.startsWith("SP_") -> MatchGameType.STRIKE
+                                    roomKey.startsWith("TTT_") -> MatchGameType.TICTACTOE
+                                    else -> defaultType
+                                }
                                 val createdAt = (roomSnap.child("meta/createdAt").value as? Number)?.toLong() ?: 0L
                                 val endedAt = (roomSnap.child("meta/updatedAt").value as? Number)?.toLong() ?: createdAt
                                 if (createdAt <= 0L) return@forEach
                                 val playersSnap = roomSnap.child("players")
                                 val winnerSingle = roomSnap.child("game/winnerUid").value?.toString().orEmpty()
+                                    .ifBlank { roomSnap.child("game/seriesWinnerUid").value?.toString().orEmpty() }
                                 val winnerList = roomSnap.child("game/winnerUids").children
                                     .mapNotNull { it.value?.toString()?.takeIf(String::isNotBlank) }
                                     .ifEmpty { listOfNotNull(winnerSingle.takeIf(String::isNotBlank)) }
@@ -342,7 +347,7 @@ object MatchHistoryRepository {
                                 if (entries.isEmpty()) return@forEach
                                 val record = MatchAnalyzer.buildLegacyRecord(
                                     roomId = roomKey,
-                                    roomCode = roomKey.removePrefix("SP_"),
+                                    roomCode = roomKey.removePrefix("SP_").removePrefix("TTT_"),
                                     gameType = gameType,
                                     startedAtMs = createdAt,
                                     endedAtMs = endedAt.coerceAtLeast(createdAt),

@@ -145,6 +145,7 @@ fun MorganCachedImage(
     maxPxCap: Int = MorganImageRequests.CHAT_THUMB_MAX_PX,
     useAvatarBuckets: Boolean = false,
     enableVideoFrameDecoder: Boolean = false,
+    fallbackUrl: String = "",
     fallback: (@Composable BoxScope.() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -161,27 +162,29 @@ fun MorganCachedImage(
     }
     val imageLoader = rememberMorganGifImageLoader()
 
-    var loadFailed by remember(url, bucketTag, enableVideoFrameDecoder) { mutableStateOf(false) }
+    var usedFallback by remember(url, fallbackUrl) { mutableStateOf(false) }
+    val activeUrl = if (usedFallback && fallbackUrl.isNotBlank()) fallbackUrl else url
+    var loadFailed by remember(activeUrl, bucketTag, enableVideoFrameDecoder) { mutableStateOf(false) }
 
     Box(
         modifier = modifier,
         contentAlignment = Alignment.Center
     ) {
-        if (fallback != null && (loadFailed || url.isBlank())) {
+        if (fallback != null && (loadFailed || activeUrl.isBlank())) {
             fallback()
         }
-        if (url.isNotBlank()) {
-            val placeholderKey = remember(url, targetPx, useAvatarBuckets) {
+        if (activeUrl.isNotBlank()) {
+            val placeholderKey = remember(activeUrl, targetPx, useAvatarBuckets) {
                 if (useAvatarBuckets && targetPx > MorganImageRequests.AVATAR_MEDIUM_PX) {
-                    MorganImageRequests.stableCacheKey(url, "av${MorganImageRequests.AVATAR_MEDIUM_PX}")
+                    MorganImageRequests.stableCacheKey(activeUrl, "av${MorganImageRequests.AVATAR_MEDIUM_PX}")
                 } else {
                     null
                 }
             }
-            val request = remember(url, targetPx, bucketTag, enableVideoFrameDecoder, placeholderKey) {
+            val request = remember(activeUrl, targetPx, bucketTag, enableVideoFrameDecoder, placeholderKey) {
                 MorganImageRequests.buildRequest(
                     context = context,
-                    url = url,
+                    url = activeUrl,
                     targetSizePx = targetPx,
                     bucketTag = bucketTag,
                     enableVideoFrameDecoder = enableVideoFrameDecoder,
@@ -194,7 +197,13 @@ fun MorganCachedImage(
                 contentDescription = contentDescription,
                 contentScale = contentScale,
                 onSuccess = { loadFailed = false },
-                onError = { loadFailed = true },
+                onError = {
+                    if (!usedFallback && fallbackUrl.isNotBlank() && fallbackUrl != url) {
+                        usedFallback = true
+                    } else {
+                        loadFailed = true
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }

@@ -181,6 +181,22 @@ fun ChatListPane(
     onTapGlyphItem: (com.example.ui.components.GlyphNotificationItem) -> Unit = {},
     onLongPressGlyphItem: (com.example.ui.components.GlyphNotificationItem) -> Unit = {},
     onDismissGlyphItem: (com.example.ui.components.GlyphNotificationItem) -> Unit = {},
+    glyphUserDisplayName: String? = null,
+    glyphGreetingOnOpen: Boolean = true,
+    glyphAutoSwitchMode: Boolean = true,
+    glyphGreetingSessionKey: Int = 0,
+    glyphMediaSnapshot: com.example.ui.components.GlyphMediaSnapshot = com.example.ui.components.GlyphMediaSnapshot(),
+    glyphGameSnapshot: com.example.ui.components.GlyphGameSnapshot = com.example.ui.components.GlyphGameSnapshot(),
+    glyphVoiceRecSnapshot: com.example.ui.components.GlyphVoiceRecSnapshot = com.example.ui.components.GlyphVoiceRecSnapshot(),
+    glyphUploadSnapshot: com.example.ui.components.GlyphUploadSnapshot = com.example.ui.components.GlyphUploadSnapshot(),
+    onGlyphMediaPlayPause: () -> Unit = {},
+    onGlyphMediaSkipNext: () -> Unit = {},
+    onGlyphResumeGame: (com.example.ui.components.GlyphGameSnapshot) -> Unit = {},
+    onGlyphToggleVoiceMute: () -> Unit = {},
+    onGlyphToggleRecordingPause: () -> Unit = {},
+    onGlyphStopRecording: () -> Unit = {},
+    onGlyphOpenUpdate: () -> Unit = {},
+    onGlyphOpenQuickHub: ((com.example.ui.components.GlyphMode, com.example.ui.components.GlyphNotificationItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -380,7 +396,28 @@ fun ChatListPane(
                         isInteractionEnabled = isInteractionEnabled,
                         onTapItem = onTapGlyphItem,
                         onLongPressItem = onLongPressGlyphItem,
-                        onDismissItem = onDismissGlyphItem
+                        onDismissItem = onDismissGlyphItem,
+                        userDisplayName = glyphUserDisplayName ?: currentUser?.displayName ?: currentUser?.username,
+                        greetingOnOpen = glyphGreetingOnOpen,
+                        autoSwitchMode = glyphAutoSwitchMode,
+                        greetingSessionKey = glyphGreetingSessionKey,
+                        mediaSnapshot = glyphMediaSnapshot,
+                        gameSnapshot = glyphGameSnapshot,
+                        voiceRecSnapshot = glyphVoiceRecSnapshot,
+                        uploadSnapshot = glyphUploadSnapshot,
+                        isDarkTheme = colors.isDark,
+                        onMediaPlayPause = onGlyphMediaPlayPause,
+                        onMediaSkipNext = onGlyphMediaSkipNext,
+                        onOpenGames = onOpenLudo,
+                        onResumeGame = onGlyphResumeGame,
+                        onToggleVoiceMute = onGlyphToggleVoiceMute,
+                        onToggleRecordingPause = onGlyphToggleRecordingPause,
+                        onStopRecording = onGlyphStopRecording,
+                        onOpenUpdate = onGlyphOpenUpdate,
+                        onNewChat = onOpenNewChat,
+                        onJoinCode = onOpenLudo,
+                        onToggleTheme = onCycleTheme,
+                        onOpenQuickHub = onGlyphOpenQuickHub
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                 } else {
@@ -991,6 +1028,11 @@ internal fun GameInvitePreviewBadge(
             Color(0x2660A5FA),
             if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8),
             "⬜ Dots Invite"
+        )
+        ChatPreviewBadgeKind.TICTACTOE -> Triple(
+            Color(0x1FD71921),
+            if (isDark) Color(0xFFFF8A8F) else Color(0xFFB31217),
+            "✕○ TTT Invite"
         )
     }
 

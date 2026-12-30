@@ -295,7 +295,11 @@ fun StrikePitchLobbySection(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    items(STRIKE_CUSTOM_KIT_PALETTES.size) { idx ->
+                                    items(
+                                        count = STRIKE_CUSTOM_KIT_PALETTES.size,
+                                        key = { idx -> "kit_palette_$idx" },
+                                        contentType = { "kit_palette" }
+                                    ) { idx ->
                                         val pair = STRIKE_CUSTOM_KIT_PALETTES[idx]
                                         val isPicked = customPaletteIndex == idx
                                         Surface(

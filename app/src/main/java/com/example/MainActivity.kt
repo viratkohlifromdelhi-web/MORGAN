@@ -143,6 +143,7 @@ sealed interface DeepLinkTarget {
     data class OpenChessRoom(val roomCode: String) : DeepLinkTarget
     data class OpenDotsRoom(val roomCode: String) : DeepLinkTarget
     data class OpenStrikePitchRoom(val roomCode: String) : DeepLinkTarget
+    data class OpenTicTacToeRoom(val roomCode: String) : DeepLinkTarget
 }
 
 class MainActivity : ComponentActivity() {
@@ -206,6 +207,7 @@ class MainActivity : ComponentActivity() {
         val chessRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_CHESS_ROOM)?.trim()?.uppercase().orEmpty()
         val dotsRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_DOTS_ROOM)?.trim()?.uppercase().orEmpty()
         val strikeRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_STRIKE_ROOM)?.trim()?.uppercase().orEmpty()
+        val tttRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_TICTACTOE_ROOM)?.trim()?.uppercase().orEmpty()
         val callIdExtra = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_CALL_ID)?.trim().orEmpty()
         if (callIdExtra.isNotBlank()) {
             intent.removeExtra(AppNotificationManager.EXTRA_OPEN_CALL_ID)
@@ -213,6 +215,10 @@ class MainActivity : ComponentActivity() {
             AppNotificationManager.cancelIncomingCallNotification(callIdExtra)
         }
         when {
+            tttRoom.isNotBlank() -> {
+                _pendingDeepLink.value = DeepLinkTarget.OpenTicTacToeRoom(tttRoom)
+                intent.removeExtra(AppNotificationManager.EXTRA_OPEN_TICTACTOE_ROOM)
+            }
             strikeRoom.isNotBlank() -> {
                 _pendingDeepLink.value = DeepLinkTarget.OpenStrikePitchRoom(strikeRoom)
                 intent.removeExtra(AppNotificationManager.EXTRA_OPEN_STRIKE_ROOM)
@@ -527,6 +533,12 @@ fun MorganAppRoot(
     val setGlyphAutoCycle: (Boolean) -> Unit = { enabled ->
         scope.launch { themePreferences.setGlyphAutoCycle(enabled) }
     }
+    val setGlyphGreetingOnOpen: (Boolean) -> Unit = { enabled ->
+        scope.launch { themePreferences.setGlyphGreetingOnOpen(enabled) }
+    }
+    val setGlyphAutoSwitchMode: (Boolean) -> Unit = { enabled ->
+        scope.launch { themePreferences.setGlyphAutoSwitchMode(enabled) }
+    }
 
     var autoRequestedPermissionsThisSession by rememberSaveable { mutableStateOf(false) }
 
@@ -815,6 +827,8 @@ fun MorganAppRoot(
                                                     onSelectHeaderArtwork = setHeaderArtworkMode,
                                                     onToggleShowGlyphStrip = setShowGlyphStrip,
                                                     onToggleGlyphAutoCycle = setGlyphAutoCycle,
+                                                    onToggleGlyphGreetingOnOpen = setGlyphGreetingOnOpen,
+                                                    onToggleGlyphAutoSwitchMode = setGlyphAutoSwitchMode,
                                                     pendingDeepLink = pendingDeepLink,
                                                     onDeepLinkConsumed = onDeepLinkConsumed
                                                 )
