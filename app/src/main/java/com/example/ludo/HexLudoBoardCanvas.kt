@@ -43,7 +43,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -51,8 +53,11 @@ import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.IntOffset
+import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -325,6 +330,9 @@ fun HexLudoBoardCanvas(
     offlineAiSeats: Set<Int> = emptySet(),
     onMotionChanged: (Boolean) -> Unit = {},
     pauseIdleAnimations: Boolean = false,
+    rules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
+    instantTapMove: Boolean = false,
+    showColorblindShapes: Boolean = rules.colorblindShapes,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -334,6 +342,9 @@ fun HexLudoBoardCanvas(
     val layoutDirection = LocalLayoutDirection.current
     val reducedMotion = LocalReducedMotion.current
     val anchorSeat = (mySeat ?: 0).mod(6)
+    var previewTokenIdx by remember(game.seq, game.diceValue, mySeat, isMyMovePhase) {
+        mutableStateOf<Int?>(null)
+    }
 
     LaunchedEffect(context) {
         GameSoundEngine.warmUp(context)
@@ -633,20 +644,27 @@ fun HexLudoBoardCanvas(
                                 }
                             }
                             if (bestIdx != null) {
+                                if (!instantTapMove && valid.size > 1 && previewTokenIdx != bestIdx) {
+                                    GameHaptics.onLineOrMove(latestView)
+                                    previewTokenIdx = bestIdx
+                                    return@detectTapGestures
+                                }
+                                previewTokenIdx = null
                                 GameHaptics.onLineOrMove(latestView)
                                 latestOnTokenTapped(bestIdx)
                                 return@detectTapGestures
                             }
-                            // Yard fallback when tapping own home yard on a 6
+                            // Yard fallback when tapping own home yard on an exit roll (6, or 1/6 in Quick Start)
                             val seatSteps = latestDisplayedTokens[seat]
                                 ?: List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
                             val ownYard = geom.yardCenter(seat)
                             if (hypot(boardTap.x - ownYard.x, boardTap.y - ownYard.y) <= maxOf(geom.colW * 2.35f, minHitRadiusPx)) {
-                                if (latestDiceValue == 6) {
+                                if (LudoEngine.isExitRoll(latestDiceValue, rules.exitOnOneOrSix)) {
                                     val firstBase = valid.firstOrNull { idx ->
                                         seatSteps.getOrElse(idx) { LudoEngine.BASE_STEP } == LudoEngine.BASE_STEP
                                     }
                                     if (firstBase != null) {
+                                        previewTokenIdx = null
                                         GameHaptics.onLineOrMove(latestView)
                                         latestOnTokenTapped(firstBase)
                                     }
@@ -707,6 +725,8 @@ fun HexLudoBoardCanvas(
                 }
             }
 
+            val hexDrawScratch = remember { HexDrawScratch() }
+
             // Dynamic tokens + landing guides layer — reads pulseProgressState & hopProgress strictly in DrawScope
             Canvas(
                 modifier = Modifier
@@ -726,8 +746,10 @@ fun HexLudoBoardCanvas(
                     mySeat = mySeat,
                     canSelectToken = canSelectToken,
                     validSet = validSet,
+                    previewTokenIdx = previewTokenIdx,
                     pulse = pulseNow,
-                    boardTheme = boardTheme
+                    boardTheme = boardTheme,
+                    scratch = hexDrawScratch
                 )
                 drawHexTokens(
                     geom = geometry,
@@ -739,7 +761,9 @@ fun HexLudoBoardCanvas(
                     activeHop = activeHop,
                     hopProgress = hopProgress.value,
                     pulse = pulseNow,
-                    boardTheme = boardTheme
+                    boardTheme = boardTheme,
+                    scratch = hexDrawScratch,
+                    showColorblindShapes = showColorblindShapes
                 )
             }
         }
@@ -942,6 +966,22 @@ private fun DrawScope.drawHexBoardBackground(
     drawHexSafeStar(geom.center, geom.colW * 0.28f, Color(0xFFFFF8DC))
 }
 
+private val LEFT_STAMP_TYPEFACE: Typeface by lazy {
+    Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+}
+
+private val LEFT_STAMP_TEXT_PAINT: Paint by lazy {
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color(0xFFCBD5E1).toArgb()
+        textAlign = Paint.Align.CENTER
+        typeface = LEFT_STAMP_TYPEFACE
+    }
+}
+
+private val LEFT_STAMP_BG_COLOR = Color(0xE61E293B)
+private val LEFT_STAMP_BORDER_COLOR = Color(0xFF94A3B8).copy(alpha = 0.72f)
+private val HEX_SAFE_STAR_PATH = Path()
+
 internal fun DrawScope.drawUprightLeftStamp(
     center: Offset,
     pillWidth: Float,
@@ -949,42 +989,202 @@ internal fun DrawScope.drawUprightLeftStamp(
 ) {
     val left = center.x - pillWidth * 0.5f
     val top = center.y - pillHeight * 0.5f
+    val corner = androidx.compose.ui.geometry.CornerRadius(pillHeight * 0.5f, pillHeight * 0.5f)
     drawRoundRect(
-        color = Color(0xE61E293B),
+        color = LEFT_STAMP_BG_COLOR,
         topLeft = Offset(left, top),
         size = Size(pillWidth, pillHeight),
-        cornerRadius = androidx.compose.ui.geometry.CornerRadius(pillHeight * 0.5f, pillHeight * 0.5f)
+        cornerRadius = corner
     )
     drawRoundRect(
-        color = Color(0xFF94A3B8).copy(alpha = 0.72f),
+        color = LEFT_STAMP_BORDER_COLOR,
         topLeft = Offset(left, top),
         size = Size(pillWidth, pillHeight),
-        cornerRadius = androidx.compose.ui.geometry.CornerRadius(pillHeight * 0.5f, pillHeight * 0.5f),
+        cornerRadius = corner,
         style = Stroke(width = (pillHeight * 0.08f).coerceIn(1.5f, 3.2f))
     )
-    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color(0xFFCBD5E1).toArgb()
-        textAlign = Paint.Align.CENTER
-        textSize = (pillHeight * 0.52f).coerceIn(14f, 44f)
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    synchronized(LEFT_STAMP_TEXT_PAINT) {
+        LEFT_STAMP_TEXT_PAINT.textSize = (pillHeight * 0.52f).coerceIn(14f, 44f)
+        val fm = LEFT_STAMP_TEXT_PAINT.fontMetrics
+        val baseline = center.y - (fm.ascent + fm.descent) * 0.5f
+        drawContext.canvas.nativeCanvas.drawText("Left", center.x, baseline, LEFT_STAMP_TEXT_PAINT)
     }
-    val fm = textPaint.fontMetrics
-    val baseline = center.y - (fm.ascent + fm.descent) * 0.5f
-    drawContext.canvas.nativeCanvas.drawText("Left", center.x, baseline, textPaint)
 }
 
 private fun DrawScope.drawHexSafeStar(center: Offset, outerR: Float, color: Color) {
     val innerR = outerR * 0.44f
-    val path = Path()
+    HEX_SAFE_STAR_PATH.reset()
     for (i in 0 until 10) {
         val r = if (i % 2 == 0) outerR else innerR
         val angle = (-90.0 + i * 36.0) * PI / 180.0
         val x = center.x + cos(angle).toFloat() * r
         val y = center.y + sin(angle).toFloat() * r
-        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        if (i == 0) HEX_SAFE_STAR_PATH.moveTo(x, y) else HEX_SAFE_STAR_PATH.lineTo(x, y)
     }
-    path.close()
-    drawPath(path, color)
+    HEX_SAFE_STAR_PATH.close()
+    drawPath(HEX_SAFE_STAR_PATH, color)
+}
+
+private class HexDrawScratch {
+    private var cachedGuideStrokeW = -1f
+    private var cachedGuideStroke = Stroke(width = 2f)
+    private var cachedWhiteHaloStrokeW = -1f
+    private var cachedWhiteHaloStroke = Stroke(width = 2f)
+    private var cachedGoldHaloStrokeW = -1f
+    private var cachedGoldHaloStroke = Stroke(width = 2f)
+
+    fun guideStroke(width: Float): Stroke {
+        if (cachedGuideStrokeW != width) {
+            cachedGuideStrokeW = width
+            cachedGuideStroke = Stroke(width = width)
+        }
+        return cachedGuideStroke
+    }
+
+    fun whiteHaloStroke(width: Float): Stroke {
+        if (cachedWhiteHaloStrokeW != width) {
+            cachedWhiteHaloStrokeW = width
+            cachedWhiteHaloStroke = Stroke(width = width)
+        }
+        return cachedWhiteHaloStroke
+    }
+
+    fun goldHaloStroke(width: Float): Stroke {
+        if (cachedGoldHaloStrokeW != width) {
+            cachedGoldHaloStrokeW = width
+            cachedGoldHaloStroke = Stroke(width = width)
+        }
+        return cachedGoldHaloStroke
+    }
+}
+
+/**
+ * Supersampled sculpted porcelain-disc token cache keyed by `(boardTheme, seat)` so Hex Ludo
+ * renders rich chamfered ceramic pawns with contact shadow, bevel collar, jewel dome, and
+ * crisp specular cap at zero per-frame Brush/Stroke allocation cost.
+ */
+private object HexPorcelainTokenSpriteCache {
+    private data class Key(val theme: LudoBoardTheme, val seat: Int)
+
+    private val cache = ConcurrentHashMap<Key, ImageBitmap>()
+
+    fun getSprite(theme: LudoBoardTheme, seat: Int): ImageBitmap {
+        val safeSeat = seat.mod(6)
+        return cache.getOrPut(Key(theme, safeSeat)) {
+            if (cache.size > 24) {
+                cache.clear()
+            }
+            renderPorcelainDisc(theme.seatPalette(safeSeat))
+        }
+    }
+
+    private fun renderPorcelainDisc(pal: LudoSeatPalette): ImageBitmap {
+        val px = 128
+        val bitmap = ImageBitmap(px, px, ImageBitmapConfig.Argb8888)
+        val canvas = ComposeCanvas(bitmap)
+        val drawScope = CanvasDrawScope()
+        drawScope.draw(
+            density = Density(1f, 1f),
+            layoutDirection = LayoutDirection.Ltr,
+            canvas = canvas,
+            size = Size(px.toFloat(), px.toFloat())
+        ) {
+            val c = Offset(px * 0.5f, px * 0.5f)
+            val discR = px * 0.44f
+
+            // 1. Subtle baked ambient contact rim
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x52000000), Color(0x1E000000), Color.Transparent),
+                    center = Offset(c.x, c.y + px * 0.045f),
+                    radius = px * 0.49f
+                ),
+                radius = px * 0.49f,
+                center = Offset(c.x, c.y + px * 0.045f)
+            )
+
+            // 2. Sculpted dark underside base flange for tactile thickness
+            drawCircle(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFF4B5563), Color(0xFF1A1D24)),
+                    startY = c.y - discR * 0.85f,
+                    endY = c.y + discR * 1.15f
+                ),
+                radius = discR,
+                center = Offset(c.x, c.y + px * 0.035f)
+            )
+
+            // 3. Chamfered porcelain-ivory base collar
+            drawCircle(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFF3EFE6), Color(0xFFCFC8BC)),
+                    startY = c.y - discR,
+                    endY = c.y + discR
+                ),
+                radius = discR,
+                center = c
+            )
+            drawCircle(
+                color = Color(0x66000000),
+                radius = discR,
+                center = c,
+                style = Stroke(width = 2.6f)
+            )
+
+            // 4. Recessed seat groove around jewel center
+            drawCircle(
+                color = pal.dark.copy(alpha = 0.88f),
+                radius = discR * 0.81f,
+                center = c
+            )
+
+            // 5. Radial-shaded enamel dome cap
+            val domeCenter = Offset(c.x, c.y - discR * 0.03f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.00f to lerp(pal.highlight, Color.White, 0.42f),
+                        0.28f to pal.highlight,
+                        0.66f to pal.primary,
+                        1.00f to pal.dark
+                    ),
+                    center = Offset(domeCenter.x - discR * 0.25f, domeCenter.y - discR * 0.26f),
+                    radius = discR * 1.12f
+                ),
+                radius = discR * 0.74f,
+                center = domeCenter
+            )
+
+            // 6. Fine inner chamfered porcelain ring
+            drawCircle(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.66f), pal.dark.copy(alpha = 0.46f)),
+                    start = Offset(domeCenter.x - discR * 0.48f, domeCenter.y - discR * 0.48f),
+                    end = Offset(domeCenter.x + discR * 0.48f, domeCenter.y + discR * 0.48f)
+                ),
+                radius = discR * 0.50f,
+                center = domeCenter,
+                style = Stroke(width = 3.2f)
+            )
+
+            // 7. Glossy curved specular crescent + pinpoint cap glint
+            drawArc(
+                color = Color.White.copy(alpha = 0.82f),
+                startAngle = 204f,
+                sweepAngle = 72f,
+                useCenter = false,
+                topLeft = Offset(domeCenter.x - discR * 0.50f, domeCenter.y - discR * 0.50f),
+                size = Size(discR * 1.00f, discR * 1.00f),
+                style = Stroke(width = 4.6f, cap = StrokeCap.Round)
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.72f),
+                radius = discR * 0.12f,
+                center = Offset(domeCenter.x - discR * 0.22f, domeCenter.y - discR * 0.25f)
+            )
+        }
+        return bitmap
+    }
 }
 
 private fun DrawScope.drawHexValidLandingGuides(
@@ -993,29 +1193,33 @@ private fun DrawScope.drawHexValidLandingGuides(
     mySeat: Int?,
     canSelectToken: Boolean,
     validSet: Set<Int>,
+    previewTokenIdx: Int? = null,
     pulse: Float,
-    boardTheme: LudoBoardTheme
+    boardTheme: LudoBoardTheme,
+    scratch: HexDrawScratch
 ) {
     if (!canSelectToken || mySeat == null || game.diceValue !in 1..6) return
     val seatPal = boardTheme.seatPalette(mySeat)
     val seatTokens = game.tokensForSeat(mySeat)
     val drawnTargets = HashSet<Int>()
+    val guideStroke = scratch.guideStroke((geom.colW * 0.08f).coerceAtLeast(2f))
     for (idx in validSet) {
+        val isPreview = previewTokenIdx == idx
         val from = seatTokens.getOrElse(idx) { LudoEngine.BASE_STEP }
         val to = if (from == LudoEngine.BASE_STEP) LudoEngine.START_STEP else from + game.diceValue
-        if (!drawnTargets.add(to)) continue
+        if (!drawnTargets.add(to) && !isPreview) continue
         val targetPos = geom.tokenPosition(mySeat, idx, to)
-        val r = geom.colW * (0.40f + 0.08f * pulse)
+        val r = geom.colW * (if (isPreview) 0.50f + 0.09f * pulse else 0.40f + 0.08f * pulse)
         drawCircle(
-            color = seatPal.primary.copy(alpha = 0.24f + 0.14f * pulse),
+            color = (if (isPreview) Color(0xFFD71921) else seatPal.primary).copy(alpha = if (isPreview) 0.36f else 0.24f + 0.14f * pulse),
             radius = r,
             center = targetPos
         )
         drawCircle(
-            color = Color(0xFFFFE57F).copy(alpha = 0.90f),
+            color = if (isPreview) Color.White else Color(0xFFFFE57F).copy(alpha = 0.90f),
             radius = r,
             center = targetPos,
-            style = Stroke(width = (geom.colW * 0.08f).coerceAtLeast(2f))
+            style = guideStroke
         )
     }
 }
@@ -1138,6 +1342,62 @@ private fun computeHexTokenPlacements(
     return drawList
 }
 
+private fun DrawScope.drawSingleHexPorcelainToken(
+    tok: PlacedHexToken,
+    baseR: Float,
+    colW: Float,
+    pulse: Float,
+    boardTheme: LudoBoardTheme,
+    whiteHaloStroke: Stroke,
+    goldHaloStroke: Stroke
+) {
+    val r = baseR * tok.scale
+    val centerX = tok.pos.x
+    val centerY = tok.pos.y - tok.liftPx
+
+    // Pulsing white + champagne-gold dual halo ring for movable local pieces
+    if (tok.isSelectable) {
+        drawCircle(
+            color = Color(0xFFFFE57F).copy(alpha = 0.24f + 0.18f * pulse),
+            radius = r * (1.50f + 0.14f * pulse),
+            center = tok.pos
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.88f),
+            radius = r * (1.38f + 0.10f * pulse),
+            center = tok.pos,
+            style = whiteHaloStroke
+        )
+        drawCircle(
+            color = Color(0xFFF4D06F),
+            radius = r * (1.25f + 0.08f * pulse),
+            center = tok.pos,
+            style = goldHaloStroke
+        )
+    }
+
+    // Dynamic ground shadow stays on board plane, softens 0.34f -> 0.16f and shrinks slightly at hop peak
+    val liftFrac = (tok.liftPx / (colW * 0.50f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val shadowAlpha = 0.34f - 0.18f * liftFrac
+    val shadowScale = 1f - 0.24f * liftFrac
+    drawCircle(
+        color = Color.Black.copy(alpha = shadowAlpha),
+        radius = r * 0.94f * shadowScale,
+        center = Offset(tok.pos.x, tok.pos.y + r * 0.20f)
+    )
+
+    // Supersampled sculpted porcelain-disc sprite (zero per-frame Brush/Stroke allocation)
+    val sprite = HexPorcelainTokenSpriteCache.getSprite(boardTheme, tok.seat)
+    val spriteDrawSize = (r / 0.44f).roundToInt().coerceAtLeast(4)
+    val halfDraw = spriteDrawSize * 0.5f
+    drawImage(
+        image = sprite,
+        dstOffset = IntOffset((centerX - halfDraw).roundToInt(), (centerY - halfDraw).roundToInt()),
+        dstSize = IntSize(spriteDrawSize, spriteDrawSize),
+        filterQuality = FilterQuality.High
+    )
+}
+
 private fun DrawScope.drawHexTokens(
     geom: HexLudoGeometry,
     displayedTokens: Map<Int, List<Int>>,
@@ -1148,7 +1408,9 @@ private fun DrawScope.drawHexTokens(
     activeHop: HexActiveHop?,
     hopProgress: Float,
     pulse: Float,
-    boardTheme: LudoBoardTheme
+    boardTheme: LudoBoardTheme,
+    scratch: HexDrawScratch,
+    showColorblindShapes: Boolean = false
 ) {
     val drawList = computeHexTokenPlacements(
         geom = geom,
@@ -1162,72 +1424,35 @@ private fun DrawScope.drawHexTokens(
         pulse = pulse
     )
 
-    // Draw non-selectable first, then selectable & hopping on top
-    val sorted = drawList.sortedBy { if (it.isSelectable) 1 else 0 }
-    val baseR = geom.colW * 0.40f
+    val baseR = geom.colW * 0.41f
+    val whiteHaloStroke = scratch.whiteHaloStroke((geom.colW * 0.065f).coerceAtLeast(1.8f))
+    val goldHaloStroke = scratch.goldHaloStroke((geom.colW * 0.085f).coerceAtLeast(2.2f))
 
-    sorted.forEach { tok ->
-        val pal = boardTheme.seatPalette(tok.seat)
-        val r = baseR * tok.scale
-        val center = Offset(tok.pos.x, tok.pos.y - tok.liftPx)
-
-        // Pulsing white + gold dual halo ring for movable local pieces
-        if (tok.isSelectable) {
-            drawCircle(
-                color = Color(0xFFFFE57F).copy(alpha = 0.26f + 0.20f * pulse),
-                radius = r * (1.52f + 0.16f * pulse),
-                center = tok.pos
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.88f),
-                radius = r * (1.42f + 0.12f * pulse),
-                center = tok.pos,
-                style = Stroke(width = (geom.colW * 0.065f).coerceAtLeast(1.8f))
-            )
-            drawCircle(
-                color = Color(0xFFFFD54F),
-                radius = r * (1.28f + 0.10f * pulse),
-                center = tok.pos,
-                style = Stroke(width = (geom.colW * 0.085f).coerceAtLeast(2.2f))
-            )
+    // Zero-allocation two-pass render: grounded non-selectable first, selectable & hopping on top
+    for (i in drawList.indices) {
+        val tok = drawList[i]
+        if (!tok.isSelectable && tok.liftPx <= 0.5f) {
+            drawSingleHexPorcelainToken(tok, baseR, geom.colW, pulse, boardTheme, whiteHaloStroke, goldHaloStroke)
+            if (showColorblindShapes) {
+                drawLudoColorblindMicroShape(
+                    seat = tok.seat,
+                    center = Offset(tok.pos.x, tok.pos.y - tok.liftPx),
+                    radius = (baseR * tok.scale * 0.46f).coerceAtLeast(2.2f)
+                )
+            }
         }
-
-        // Ground shadow stays on board plane, softens 0.34f -> 0.16f and shrinks slightly at hop peak
-        val liftFrac = (tok.liftPx / (geom.colW * 0.50f).coerceAtLeast(1f)).coerceIn(0f, 1f)
-        val shadowAlpha = 0.34f - 0.18f * liftFrac
-        val shadowScale = 1f - 0.24f * liftFrac
-        drawCircle(
-            color = Color.Black.copy(alpha = shadowAlpha),
-            radius = r * 0.96f * shadowScale,
-            center = Offset(tok.pos.x, tok.pos.y + r * 0.18f)
-        )
-        // Outer white contrast rim
-        drawCircle(
-            color = Color.White,
-            radius = r,
-            center = center
-        )
-        // Rich colored pawn body
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(pal.highlight, pal.primary, pal.dark),
-                center = Offset(center.x - r * 0.26f, center.y - r * 0.28f),
-                radius = r * 1.2f
-            ),
-            radius = r * 0.84f,
-            center = center
-        )
-        // Dark crisp rim + specular dot
-        drawCircle(
-            color = Color(0x99000000),
-            radius = r,
-            center = center,
-            style = Stroke(width = (r * 0.12f).coerceAtLeast(1.2f))
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = 0.72f),
-            radius = r * 0.22f,
-            center = Offset(center.x - r * 0.24f, center.y - r * 0.26f)
-        )
+    }
+    for (i in drawList.indices) {
+        val tok = drawList[i]
+        if (tok.isSelectable || tok.liftPx > 0.5f) {
+            drawSingleHexPorcelainToken(tok, baseR, geom.colW, pulse, boardTheme, whiteHaloStroke, goldHaloStroke)
+            if (showColorblindShapes) {
+                drawLudoColorblindMicroShape(
+                    seat = tok.seat,
+                    center = Offset(tok.pos.x, tok.pos.y - tok.liftPx),
+                    radius = (baseR * tok.scale * 0.46f).coerceAtLeast(2.2f)
+                )
+            }
+        }
     }
 }

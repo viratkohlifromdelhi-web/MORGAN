@@ -177,6 +177,25 @@ enum class ChessBoardTheme(
     }
 }
 
+/**
+ * Baked procedural board surface texture switcher (0% per-frame cost in `ChessBoardCache`).
+ */
+enum class ChessBoardTexture(
+    val wire: String,
+    val label: String,
+    val subtitle: String
+) {
+    WOOD("WOOD", "Wood", "Organic walnut grain streaks"),
+    SLATE("SLATE", "Slate", "Matte architectural stone weave"),
+    MARBLE("MARBLE", "Marble", "Soft mineral veining & sheen"),
+    FROSTED_OLED("FROSTED_OLED", "Frosted OLED", "Etched ceramic dot-matrix glass");
+
+    companion object {
+        fun fromWire(raw: String?): ChessBoardTexture =
+            entries.firstOrNull { it.wire.equals(raw, ignoreCase = true) } ?: SLATE
+    }
+}
+
 enum class ChessRoomStatus(val wire: String) {
     WAITING("waiting"),
     PLAYING("playing"),
@@ -299,6 +318,9 @@ data class ChessRoomMeta(
     val closedReason: String = "",
     val isLocalPassAndPlay: Boolean = false,
     val autoFlipLocal: Boolean = true,
+    val isAiMatch: Boolean = false,
+    val aiSide: String = "",
+    val aiDifficulty: String = ChessAiDifficulty.TACTICAL.name,
     val hasCustomSeatOrder: Boolean = false,
     val firstTurnMode: String = "SEAT_ORDER",
     val lastSeatChange: com.example.games.RoomSeatChangeEvent? = null
@@ -306,6 +328,8 @@ data class ChessRoomMeta(
     val statusEnum: ChessRoomStatus get() = ChessRoomStatus.fromWire(status)
     val timeControlEnum: ChessTimeControl get() = ChessTimeControl.fromWire(timeControl)
     val boardThemeEnum: ChessBoardTheme get() = ChessBoardTheme.fromWire(boardTheme)
+    val aiSideEnum: ChessSide? get() = if (isAiMatch && aiSide.isNotBlank()) ChessSide.fromWire(aiSide) else null
+    val aiDifficultyEnum: ChessAiDifficulty get() = ChessAiDifficulty.fromName(aiDifficulty)
 }
 
 @Immutable
@@ -395,31 +419,43 @@ data class ChessUiState(
     val roomMissingConfirmed: Boolean = false,
     val isMoveCommitInFlight: Boolean = false,
     val isOfferActionInFlight: Boolean = false,
+    val isAiThinking: Boolean = false,
+    val liveLocalEval: PositionEval? = null,
+    val isLiveEvalRunning: Boolean = false,
+    val localAiDifficulty: ChessAiDifficulty = ChessAiDifficulty.TACTICAL,
     val errorMessage: String? = null
 )
 
 object ChessBoardThemePrefs {
     private const val PREFS = "morgan_chess_prefs"
     private const val KEY_THEME = "chess_board_theme"
+    private const val KEY_TEXTURE = "chess_board_texture"
     private const val KEY_MIGRATED_NEO_DEFAULT = "chess_theme_neo_v1_default"
 
     private val _selectedTheme = MutableStateFlow(ChessBoardTheme.TOURNAMENT_GREEN)
     val selectedTheme: StateFlow<ChessBoardTheme> = _selectedTheme.asStateFlow()
 
+    private val _selectedTexture = MutableStateFlow(ChessBoardTexture.SLATE)
+    val selectedTexture: StateFlow<ChessBoardTexture> = _selectedTexture.asStateFlow()
+
     fun init(context: Context) {
         val prefs = runCatching {
             context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         }.getOrNull()
+        val rawTex = runCatching { prefs?.getString(KEY_TEXTURE, null) }.getOrNull()
+        _selectedTexture.value = ChessBoardTexture.fromWire(rawTex)
         if (prefs != null && !prefs.getBoolean(KEY_MIGRATED_NEO_DEFAULT, false)) {
             prefs.edit()
                 .putString(KEY_THEME, ChessBoardTheme.TOURNAMENT_GREEN.wire)
                 .putBoolean(KEY_MIGRATED_NEO_DEFAULT, true)
                 .apply()
             _selectedTheme.value = ChessBoardTheme.TOURNAMENT_GREEN
+            ChessAiPrefs.init(context)
             return
         }
         val raw = runCatching { prefs?.getString(KEY_THEME, null) }.getOrNull()
         _selectedTheme.value = ChessBoardTheme.fromWire(raw)
+        ChessAiPrefs.init(context)
     }
 
     fun selectTheme(context: Context, theme: ChessBoardTheme) {
@@ -431,5 +467,81 @@ object ChessBoardThemePrefs {
                 .putBoolean(KEY_MIGRATED_NEO_DEFAULT, true)
                 .apply()
         }
+    }
+
+    fun selectTexture(context: Context, texture: ChessBoardTexture) {
+        _selectedTexture.value = texture
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_TEXTURE, texture.wire)
+                .apply()
+        }
+    }
+}
+
+/**
+ * Offline Solo AI preferences & one-shot lobby handshake.
+ * Never affects live online PvP matches (`isOnlinePvp == true`).
+ */
+object ChessAiPrefs {
+    private const val PREFS = "morgan_chess_prefs"
+    private const val KEY_AI_DIFFICULTY = "chess_ai_difficulty"
+    private const val KEY_LOCAL_EVAL_BAR = "chess_local_eval_bar"
+
+    private val _selectedDifficulty = MutableStateFlow(ChessAiDifficulty.TACTICAL)
+    val selectedDifficulty: StateFlow<ChessAiDifficulty> = _selectedDifficulty.asStateFlow()
+
+    private val _showLocalEvalBar = MutableStateFlow(false)
+    val showLocalEvalBar: StateFlow<Boolean> = _showLocalEvalBar.asStateFlow()
+
+    @Volatile
+    private var pendingBotDifficulty: ChessAiDifficulty? = null
+
+    fun init(context: Context) {
+        val prefs = runCatching {
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        }.getOrNull() ?: return
+        _selectedDifficulty.value = ChessAiDifficulty.fromName(prefs.getString(KEY_AI_DIFFICULTY, null))
+        _showLocalEvalBar.value = prefs.getBoolean(KEY_LOCAL_EVAL_BAR, false)
+    }
+
+    fun selectDifficulty(context: Context?, difficulty: ChessAiDifficulty) {
+        _selectedDifficulty.value = difficulty
+        if (context != null) {
+            runCatching {
+                context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_AI_DIFFICULTY, difficulty.name)
+                    .apply()
+            }
+        }
+    }
+
+    fun setShowLocalEvalBar(context: Context?, enabled: Boolean) {
+        _showLocalEvalBar.value = enabled
+        if (context != null) {
+            runCatching {
+                context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_LOCAL_EVAL_BAR, enabled)
+                    .apply()
+            }
+        }
+    }
+
+    fun requestBotMatch(difficulty: ChessAiDifficulty) {
+        _selectedDifficulty.value = difficulty
+        pendingBotDifficulty = difficulty
+    }
+
+    fun clearPendingBotMode() {
+        pendingBotDifficulty = null
+    }
+
+    fun consumePendingBotDifficulty(): ChessAiDifficulty? {
+        val picked = pendingBotDifficulty
+        pendingBotDifficulty = null
+        return picked
     }
 }

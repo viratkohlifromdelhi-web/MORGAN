@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -310,6 +309,7 @@ fun UploadingMediaBubble(
                             model = previewUri,
                             contentDescription = "Uploading media preview",
                             contentScale = ContentScale.Crop,
+                            alpha = 0.72f,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -321,10 +321,27 @@ fun UploadingMediaBubble(
                         )
                     }
 
+                    // Lightweight zero-blur frosted scrim overlay (budget-GPU friendly)
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = if (isFailed) 0.60f else 0.46f))
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = if (isFailed) {
+                                        listOf(
+                                            Color.Black.copy(alpha = 0.62f),
+                                            Color.Black.copy(alpha = 0.48f),
+                                            Color.Black.copy(alpha = 0.68f)
+                                        )
+                                    } else {
+                                        listOf(
+                                            Color.White.copy(alpha = 0.14f),
+                                            Color.Black.copy(alpha = 0.34f),
+                                            Color.Black.copy(alpha = 0.56f)
+                                        )
+                                    }
+                                )
+                            )
                     )
 
                     if (isFailed) {
@@ -372,13 +389,33 @@ fun UploadingMediaBubble(
                                 color = Color.Black.copy(alpha = 0.56f),
                                 modifier = Modifier.fillMaxSize()
                             ) {}
-                            CircularProgressIndicator(
-                                progress = { progress.coerceIn(0.05f, 1f) },
-                                color = colors.onPrimary,
-                                trackColor = colors.onPrimary.copy(alpha = 0.28f),
-                                strokeWidth = 3.5.dp,
-                                modifier = Modifier.size(56.dp)
-                            )
+                            val clampedProg = progress.coerceIn(0.05f, 1f)
+                            androidx.compose.foundation.Canvas(modifier = Modifier.size(56.dp)) {
+                                val strokePx = 3.5.dp.toPx()
+                                val inset = strokePx / 2f
+                                val arcSize = androidx.compose.ui.geometry.Size(size.width - strokePx, size.height - strokePx)
+                                drawArc(
+                                    color = colors.onPrimary.copy(alpha = 0.28f),
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    topLeft = Offset(inset, inset),
+                                    size = arcSize,
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokePx)
+                                )
+                                drawArc(
+                                    color = colors.onPrimary,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * clampedProg,
+                                    useCenter = false,
+                                    topLeft = Offset(inset, inset),
+                                    size = arcSize,
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                        width = strokePx,
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                    )
+                                )
+                            }
                             IconButton(
                                 onClick = onCancel,
                                 modifier = Modifier
@@ -403,7 +440,7 @@ fun UploadingMediaBubble(
                         ) {
                             Text(
                                 text = "${(progress * 100f).roundToInt()}% • $statusLabel",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = colors.onPrimary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                             )

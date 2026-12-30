@@ -1,5 +1,6 @@
 package com.example.audio
 
+import android.widget.Toast
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -34,7 +34,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,8 +43,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,7 +56,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +63,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.NothingMatrixLoader
+import com.example.ui.components.NothingToggleSwitch
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -93,14 +93,20 @@ fun RecordingLivePill(
             delay(500L)
         }
     }
-    val pulse = rememberInfiniteTransition(label = "rec_pulse")
-    val dotAlpha by pulse.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
-        label = "rec_dot_alpha"
-    )
-    val crimson = colors.danger
+    val dotAlpha = if (!state.isPaused) {
+        val pulse = rememberInfiniteTransition(label = "rec_pulse")
+        val animated by pulse.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+            label = "rec_dot_alpha"
+        )
+        animated
+    } else {
+        0.5f
+    }
+    val tokens = nothingTokensFor(colors.isDark)
+    val crimson = tokens.nothingRed
 
     Surface(
         onClick = onStopClick,
@@ -119,23 +125,25 @@ fun RecordingLivePill(
             Box(
                 modifier = Modifier
                     .size(8.dp)
-                    .alpha(if (state.isPaused) 0.5f else dotAlpha)
+                    .alpha(dotAlpha)
                     .background(crimson, CircleShape)
             )
             Text(
                 text = if (state.isPaused) "PAUSED ${formatRecordingDuration(elapsedMs)}"
                 else "REC ${formatRecordingDuration(elapsedMs)}",
                 style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = GeistMonoFontFamily,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    fontFeatureSettings = "tnum"
                 ),
-                color = crimson,
+                color = if (colors.isDark) tokens.nothingRedText else crimson,
                 maxLines = 1
             )
             Icon(
                 imageVector = Icons.Rounded.StopCircle,
                 contentDescription = "Stop recording",
-                tint = crimson,
+                tint = if (colors.isDark) tokens.nothingRedText else crimson,
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -152,7 +160,9 @@ fun RoomRecordingBanner(
 ) {
     if (recorders.isEmpty()) return
     val colors = MorganTheme.colors
-    val crimson = colors.danger
+    val tokens = nothingTokensFor(colors.isDark)
+    val crimson = tokens.nothingRed
+    val crimsonText = if (colors.isDark) tokens.nothingRedText else crimson
     val label = if (recorders.size == 1) {
         "@${recorders.first().name.removePrefix("@")} is recording"
     } else {
@@ -172,13 +182,18 @@ fun RoomRecordingBanner(
             Icon(
                 imageVector = Icons.Rounded.GraphicEq,
                 contentDescription = null,
-                tint = crimson,
+                tint = crimsonText,
                 modifier = Modifier.size(13.dp)
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
-                color = crimson,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = GeistMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = crimsonText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -188,7 +203,8 @@ fun RoomRecordingBanner(
 
 /**
  * Post-stop Save Recording sheet allowing title editing, preview playback, match linking,
- * and saving STRICTLY LOCALLY inside the device Music Vault (no server upload).
+ * durable local saving in `filesDir/music_vault_recordings/`, and optional scoped-storage
+ * export to device `Recordings/Morgan/` (API 31+) or `Music/MorganRecordings/` (API <= 30).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -201,14 +217,18 @@ fun SaveRecordingSheet(
 ) {
     val context = LocalContext.current
     val colors = MorganTheme.colors
+    val studioAccent = MorganTheme.appearanceStudio.accentMode
+    val tokens = nothingTokensFor(colors.isDark, studioAccent)
     val scope = rememberCoroutineScope()
     val playback by VaultRecordingPlayer.state.collectAsStateWithLifecycle()
     val isPreviewActive = playback.activeRecordingId == "local_preview"
     val isPreviewPlaying = isPreviewActive && playback.isPlaying
     val previewError = if (isPreviewActive) playback.error else null
+    val exportFolder = remember { MediaStoreAudioExporter.exportDirectoryLabel() }
 
     var title by remember(pending.localFilePath) { mutableStateOf(pending.suggestedTitle) }
     var linkToMatch by remember(pending.matchId) { mutableStateOf(pending.matchId.isNotBlank()) }
+    var saveDeviceCopy by remember(pending.localFilePath) { mutableStateOf(true) }
     var actualSizeBytes by remember(pending.localFilePath) { mutableLongStateOf(pending.fileSizeBytes) }
     var isSaving by remember(pending.localFilePath) { mutableStateOf(false) }
     var saveError by remember(pending.localFilePath) { mutableStateOf<String?>(null) }
@@ -257,7 +277,7 @@ fun SaveRecordingSheet(
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "Saved locally in Music Vault on this device — never uploaded.",
+                    text = "Saved strictly on this device — never uploaded. Optional copy exported to $exportFolder.",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary
                 )
@@ -314,14 +334,21 @@ fun SaveRecordingSheet(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "${pending.captureMode.badge} • ${pending.quality.badge}",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = GeistMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${formatRecordingDuration(pending.durationMs)} • ${formatRecordingBytes(actualSizeBytes)} • On Device",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "${formatRecordingDuration(pending.durationMs)} • ${formatRecordingBytes(actualSizeBytes)} • ${pending.fileExtension.uppercase()}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = GeistMonoFontFamily,
+                                fontFeatureSettings = "tnum"
+                            ),
                             color = colors.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -339,13 +366,41 @@ fun SaveRecordingSheet(
                 )
             }
 
+            // Scoped Storage device copy toggle (default ON)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Also save copy to device Music/Recordings",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Visible in phone Files & audio players ($exportFolder)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                }
+                NothingToggleSwitch(
+                    checked = saveDeviceCopy,
+                    enabled = !isSaving,
+                    onCheckedChange = { saveDeviceCopy = it },
+                    useRedAccent = colors.isNothing,
+                    tokens = tokens,
+                    modifier = Modifier.testTag("save_recording_device_copy_switch")
+                )
+            }
+
             if (pending.matchId.isNotBlank()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                         Text(
                             text = "Link to this match locally",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -357,17 +412,12 @@ fun SaveRecordingSheet(
                             color = colors.textSecondary
                         )
                     }
-                    Switch(
+                    NothingToggleSwitch(
                         checked = linkToMatch,
                         enabled = !isSaving,
                         onCheckedChange = { linkToMatch = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onPrimary,
-                            checkedTrackColor = colors.primary,
-                            uncheckedThumbColor = colors.textSecondary,
-                            uncheckedTrackColor = colors.surfaceElevated,
-                            uncheckedBorderColor = colors.hairline
-                        ),
+                        useRedAccent = colors.isNothing,
+                        tokens = tokens,
                         modifier = Modifier.testTag("save_recording_link_match_switch")
                     )
                 }
@@ -414,10 +464,24 @@ fun SaveRecordingSheet(
                                 editedTitle = title,
                                 recorderUsername = recorderUsername,
                                 recorderPhotoUrl = recorderPhotoUrl,
-                                linkToMatch = linkToMatch
+                                linkToMatch = linkToMatch,
+                                exportToDevice = saveDeviceCopy
                             )
                             isSaving = false
                             result.onSuccess { saved ->
+                                if (saveDeviceCopy && !saved.hasMediaStoreCopy) {
+                                    Toast.makeText(
+                                        context,
+                                        "Saved in Vault (device copy export skipped — retry from card).",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else if (saveDeviceCopy) {
+                                    Toast.makeText(
+                                        context,
+                                        "Saved to Vault & $exportFolder",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                                 GameAudioRecorder.dismissPendingSave(deleteFile = false)
                                 onSavedToVault(saved.id)
                             }.onFailure { err ->
@@ -437,10 +501,13 @@ fun SaveRecordingSheet(
                         .testTag("save_recording_vault_button")
                 ) {
                     if (isSaving) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = colors.onPrimary,
-                            modifier = Modifier.size(16.dp)
+                        NothingMatrixLoader(
+                            sizeDp = 18.dp,
+                            tokens = tokens.copy(
+                                nothingRed = colors.onPrimary,
+                                dotMatrixActive = colors.onPrimary,
+                                dotMatrixInactive = colors.onPrimary.copy(alpha = 0.25f)
+                            )
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Saving…", fontWeight = FontWeight.Bold, maxLines = 1)

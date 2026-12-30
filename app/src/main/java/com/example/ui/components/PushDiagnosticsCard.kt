@@ -25,7 +25,6 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +46,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,6 +56,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FeedbackManager
 import com.example.data.PermissionHelper
+import com.example.ui.theme.GeistMonoFontFamily
+import com.example.ui.theme.GeistSansFontFamily
+import com.example.ui.theme.nothingTokensFor
 import com.example.data.PushDiagnosticsStore
 import com.example.data.PushDispatcher
 import com.example.ui.theme.DisplayFontFamily
@@ -333,7 +334,10 @@ fun PushDiagnosticsCard(
             if (!testPushStatusLine.isNullOrBlank()) {
                 Text(
                     text = testPushStatusLine.orEmpty(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = GeistMonoFontFamily,
+                        fontFeatureSettings = "tnum"
+                    ),
                     color = colors.textSecondary,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -366,11 +370,14 @@ fun PushDiagnosticsCard(
                     enabled = !isRefreshingToken && !isSendingTestPush && uid.isNotBlank(),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
-                        .height(46.dp)
+                        .height(48.dp)
                         .testTag("push_diag_refresh_token_btn")
                 ) {
                     if (isRefreshingToken) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        NothingMatrixLoader(
+                            sizeDp = 16.dp,
+                            tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
+                        )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
@@ -414,14 +421,17 @@ fun PushDiagnosticsCard(
                     ),
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
+                        .height(48.dp)
                         .testTag("push_diag_send_test_btn")
                 ) {
                     if (isSendingTestPush) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(15.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.onPrimary
+                        NothingMatrixLoader(
+                            sizeDp = 16.dp,
+                            tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode).copy(
+                                nothingRed = colors.onPrimary,
+                                dotMatrixActive = colors.onPrimary,
+                                dotMatrixInactive = colors.onPrimary.copy(alpha = 0.25f)
+                            )
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Sending...", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
@@ -480,9 +490,10 @@ private fun DiagLine(
             Text(
                 text = value,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+                    fontFamily = if (mono) GeistMonoFontFamily else GeistSansFontFamily,
                     fontSize = 11.5.sp,
-                    lineHeight = 15.sp
+                    lineHeight = 15.sp,
+                    fontFeatureSettings = if (mono) "tnum" else null
                 ),
                 color = accent ?: colors.textPrimary,
                 maxLines = 10,

@@ -32,6 +32,7 @@ import kotlin.random.Random
 data class LudoLobbyUiState(
     val selectedMaxPlayers: Int = 4,
     val selectedMode: LudoGameMode = LudoGameMode.CLASSIC,
+    val selectedRules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
     val allowCustomDiceForAll: Boolean = false,
     val joinCodeInput: String = "",
     val isBusy: Boolean = false,
@@ -360,11 +361,64 @@ class LudoViewModel(
     }
 
     fun selectMaxPlayers(count: Int) {
-        _lobbyState.update { it.copy(selectedMaxPlayers = count.coerceIn(2, 6), errorMessage = null) }
+        val clamped = count.coerceIn(2, 6)
+        _lobbyState.update {
+            it.copy(
+                selectedMaxPlayers = clamped,
+                selectedRules = it.selectedRules.normalized(clamped),
+                errorMessage = null
+            )
+        }
     }
 
     fun selectGameMode(mode: LudoGameMode) {
-        _lobbyState.update { it.copy(selectedMode = mode, errorMessage = null) }
+        _lobbyState.update {
+            val nextRules = it.selectedRules.copy(tokensPerPlayer = mode.tokensToWin)
+            it.copy(selectedMode = mode, selectedRules = nextRules, errorMessage = null)
+        }
+    }
+
+    fun selectRules(rules: LudoRulesConfig) {
+        _lobbyState.update {
+            val norm = rules.normalized(it.selectedMaxPlayers)
+            it.copy(
+                selectedRules = norm,
+                selectedMode = norm.legacyGameMode,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun applyRulesPreset(preset: LudoRulesPreset) {
+        _lobbyState.update {
+            val nextMax = if (preset == LudoRulesPreset.TEAM_2V2) 4 else it.selectedMaxPlayers
+            val nextRules = preset.toConfig(nextMax).normalized(nextMax)
+            it.copy(
+                selectedMaxPlayers = nextMax,
+                selectedRules = nextRules,
+                selectedMode = nextRules.legacyGameMode,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun updateWaitingRoomRules(rules: LudoRulesConfig) {
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val meta = state.meta ?: return
+        val activeUid = effectiveUserId()
+        if (meta.hostUid != activeUid || meta.status != LudoRoomStatus.WAITING) return
+        val normalized = rules.normalized(meta.maxPlayers)
+        // Optimistic update for snappy chips
+        _boardState.update { cur ->
+            cur.copy(meta = cur.meta?.copy(rules = normalized, mode = normalized.legacyGameMode))
+        }
+        viewModelScope.launch {
+            repository.updateRoomRules(code, meta.maxPlayers, normalized)
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Failed to save room rules")
+                }
+        }
     }
 
     fun setAllowCustomDiceForAll(enabled: Boolean) {
@@ -411,7 +465,8 @@ class LudoViewModel(
         }
         ensureRealtimeConnected()
         val maxPlayers = _lobbyState.value.selectedMaxPlayers
-        val selectedMode = _lobbyState.value.selectedMode
+        val selectedRules = _lobbyState.value.selectedRules.normalized(maxPlayers)
+        val selectedMode = selectedRules.legacyGameMode
         val allowCustomDice = _lobbyState.value.allowCustomDiceForAll
         viewModelScope.launch {
             _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
@@ -425,7 +480,8 @@ class LudoViewModel(
                     maxPlayers = maxPlayers,
                     allowCustomDiceForAll = allowCustomDice,
                     mode = selectedMode,
-                    boardTheme = chosenTheme
+                    boardTheme = chosenTheme,
+                    rules = selectedRules
                 )
                 result.onSuccess { code ->
                     roomThemeSyncedCode = code
@@ -434,12 +490,13 @@ class LudoViewModel(
                         action = ActivityLogEvent.LUDO_ROOM_CREATED,
                         actorUid = activeUid,
                         actorUsername = username,
-                        summary = "@${username.ifBlank { displayName }} created Ludo room $code (${selectedMode.wire}, ${chosenTheme.displayName})",
+                        summary = "@${username.ifBlank { displayName }} created Ludo room $code (${selectedMode.wire}, ${selectedRules.diceMode.wire}, ${chosenTheme.displayName})",
                         details = mapOf(
                             "roomCode" to code,
                             "hostUsername" to username,
                             "maxPlayers" to maxPlayers,
                             "mode" to selectedMode.wire,
+                            "diceMode" to selectedRules.diceMode.wire,
                             "boardTheme" to chosenTheme.wire,
                             "allowCustomDice" to allowCustomDice
                         ),
@@ -1070,21 +1127,28 @@ class LudoViewModel(
             return
         }
 
-        if (pos == LudoEngine.BASE_STEP && game.diceValue != 6) {
+        val isSixPlayer = state.isSixPlayerBoard
+        val rules = state.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
+        val controlSeat = LudoEngine.effectiveControllableSeat(game.tokens, myPlayer.seat, game.finishOrder, rules, isSixPlayer)
+        val controlTokens = game.tokensForSeat(controlSeat)
+        val controlPos = controlTokens.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
+        if (controlPos == LudoEngine.BASE_STEP && !LudoEngine.isExitRoll(game.diceValue, rules.exitOnOneOrSix)) {
             FeedbackManager.playInvalidAction()
-            showBanner("Roll a 6 to unlock a piece", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
+            val exitMsg = if (rules.exitOnOneOrSix) "Roll 1 or 6 to unlock a piece" else "Roll a 6 to unlock a piece"
+            showBanner(exitMsg, kind = LudoBannerKind.ERROR, durationMs = 2_200L)
             return
         }
 
-        val isSixPlayer = state.isSixPlayerBoard
-        val homeStep = LudoEngine.homeStep(isSixPlayer)
-        val valid = LudoEngine.computeMovableTokens(seatTokens, game.diceValue, isSixPlayer)
+        val valid = LudoEngine.getValidTokenIndices(game, myPlayer.seat, game.diceValue, isSixPlayer, rules, state.leftSeats)
         if (tokenIdx !in valid) {
             FeedbackManager.playInvalidAction()
             val reason = when {
-                pos == LudoEngine.BASE_STEP && game.diceValue != 6 -> "Roll a 6 to unlock a piece"
-                pos == homeStep -> "This piece is already Home!"
-                pos + game.diceValue > homeStep -> "Need exact ${homeStep - pos} to enter Home"
+                controlPos == LudoEngine.BASE_STEP && !LudoEngine.isExitRoll(game.diceValue, rules.exitOnOneOrSix) ->
+                    if (rules.exitOnOneOrSix) "Roll 1 or 6 to unlock a piece" else "Roll a 6 to unlock a piece"
+                controlPos == homeStep -> "This piece is already Home!"
+                controlPos + game.diceValue > homeStep -> "Need exact ${homeStep - controlPos} to enter Home"
+                rules.safeBlocks == SafeBlockMode.BLOCKADE -> "Blocked by opponent shield wall!"
                 else -> "Piece #${tokenIdx + 1} can't move with ${game.diceValue}"
             }
             showBanner(reason, kind = LudoBannerKind.ERROR, durationMs = 2_200L)
@@ -1107,8 +1171,10 @@ class LudoViewModel(
             activeSeats = state.activeSeats,
             nowMs = serverNowMs(),
             shieldedSeats = _adminOverrides.value.shieldedSeats,
-            tokensToWin = state.meta.mode.tokensToWin,
-            isSixPlayer = isSixPlayer
+            tokensToWin = rules.tokensPerPlayer,
+            isSixPlayer = isSixPlayer,
+            excludedSeats = state.leftSeats,
+            rules = rules
         )
         val optMoveKey = "${game.lastRoll.rollId}_$tokenIdx"
         if (optimisticOutcome != null) {
@@ -1977,6 +2043,15 @@ class LudoViewModel(
                         cachedAdminOverrides = overrides
                     )
                     LudoGamePhase.MOVE -> {
+                        val rules = latest.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC
+                        val validIndices = LudoEngine.getValidTokenIndices(
+                            game = latest.game,
+                            seat = targetSeat,
+                            dice = latest.game.diceValue,
+                            isSixPlayer = latest.isSixPlayerBoard,
+                            rules = rules,
+                            excludedSeats = latest.leftSeats
+                        )
                         val bestToken = LudoEngine.chooseSmartAutoMove(
                             game = latest.game,
                             seat = targetSeat,
@@ -1984,7 +2059,7 @@ class LudoViewModel(
                             shieldedSeats = overrides.shieldedSeats,
                             isSixPlayer = latest.isSixPlayerBoard,
                             excludedSeats = latest.leftSeats
-                        )
+                        )?.takeIf { it in validIndices } ?: validIndices.firstOrNull()
                         if (bestToken != null) {
                             repository.moveToken(
                                 roomCode = roomCode,
@@ -2211,16 +2286,24 @@ class LudoViewModel(
 
         autoActionJob?.cancel()
         val animWaitMs = (estimatedAnimEndAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-        val valid = LudoEngine.getValidTokenIndices(game, myPlayer.seat, game.diceValue, state.isSixPlayerBoard)
+        val rules = state.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC
+        val valid = LudoEngine.getValidTokenIndices(
+            game = game,
+            seat = myPlayer.seat,
+            dice = game.diceValue,
+            isSixPlayer = state.isSixPlayerBoard,
+            rules = rules,
+            excludedSeats = state.leftSeats
+        )
 
         if (valid.isEmpty()) {
-            showBanner("No valid moves")
+            showBanner("No move", kind = LudoBannerKind.EVENT, durationMs = 950L)
             autoActionJob = viewModelScope.launch {
-                // Wait until dice landing settle finishes cleanly, then pass after brief beat
-                withTimeoutOrNull(900L) {
+                // Wait until dice landing settle finishes cleanly, then auto-skip after brief 450ms beat
+                withTimeoutOrNull(750L) {
                     _isUiTurnAnimating.first { !it }
                 }
-                delay(280L)
+                delay(450L)
                 var waited = 0
                 while (_boardState.value.isSubmitting && waited < 30) {
                     delay(40L)
@@ -2249,29 +2332,6 @@ class LudoViewModel(
                         passTurnSuspend(roomCode, expectedSeq = actionSeq)
                     }
                 }
-            }
-        } else if (valid.size == 1) {
-            val onlyTokenIdx = valid.first()
-            autoActionJob = viewModelScope.launch {
-                // Wait for the dice tumble to settle so the player clearly sees the rolled number, pause 180ms, then auto-hop
-                withTimeoutOrNull(900L) {
-                    _isUiTurnAnimating.first { !it }
-                }
-                delay(180L)
-                var waited = 0
-                while (_boardState.value.isSubmitting && waited < 25) {
-                    delay(30L)
-                    waited++
-                }
-                val cur = _boardState.value
-                if (canonicalActionSeq(cur.game) != actionSeq ||
-                    cur.game.phase != LudoGamePhase.MOVE ||
-                    cur.game.turnSeat != myPlayer.seat ||
-                    cur.optimisticPreviewGame != null
-                ) {
-                    return@launch
-                }
-                onTokenTapped(onlyTokenIdx)
             }
         }
     }

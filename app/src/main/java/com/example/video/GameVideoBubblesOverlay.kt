@@ -210,7 +210,7 @@ fun GameVideoBubblesOverlay(
                     .clickable { LocalScreenRecorder.stopRecording(context) }
                     .testTag("game_screen_rec_pill"),
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xFFDC2626).copy(alpha = 0.94f),
+                color = com.example.ui.theme.NothingDarkTokens.nothingRed.copy(alpha = 0.94f),
                 shadowElevation = 6.dp
             ) {
                 Row(
@@ -266,7 +266,10 @@ fun GameVideoBubblesOverlay(
                     )
                     Text(
                         text = "Video Hidden ($remoteCamCount cam) • Show",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = chipFg
                     )
                 }

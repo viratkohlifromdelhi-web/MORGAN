@@ -26,7 +26,6 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,7 +51,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.ChessMatchSummary
 import com.example.data.FeedbackManager
+import com.example.ui.components.NothingMatrixLoader
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.withTabularDigits
 import java.time.Instant
@@ -106,9 +106,9 @@ fun ChessPostMatchScreen(
 
     val outcomeUpper = match.result.uppercase()
     val outcomeColor = when (outcomeUpper) {
-        "WIN" -> Color(0xFF4ADE80)
+        "WIN" -> colors.success
         "DRAW" -> colors.accentGold
-        else -> Color(0xFFFF6B6B)
+        else -> colors.danger
     }
     val outcomeTitle = when (outcomeUpper) {
         "WIN" -> "Victory"
@@ -476,11 +476,7 @@ fun ChessPostMatchScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (isRunningDeepReview) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.accentGold
-                                )
+                                NothingMatrixLoader(sizeDp = 16.dp)
                                 Spacer(modifier = Modifier.size(8.dp))
                                 Text(
                                     text = "Running Stockfish Cloud + PeSTO…",
@@ -544,9 +540,9 @@ fun ChessPostMatchScreen(
                                             Text(
                                                 text = "$moveNum$dot ${move.san}  (${move.classification.label})",
                                                 style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontFamily = FontFamily.Monospace,
+                                                    fontFamily = GeistMonoFontFamily,
                                                     fontWeight = FontWeight.Bold
-                                                ),
+                                                ).withTabularDigits(),
                                                 color = colors.textPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -555,9 +551,9 @@ fun ChessPostMatchScreen(
                                                 Text(
                                                     text = "Best: ${move.pvSan.take(3).joinToString(" ").ifBlank { move.bestMoveSan }}",
                                                     style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontFamily = FontFamily.Monospace,
+                                                        fontFamily = GeistMonoFontFamily,
                                                         fontSize = 10.5.sp
-                                                    ),
+                                                    ).withTabularDigits(),
                                                     color = colors.textSecondary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -568,7 +564,7 @@ fun ChessPostMatchScreen(
                                     Text(
                                         text = move.evalLabel,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = GeistMonoFontFamily,
                                             fontWeight = FontWeight.Bold
                                         ).withTabularDigits(),
                                         color = badgeColor

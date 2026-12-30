@@ -327,4 +327,256 @@ class LudoDiceRngTest {
         }
         assertTrue("Urgent refill should make missing urgent face available in fresh shoe", sawSixAfterRefill)
     }
+
+    @Test
+    fun allDiceModes_20kRollsChiSquareAndSeatSwapInvariance() {
+        val rollsPerMode = 20_000
+        val expected = rollsPerMode / 6.0
+        val random = SecureRandom()
+
+        for (mode in listOf(DiceMode.BALANCED_SHOE, DiceMode.CLASSIC_PURE, DiceMode.SHARED_POOL)) {
+            val rules = LudoRulesConfig(diceMode = mode, tripleSixRule = TripleSixRule.BANNED)
+            var state = LudoRngState()
+            val counts = IntArray(7)
+            val seatCounts = Array(4) { IntArray(7) }
+
+            for (i in 0 until rollsPerMode) {
+                val seat = i % 4
+                val key = "seat_$seat"
+                val (face, nextState) = LudoDiceRng.rollForRules(
+                    rngState = state,
+                    key = key,
+                    rules = rules,
+                    random = random
+                )
+                assertTrue("$mode face out of 1..6: $face", face in 1..6)
+                counts[face]++
+                seatCounts[seat][face]++
+                state = nextState
+            }
+
+            // Chi-square goodness-of-fit (df = 5, p < 0.001 critical = 20.52; allow comfortable 30.0 for zero flake)
+            var chiSq = 0.0
+            for (f in 1..6) {
+                val diff = counts[f] - expected
+                chiSq += (diff * diff) / expected
+            }
+            assertTrue("$mode chi-square=$chiSq too high across $rollsPerMode rolls", chiSq < 30.0)
+
+            // Seat-swap invariance: average face across seats 0..3 stays near 3.50 (within [3.25, 3.75])
+            for (seat in 0..3) {
+                val totalSeat = seatCounts[seat].sum()
+                val avgSeat = (1..6).sumOf { f -> f * seatCounts[seat][f] }.toDouble() / totalSeat
+                assertTrue(
+                    "$mode seat $seat average $avgSeat outside [3.25, 3.75]",
+                    avgSeat in 3.25..3.75
+                )
+            }
+        }
+    }
+
+    @Test
+    fun houseRules_exitOnOneOrSix_blockade_bonusToggles_forfeitTurn_firstOnly_and2v2() {
+        val active4 = listOf(0, 1, 2, 3)
+
+        // 1. exitOnOneOrSix
+        val quickExitRules = LudoRulesConfig(exitOnOneOrSix = true)
+        assertTrue(LudoEngine.canTokenMove(LudoEngine.BASE_STEP, 1, exitOnOneOrSix = true))
+        assertFalse(LudoEngine.canTokenMove(LudoEngine.BASE_STEP, 1, exitOnOneOrSix = false))
+        assertTrue(LudoEngine.canTokenMove(LudoEngine.BASE_STEP, 6, exitOnOneOrSix = true))
+
+        val baseState = LudoGameState(
+            seq = 1L,
+            turnSeat = 0,
+            phase = LudoGamePhase.ROLL,
+            tokens = LudoGameState.defaultTokenMap(active4)
+        )
+        val exitRoll = LudoEngine.applyRoll(baseState, 0, 1, active4, 1000L, rules = quickExitRules)!!
+        assertEquals(listOf(0, 1, 2, 3), exitRoll.validTokenIndices)
+
+        // 2. BLOCKADE prevents passing/landing on 2+ stacked opponent tokens
+        val blockadeRules = LudoRulesConfig(safeBlocks = SafeBlockMode.BLOCKADE)
+        // Seat 0 at step 2; Seat 1 starts at global index 13 (= seat 0 step 13? Let's place seat 1 on seat 0's step 5!)
+        val targetGlobal = LudoEngine.toGlobalOuterIndex(0, 5, isSixPlayer = false)!!
+        val seat1StepForTarget = (0..50).first { LudoEngine.toGlobalOuterIndex(1, it, false) == targetGlobal }
+        val blockadeGame = LudoGameState(
+            seq = 5L,
+            turnSeat = 0,
+            phase = LudoGamePhase.MOVE,
+            diceValue = 5, // would jump from step 2 over step 5 to step 7
+            tokens = mapOf(
+                0 to listOf(2, -1, -1, -1),
+                1 to listOf(seat1StepForTarget, seat1StepForTarget, -1, -1),
+                2 to listOf(-1, -1, -1, -1),
+                3 to listOf(-1, -1, -1, -1)
+            )
+        )
+        assertTrue(LudoEngine.getValidTokenIndices(blockadeGame, 0, 5, rules = blockadeRules).isEmpty())
+        assertEquals(null, LudoEngine.applyMove(blockadeGame, 0, 0, active4, 2000L, rules = blockadeRules))
+        // Under PASSABLE, jumping over the blockade is legal
+        assertEquals(listOf(0), LudoEngine.getValidTokenIndices(blockadeGame, 0, 5, rules = LudoRulesConfig.CLASSIC))
+
+        // 3. FORFEIT_TURN on triple 6 vs default BANNED
+        val forfeitRules = LudoRulesConfig(tripleSixRule = TripleSixRule.FORFEIT_TURN)
+        val doubleSixGame = LudoGameState(
+            seq = 7L,
+            turnSeat = 0,
+            phase = LudoGamePhase.ROLL,
+            consecutiveSixes = 2,
+            tokens = mapOf(0 to listOf(5, -1, -1, -1), 2 to listOf(10, -1, -1, -1))
+        )
+        val forfeited = LudoEngine.applyRoll(doubleSixGame, 0, 6, listOf(0, 2), 3000L, rules = forfeitRules)!!
+        assertTrue(forfeited.wasTripleSix)
+        assertEquals(2, forfeited.nextState.turnSeat)
+        assertEquals(LudoGamePhase.ROLL, forfeited.nextState.phase)
+        assertEquals(0, forfeited.nextState.consecutiveSixes)
+
+        // 4. bonusOnCapture = false passes turn after capture
+        val noCutBonus = LudoRulesConfig(bonusOnCapture = false)
+        val capGlobal = LudoEngine.toGlobalOuterIndex(0, 6, false)!!
+        val victimStep = (0..50).first { LudoEngine.toGlobalOuterIndex(2, it, false) == capGlobal }
+        val captureGame = LudoGameState(
+            seq = 8L,
+            turnSeat = 0,
+            phase = LudoGamePhase.MOVE,
+            diceValue = 2,
+            tokens = mapOf(0 to listOf(4, -1, -1, -1), 2 to listOf(victimStep, -1, -1, -1))
+        )
+        val capOutNoBonus = LudoEngine.applyMove(captureGame, 0, 0, listOf(0, 2), 4000L, rules = noCutBonus)!!
+        assertTrue(capOutNoBonus.captured)
+        assertEquals(2, capOutNoBonus.nextState.turnSeat)
+
+        // 5. finishMode = FIRST_ONLY & tokensPerPlayer = 2 Blitz ends match immediately on 2nd token Home
+        val blitzRules = LudoRulesConfig(tokensPerPlayer = 2, finishMode = FinishMode.FIRST_ONLY)
+        val blitzGame = LudoGameState(
+            seq = 9L,
+            turnSeat = 0,
+            phase = LudoGamePhase.MOVE,
+            diceValue = 1,
+            tokens = mapOf(
+                0 to listOf(56, 55),
+                1 to listOf(10, -1),
+                2 to listOf(5, -1),
+                3 to listOf(2, -1)
+            )
+        )
+        val blitzWin = LudoEngine.applyMove(blitzGame, 0, 1, active4, 5000L, tokensToWin = 2, rules = blitzRules)!!
+        assertTrue(blitzWin.seatFinishedNow)
+        assertTrue(blitzWin.matchFinished)
+        assertEquals(LudoGamePhase.FINISHED, blitzWin.nextState.phase)
+
+        // 6. 2v2 teamMode: teammate cannot capture partner, and finished seat rolls for partner
+        val teamRules = LudoRulesConfig(teamMode2v2 = true)
+        val partnerStep = (0..50).first { LudoEngine.toGlobalOuterIndex(2, it, false) == capGlobal }
+        val teamNoCap = LudoEngine.findCapturableOpponent(
+            tokens = mapOf(0 to listOf(6, -1, -1, -1), 2 to listOf(partnerStep, -1, -1, -1)),
+            movingSeat = 0,
+            targetStep = 6,
+            rules = teamRules
+        )
+        assertEquals(null, teamNoCap)
+
+        val finishedPartnerState = LudoGameState(
+            seq = 12L,
+            turnSeat = 0,
+            phase = LudoGamePhase.MOVE,
+            diceValue = 3,
+            finishOrder = listOf(0),
+            tokens = mapOf(
+                0 to listOf(56, 56, 56, 56),
+                1 to listOf(10, -1, -1, -1),
+                2 to listOf(20, -1, -1, -1),
+                3 to listOf(5, -1, -1, -1)
+            )
+        )
+        assertEquals(2, LudoEngine.effectiveControllableSeat(finishedPartnerState.tokens, 0, listOf(0), teamRules))
+        val helperMove = LudoEngine.applyMove(finishedPartnerState, 0, 0, active4, 6000L, rules = teamRules)!!
+        assertEquals(23, helperMove.nextState.tokensForSeat(2)[0])
+        assertEquals(2, helperMove.nextState.lastAction.seat)
+    }
+
+    @Test
+    fun ludoRulesConfigAndRollLog_rtdbRoundTrip() {
+        val original = LudoRulesConfig(
+            diceMode = DiceMode.SHARED_POOL,
+            tokensPerPlayer = 2,
+            exitOnOneOrSix = true,
+            bonusOnCapture = false,
+            bonusOnHome = true,
+            tripleSixRule = TripleSixRule.FORFEIT_TURN,
+            safeBlocks = SafeBlockMode.BLOCKADE,
+            finishMode = FinishMode.FIRST_ONLY,
+            teamMode2v2 = false,
+            colorblindShapes = true
+        )
+        val restored = LudoRulesConfig.fromRtdbMap(original.toRtdbMap())
+        assertEquals(original, restored)
+        assertTrue(restored.summaryBadges().isNotEmpty())
+
+        val logEntry = LudoRollLogEntry(rollId = 7L, seat = 2, uid = "u2", value = 6, ts = 123456L)
+        assertEquals(logEntry, LudoRollLogEntry.fromRtdbMap(logEntry.toRtdbMap()))
+    }
+
+    @Test
+    fun snakesFast64AndShieldsBoostsRules() {
+        // Verify FAST_64 endpoints are disjoint and strictly in 1..63
+        val allFast64 = com.example.snakes.SnakesBoardPresets.FAST_64_LADDERS.keys +
+            com.example.snakes.SnakesBoardPresets.FAST_64_LADDERS.values +
+            com.example.snakes.SnakesBoardPresets.FAST_64_SNAKES.keys +
+            com.example.snakes.SnakesBoardPresets.FAST_64_SNAKES.values
+        assertEquals("All FAST_64 endpoints must be unique", 20, allFast64.size)
+        assertTrue(allFast64.all { it in 1..63 })
+
+        val p1 = com.example.snakes.SnakesPlayer(uid = "p1", displayName = "P1", seat = 0)
+        val p2 = com.example.snakes.SnakesPlayer(uid = "p2", displayName = "P2", seat = 1)
+        val fastPreset = com.example.snakes.SnakesBoardPresets.forGameMode(
+            com.example.snakes.SnakesBoardTheme.CLASSIC_MINT,
+            SnakesGameMode.FAST_64
+        )
+        val fastRoom = com.example.snakes.SnakesRoom(
+            meta = com.example.snakes.SnakesRoomMeta(
+                roomCode = "F64",
+                hostUid = "p1",
+                gameMode = SnakesGameMode.FAST_64,
+                status = com.example.snakes.SnakesRoomStatus.PLAYING
+            ),
+            players = linkedMapOf("p1" to p1, "p2" to p2),
+            positions = linkedMapOf("p1" to 61, "p2" to 10),
+            game = com.example.snakes.SnakesGameState(turnUid = "p1", phase = com.example.snakes.SnakesGamePhase.ROLLING)
+        )
+        val fastWin = com.example.snakes.SnakesRulesEngine.resolveRoll(fastRoom, "p1", 3, fastPreset, 1000L)
+        assertEquals(64, fastWin.lastRoll.finalPos)
+        assertEquals(com.example.snakes.SnakesGamePhase.FINISHED, fastWin.nextPhase)
+
+        // Verify +2 Boost and 1-time Snake Shield pickup & block/consume
+        val sbPreset = com.example.snakes.SnakesBoardPresets.forGameMode(
+            com.example.snakes.SnakesBoardTheme.CLASSIC_MINT,
+            SnakesGameMode.SHIELDS_BOOSTS
+        )
+        val boostRoom = com.example.snakes.SnakesRoom(
+            meta = com.example.snakes.SnakesRoomMeta(
+                roomCode = "SB1",
+                hostUid = "p1",
+                gameMode = SnakesGameMode.SHIELDS_BOOSTS,
+                status = com.example.snakes.SnakesRoomStatus.PLAYING
+            ),
+            players = linkedMapOf("p1" to p1, "p2" to p2),
+            positions = linkedMapOf("p1" to 10, "p2" to 5),
+            game = com.example.snakes.SnakesGameState(turnUid = "p1", phase = com.example.snakes.SnakesGamePhase.ROLLING)
+        )
+        val boosted = com.example.snakes.SnakesRulesEngine.resolveRoll(boostRoom, "p1", 2, sbPreset, 2000L)
+        assertEquals(12, boosted.lastRoll.walkEndPos)
+        assertEquals(14, boosted.lastRoll.finalPos)
+        assertEquals(com.example.snakes.SnakesEventType.BOOST, boosted.lastRoll.eventType)
+
+        val shieldPickup = com.example.snakes.SnakesRulesEngine.resolveRoll(boostRoom, "p1", 1, sbPreset, 3000L)
+        assertEquals(com.example.snakes.SnakesEventType.SHIELD_PICKUP, shieldPickup.lastRoll.eventType)
+        assertEquals(1, shieldPickup.updatedShields["p1"])
+
+        val snakeAhead = boostRoom.copy(positions = linkedMapOf("p1" to 14, "p2" to 5), shields = mapOf("p1" to 1))
+        val blocked = com.example.snakes.SnakesRulesEngine.resolveRoll(snakeAhead, "p1", 2, sbPreset, 4000L)
+        assertEquals(16, blocked.lastRoll.finalPos)
+        assertEquals(com.example.snakes.SnakesEventType.SHIELD_BLOCK, blocked.lastRoll.eventType)
+        assertEquals(0, blocked.updatedShields["p1"])
+    }
 }

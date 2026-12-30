@@ -44,7 +44,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material3.CircularProgressIndicator
+import com.example.ui.components.NothingMatrixLoader
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -95,6 +95,7 @@ import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.RoomDjPalette
 import com.example.ui.components.RoomDjSheet
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganTheme
@@ -112,6 +113,9 @@ fun LudoLobbyScreen(
     onBack: () -> Unit,
     onSelectMaxPlayers: (Int) -> Unit,
     onSelectGameMode: (LudoGameMode) -> Unit = {},
+    onSelectRules: (LudoRulesConfig) -> Unit = {},
+    onApplyRulesPreset: (LudoRulesPreset) -> Unit = {},
+    onUpdateWaitingRoomRules: (LudoRulesConfig) -> Unit = {},
     onToggleCustomDiceForAll: (Boolean) -> Unit,
     onJoinCodeChanged: (String) -> Unit,
     onCreateRoom: () -> Unit,
@@ -131,6 +135,7 @@ fun LudoLobbyScreen(
     snakesUiState: com.example.snakes.SnakesUiState = com.example.snakes.SnakesUiState(),
     onSnakesSelectMaxPlayers: (Int) -> Unit = {},
     onSnakesSelectMode: (com.example.snakes.SnakesMode) -> Unit = {},
+    onSnakesSelectGameMode: (SnakesGameMode) -> Unit = {},
     onSnakesSelectTheme: (com.example.snakes.SnakesBoardTheme) -> Unit = {},
     onSnakesJoinCodeChanged: (String) -> Unit = {},
     onSnakesCreateRoom: () -> Unit = {},
@@ -204,6 +209,7 @@ fun LudoLobbyScreen(
 ) {
     val colors = MorganTheme.colors
     val selectedBoardTheme by LudoBoardThemePrefs.selectedTheme.collectAsStateWithLifecycle()
+    // B-19 deferred: LocalClipboard requires Compose UI 1.8+ (current composeBom = 2024.09.00 is 1.7.x).
     val clipboard = LocalClipboardManager.current
     var showInviteSheet by remember { mutableStateOf(false) }
     var showSnakesInviteSheet by remember { mutableStateOf(false) }
@@ -271,6 +277,7 @@ fun LudoLobbyScreen(
         com.example.games.GameWaitingRoomView(
             gameTitle = "🎲 Ludo Waiting Room",
             configPill = "$modeLabel • ${activeMeta.maxPlayers}P",
+            houseRuleBadges = activeMeta.effectiveRules.summaryBadges(),
             roomCode = roomCode,
             voiceChannelId = com.example.data.VoiceCallManager.ludoChannelId(roomCode),
             currentUserId = effectiveUid,
@@ -378,6 +385,7 @@ fun LudoLobbyScreen(
         com.example.games.GameWaitingRoomView(
             gameTitle = "🐍 Snakes & Ladders",
             configPill = "${meta.mode.label} • ${meta.boardTheme.label}",
+            houseRuleBadges = meta.gameMode.summaryBadges(),
             roomCode = meta.roomCode,
             voiceChannelId = com.example.data.VoiceCallManager.sanitizeChannelId("snakes_${meta.roomCode}"),
             currentUserId = effectiveUid,
@@ -626,6 +634,7 @@ fun LudoLobbyScreen(
                         availableChats = availableChats,
                         onSelectMaxPlayers = onSnakesSelectMaxPlayers,
                         onSelectMode = onSnakesSelectMode,
+                        onSelectGameMode = onSnakesSelectGameMode,
                         onSelectTheme = onSnakesSelectTheme,
                         onJoinCodeChanged = onSnakesJoinCodeChanged,
                         onCreateRoom = onSnakesCreateRoom,
@@ -753,11 +762,9 @@ fun LudoLobbyScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            CircularProgressIndicator(
-                                color = colors.primary,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .testTag("ludo_lobby_loading_spinner")
+                            NothingMatrixLoader(
+                                sizeDp = 38.dp,
+                                modifier = Modifier.testTag("ludo_lobby_loading_spinner")
                             )
                             Text(
                                 text = "Connecting to room ${boardState.activeRoomCode.orEmpty()}…",
@@ -1070,6 +1077,21 @@ fun LudoLobbyScreen(
                                     }
                                 }
 
+                                // House Rules Presets & Pill Toggles (Classic / Fast Blitz / Chaos Party / Team 2v2)
+                                LudoHouseRulesPanel(
+                                    rules = lobbyState.selectedRules.normalized(lobbyState.selectedMaxPlayers),
+                                    maxPlayers = lobbyState.selectedMaxPlayers,
+                                    onRulesChanged = { next ->
+                                        onSelectRules(next)
+                                        onSelectGameMode(next.legacyGameMode)
+                                    },
+                                    onPresetSelected = { preset ->
+                                        onApplyRulesPreset(preset)
+                                        onSelectRules(preset.toConfig(if (preset == LudoRulesPreset.TEAM_2V2) 4 else lobbyState.selectedMaxPlayers))
+                                        onSelectGameMode(preset.toConfig().legacyGameMode)
+                                    }
+                                )
+
                                 // Optional Party Mode: Custom Dice Mode for Everyone
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
@@ -1096,13 +1118,9 @@ fun LudoLobbyScreen(
                                                 color = colors.textSecondary
                                             )
                                         }
-                                        Switch(
+                                        com.example.ui.components.NothingToggleSwitch(
                                             checked = lobbyState.allowCustomDiceForAll,
                                             onCheckedChange = onToggleCustomDiceForAll,
-                                            colors = SwitchDefaults.colors(
-                                                checkedThumbColor = colors.onPrimary,
-                                                checkedTrackColor = colors.primary
-                                            ),
                                             modifier = Modifier.testTag("ludo_party_custom_dice_switch")
                                         )
                                     }
@@ -1157,8 +1175,8 @@ fun LudoLobbyScreen(
                                     label = { Text(stringResource(R.string.ludo_room_code_label)) },
                                     placeholder = { Text("e.g. 4829") },
                                     singleLine = true,
-                                    textStyle = MaterialTheme.typography.headlineSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                    textStyle = MaterialTheme.typography.headlineSmall.withTabularDigits().copy(
+                                        fontFamily = GeistMonoFontFamily,
                                         letterSpacing = 10.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         textAlign = TextAlign.Center,
@@ -1237,8 +1255,8 @@ fun LudoLobbyScreen(
                             ) {
                                 Text(
                                     text = roomCode,
-                                    style = MaterialTheme.typography.headlineLarge.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.headlineLarge.withTabularDigits().copy(
+                                        fontFamily = GeistMonoFontFamily,
                                         fontWeight = FontWeight.Black,
                                         letterSpacing = 6.sp
                                     ),

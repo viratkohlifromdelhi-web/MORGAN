@@ -13,8 +13,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -108,7 +107,6 @@ import com.example.ui.components.DockedTypingMember
 import com.example.ui.components.ScrollToBottomActionCluster
 import com.example.ui.components.UnreadMessagePreview
 import com.example.ui.components.distanceFromBottomPxReversed
-import com.example.ui.components.isItemHalfVisible
 import com.example.ui.components.scrollToTrueBottomReversed
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -189,9 +187,6 @@ fun ChessInGameChatSheet(
     }
     val isNearBottom by remember(listState, nearBottomPx) {
         derivedStateOf { distanceFromBottomPx <= nearBottomPx }
-    }
-    val isInlineTypingVisible by remember(listState, showTypingBubble) {
-        derivedStateOf { showTypingBubble && listState.isItemHalfVisible("typing_indicator_bubble") }
     }
 
     var unseenWhileScrolledCount by remember { mutableIntStateOf(0) }
@@ -506,21 +501,6 @@ fun ChessInGameChatSheet(
                                 .fillMaxSize()
                                 .graphicsLayer { alpha = feedAlpha }
                         ) {
-                            if (showTypingBubble) {
-                                item(key = "typing_indicator_bubble", contentType = "typing_indicator") {
-                                    Text(
-                                        text = com.example.ui.components.formatDockedTypingLabel(typingMembers),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 11.5.sp
-                                        ),
-                                        color = colors.primary,
-                                        modifier = Modifier
-                                            .padding(top = 4.dp, start = 4.dp)
-                                            .testTag("typing_indicator_bubble")
-                                    )
-                                }
-                            }
                             items(
                                 items = reversedMessages,
                                 key = { it.id },
@@ -564,8 +544,9 @@ fun ChessInGameChatSheet(
                 }
 
                 DockedTypingIndicatorPill(
-                    visible = showTypingBubble && !isInlineTypingVisible,
+                    visible = showTypingBubble,
                     members = typingMembers,
+                    testTag = "typing_indicator_bubble",
                     onClick = {
                         FeedbackManager.playUiTap()
                         unseenWhileScrolledCount = 0
@@ -593,11 +574,7 @@ fun ChessInGameChatSheet(
                             .padding(top = 6.dp, bottom = 2.dp)
                             .height(36.dp)
                     ) {
-                        items(
-                            items = CHESS_QUICK_CHIPS,
-                            key = { "chess_chip_$it" },
-                            contentType = { "chess_quick_chip" }
-                        ) { chip ->
+                        items(CHESS_QUICK_CHIPS, key = { it }, contentType = { "chess_quick_chip" }) { chip ->
                             Surface(
                                 onClick = { sendNow(overrideText = chip) },
                                 shape = RoundedCornerShape(50),
@@ -630,11 +607,7 @@ fun ChessInGameChatSheet(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(
-                            items = KineticStickerPack.all.take(10),
-                            key = { it.id },
-                            contentType = { "chess_sticker" }
-                        ) { st ->
+                        items(KineticStickerPack.all.take(10), key = { it.id }, contentType = { "chess_sticker" }) { st ->
                             Box(
                                 modifier = Modifier
                                     .size(62.dp)
@@ -860,67 +833,30 @@ private fun ChessChatBubbleRow(
         modifier = Modifier
             .fillMaxWidth()
             .pointerInput(msg.id) {
-                val touchSlop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var pointerId = down.id
-                    var totalDx = 0f
-                    var totalDy = 0f
-                    var engagedHorizontal = false
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == pointerId }
-                            ?: event.changes.firstOrNull()?.also { pointerId = it.id }
-                            ?: break
-
-                        if (!change.pressed) break
-                        if (change.isConsumed && !engagedHorizontal) break
-
-                        val dx = change.position.x - change.previousPosition.x
-                        val dy = change.position.y - change.previousPosition.y
-
-                        if (!engagedHorizontal) {
-                            totalDx += dx
-                            totalDy += dy
-                            val absDx = kotlin.math.abs(totalDx)
-                            val absDy = kotlin.math.abs(totalDy)
-                            if (absDy >= touchSlop && absDy >= absDx) {
-                                return@awaitEachGesture
-                            }
-                            if (totalDx <= -touchSlop) {
-                                return@awaitEachGesture
-                            }
-                            if (absDx > touchSlop && absDx > absDy * 1.35f && totalDx > 0f) {
-                                engagedHorizontal = true
-                                change.consume()
-                                val next = (dragX.value + totalDx * 0.6f).coerceIn(0f, maxDragPx)
-                                scope.launch { dragX.snapTo(next) }
-                                if (next >= triggerPx && !hapticFired) {
-                                    hapticFired = true
-                                    FeedbackManager.playUiTap()
-                                }
-                            }
-                        } else {
-                            change.consume()
-                            val next = (dragX.value + dx * 0.6f).coerceIn(0f, maxDragPx)
-                            scope.launch { dragX.snapTo(next) }
-                            if (next >= triggerPx && !hapticFired) {
-                                hapticFired = true
-                                FeedbackManager.playUiTap()
-                            }
-                        }
-                    }
-
-                    if (engagedHorizontal) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
                         val reached = dragX.value >= triggerPx
                         hapticFired = false
                         scope.launch {
                             dragX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 520f))
                         }
                         if (reached) onReply()
+                    },
+                    onDragCancel = {
+                        hapticFired = false
+                        scope.launch {
+                            dragX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 520f))
+                        }
+                    },
+                    onHorizontalDrag = { _, dragAmount ->
+                        val next = (dragX.value + dragAmount * 0.6f).coerceIn(0f, maxDragPx)
+                        scope.launch { dragX.snapTo(next) }
+                        if (next >= triggerPx && !hapticFired) {
+                            hapticFired = true
+                            FeedbackManager.playUiTap()
+                        }
                     }
-                }
+                )
             }
     ) {
         Box(

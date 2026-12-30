@@ -39,7 +39,6 @@ import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -52,7 +51,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -255,11 +253,7 @@ fun NewChatModalSheet(
                             .testTag("dm_search_button")
                     ) {
                         if (state.isSearching) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
+                            com.example.ui.components.NothingMatrixLoader(sizeDp = 18.dp)
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.PersonSearch,
@@ -339,11 +333,7 @@ fun NewChatModalSheet(
                             .testTag("start_dm_button")
                     ) {
                         if (state.isSubmitting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
+                            com.example.ui.components.NothingMatrixLoader(sizeDp = 18.dp)
                         } else {
                             Text(
                                 text = stringResource(R.string.new_chat_start_dm),
@@ -401,11 +391,7 @@ fun NewChatModalSheet(
                             .testTag("group_add_member_button")
                     ) {
                         if (state.isSearching) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
+                            com.example.ui.components.NothingMatrixLoader(sizeDp = 18.dp)
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.GroupAdd,
@@ -471,11 +457,7 @@ fun NewChatModalSheet(
                         .testTag("create_group_button")
                 ) {
                     if (state.isSubmitting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
+                        com.example.ui.components.NothingMatrixLoader(sizeDp = 18.dp)
                     } else {
                         Text(
                             text = stringResource(R.string.new_chat_create_group),
@@ -765,11 +747,7 @@ fun ProfileModalSheet(
                     .testTag("profile_save_button")
             ) {
                 if (modalState.isSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
+                    com.example.ui.components.NothingMatrixLoader(sizeDp = 18.dp)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(stringResource(R.string.profile_saving))
                 } else {
@@ -956,9 +934,10 @@ fun ProfileModalSheet(
                     )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                Switch(
+                com.example.ui.components.NothingToggleSwitch(
                     checked = themeSettings.oledPureBlack,
                     onCheckedChange = onToggleOledPureBlack,
+                    useRedAccent = com.example.ui.theme.MorganTheme.colors.isNothing,
                     modifier = Modifier.testTag("oled_black_switch")
                 )
             }
@@ -1002,6 +981,8 @@ fun GmailReauthDialog(
     var password by remember { mutableStateOf("") }
 
     AlertDialog(
+        shape = RoundedCornerShape(24.dp),
+        containerColor = com.example.ui.theme.MorganTheme.colors.surface,
         onDismissRequest = { if (!isLoading) onDismiss() },
         title = { Text(stringResource(R.string.profile_reauth_title)) },
         text = {
@@ -1037,11 +1018,7 @@ fun GmailReauthDialog(
                 modifier = Modifier.testTag("reauth_confirm_button")
             ) {
                 if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
+                    com.example.ui.components.NothingMatrixLoader(sizeDp = 16.dp)
                 } else {
                     Text(stringResource(R.string.profile_reauth_confirm))
                 }

@@ -41,7 +41,6 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +62,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import com.example.ui.components.NothingMatrixLoader
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -199,17 +201,19 @@ fun VideoNoteOverlay(
                             modifier = Modifier.fillMaxSize()
                         )
                         if (!isStreaming) {
-                            CircularProgressIndicator(
-                                color = Color.White.copy(alpha = 0.85f),
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(30.dp)
+                            NothingMatrixLoader(
+                                sizeDp = 30.dp,
+                                tokens = nothingTokensFor(true, MorganTheme.appearanceStudio.accentMode).copy(
+                                    dotMatrixActive = Color.White,
+                                    dotMatrixInactive = Color.White.copy(alpha = 0.25f)
+                                )
                             )
                         }
                         if (state.isCancelArmed) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color(0xFFEF4444).copy(alpha = 0.28f)),
+                                    .background(nothingTokensFor(true).nothingRed.copy(alpha = 0.30f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -226,9 +230,11 @@ fun VideoNoteOverlay(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Tabular timer pill with pulsing red indicator
+                val overlayTokens = nothingTokensFor(true, MorganTheme.appearanceStudio.accentMode)
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = Color(0xFF14181F).copy(alpha = 0.90f),
+                    color = overlayTokens.surfaceGlass,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, overlayTokens.hairline),
                     tonalElevation = 0.dp
                 ) {
                     Row(
@@ -244,7 +250,7 @@ fun VideoNoteOverlay(
                                 }
                                 .clip(CircleShape)
                                 .background(
-                                    if (state.phase == VideoNotePhase.PAUSED) Color(0xFFF59E0B) else Color(0xFFEF4444)
+                                    if (state.phase == VideoNotePhase.PAUSED) overlayTokens.nothingYellow else overlayTokens.nothingRed
                                 )
                         )
                         Text(

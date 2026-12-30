@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -89,6 +88,7 @@ import com.example.data.MediaProcessor
 import com.example.ui.PendingMediaDraft
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.NothingDarkTokens
 import kotlinx.coroutines.launch
 
 enum class PhotoPreviewMode {
@@ -96,11 +96,11 @@ enum class PhotoPreviewMode {
     VIEW_ONLY
 }
 
-private val PreviewCanvasDark = Color(0xFF0B0B0C)
-private val PreviewTopBarDark = Color(0xFF0B0B0C).copy(alpha = 0.92f)
-private val PreviewBottomDockDark = Color(0xFF121214)
-private val PreviewPillSurface = Color.White.copy(alpha = 0.10f)
-private val PreviewPillBorder = Color.White.copy(alpha = 0.14f)
+private val PreviewCanvasDark = NothingDarkTokens.surfaceCard
+private val PreviewTopBarDark = NothingDarkTokens.surfaceCard.copy(alpha = 0.92f)
+private val PreviewBottomDockDark = NothingDarkTokens.surfaceElevated
+private val PreviewPillSurface = NothingDarkTokens.inkPrimary.copy(alpha = 0.10f)
+private val PreviewPillBorder = NothingDarkTokens.inkPrimary.copy(alpha = 0.14f)
 
 /**
  * Full-screen Material 3 Scaffold media preview that strictly measures topBar and bottomBar
@@ -319,7 +319,8 @@ fun PhotoPreviewScreen(
                         ) {
                             itemsIndexed(
                                 items = items,
-                                key = { idx, item -> "${idx}_${item.uri}" }
+                                key = { idx, item -> "${idx}_${item.uri}" },
+                                contentType = { _, item -> if (item.isVideo) "video_thumb" else "photo_thumb" }
                             ) { idx, draft ->
                                 val isSelected = idx == pagerState.currentPage
                                 val thumbReq = remember(draft.uri, draft.isVideo) {
@@ -369,28 +370,34 @@ fun PhotoPreviewScreen(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(2.dp)
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.78f))
+                                            .size(28.dp)
                                             .clickable(enabled = !isSending) {
                                                 FeedbackManager.playUiTap()
                                                 onRemoveAt(idx)
                                             },
-                                        contentAlignment = Alignment.Center
+                                        contentAlignment = Alignment.TopEnd
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Remove item ${idx + 1}",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(12.dp)
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(2.dp)
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.78f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Remove item ${idx + 1}",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
 
                             if (items.size < 10) {
-                                item(key = "add_more_tile") {
+                                item(key = "add_more_tile", contentType = "add_more") {
                                     Surface(
                                         onClick = addMedia,
                                         enabled = !isSending,
@@ -480,10 +487,13 @@ fun PhotoPreviewScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 if (isSending) {
-                                    CircularProgressIndicator(
-                                        color = colors.onPrimary,
-                                        strokeWidth = 2.4.dp,
-                                        modifier = Modifier.size(22.dp)
+                                    NothingMatrixLoader(
+                                        sizeDp = 22.dp,
+                                        tokens = NothingDarkTokens.copy(
+                                            dotMatrixActive = colors.onPrimary,
+                                            dotMatrixInactive = colors.onPrimary.copy(alpha = 0.25f),
+                                            nothingRed = colors.onPrimary
+                                        )
                                     )
                                 } else {
                                     Icon(

@@ -77,6 +77,10 @@ class SnakesViewModel(
         _lobbyState.update { it.copy(selectedMode = mode, errorMessage = null) }
     }
 
+    fun selectGameMode(gameMode: com.example.ludo.SnakesGameMode) {
+        _lobbyState.update { it.copy(selectedGameMode = gameMode, errorMessage = null) }
+    }
+
     fun selectTheme(theme: SnakesBoardTheme) {
         _lobbyState.update { it.copy(selectedTheme = theme, errorMessage = null) }
         val activeRoom = _uiState.value.room
@@ -126,7 +130,8 @@ class SnakesViewModel(
                 photoUrl = photoUrl,
                 maxPlayers = snap.selectedMaxPlayers,
                 mode = snap.selectedMode,
-                theme = snap.selectedTheme
+                theme = snap.selectedTheme,
+                gameMode = snap.selectedGameMode
             ).onSuccess { code ->
                 _lobbyState.update { it.copy(isBusy = false) }
                 attachOnlineRoom(code)
@@ -222,6 +227,7 @@ class SnakesViewModel(
                 hostUid = currentUserId,
                 maxPlayers = 2,
                 mode = snap.selectedMode,
+                gameMode = snap.selectedGameMode,
                 boardTheme = snap.selectedTheme,
                 status = SnakesRoomStatus.PLAYING,
                 createdAt = nowMs,
@@ -300,6 +306,7 @@ class SnakesViewModel(
                 hostUid = hostUid,
                 maxPlayers = count,
                 mode = snap.selectedMode,
+                gameMode = snap.selectedGameMode,
                 boardTheme = snap.selectedTheme,
                 status = SnakesRoomStatus.PLAYING,
                 createdAt = nowMs,
@@ -436,7 +443,7 @@ class SnakesViewModel(
         val lockTurn = room.game.turnNumber
         if (!state.isSoloMode && lastRollLockTurnNumber == lockTurn) return
 
-        val preset = SnakesBoardPresets.forTheme(room.meta.boardTheme)
+        val preset = SnakesBoardPresets.forGameMode(room.meta.boardTheme, room.meta.gameMode)
         val rolledValue = SnakesLaddersDiceEngine.roll(
             roomKey = room.meta.roomCode,
             rollerUid = rollerUid,
@@ -463,6 +470,7 @@ class SnakesViewModel(
                         val immediateRoom = room.copy(
                             meta = room.meta.copy(status = res.nextStatus, lastActivityAt = res.lastRoll.timestamp),
                             positions = res.updatedPositions,
+            shields = res.updatedShields,
                             game = SnakesGameState(
                                 turnUid = res.nextTurnUid,
                                 phase = res.nextPhase,
@@ -525,6 +533,7 @@ class SnakesViewModel(
                 lastActivityAt = nowMs
             ),
             positions = res.updatedPositions,
+            shields = res.updatedShields,
             game = SnakesGameState(
                 turnUid = res.nextTurnUid,
                 phase = res.nextPhase,
@@ -707,7 +716,7 @@ class SnakesViewModel(
         if (requireOffline && latestTarget.isOnline) return
         if (pickCoordinatorUid(latest) != currentUserId) return
 
-        val preset = SnakesBoardPresets.forTheme(latest.meta.boardTheme)
+        val preset = SnakesBoardPresets.forGameMode(latest.meta.boardTheme, latest.meta.gameMode)
         val diceValue = SnakesLaddersDiceEngine.roll(
             roomKey = latest.meta.roomCode,
             rollerUid = targetUid,
@@ -739,7 +748,7 @@ class SnakesViewModel(
             ) {
                 return@launch
             }
-            val preset = SnakesBoardPresets.forTheme(latest.meta.boardTheme)
+            val preset = SnakesBoardPresets.forGameMode(latest.meta.boardTheme, latest.meta.gameMode)
             val botRoll = SnakesLaddersDiceEngine.roll(
                 roomKey = latest.meta.roomCode,
                 rollerUid = BOT_VIPER_UID,

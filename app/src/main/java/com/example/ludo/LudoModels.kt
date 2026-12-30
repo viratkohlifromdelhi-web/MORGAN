@@ -138,12 +138,15 @@ data class LudoRoomMeta(
     val turnOrder: List<String> = emptyList(),
     val hasCustomSeatOrder: Boolean = false,
     val firstTurnMode: String = "RANDOM",
-    val lastSeatChange: com.example.games.RoomSeatChangeEvent? = null
+    val lastSeatChange: com.example.games.RoomSeatChangeEvent? = null,
+    val rules: LudoRulesConfig = LudoRulesConfig()
 ) {
     val isSixPlayerBoard: Boolean
         get() = maxPlayers >= 5
     val firstTurnModeEnum: com.example.games.FirstTurnMode
         get() = com.example.games.FirstTurnMode.fromWire(firstTurnMode)
+    val effectiveRules: LudoRulesConfig
+        get() = rules.normalized(maxPlayers)
 }
 
 @Immutable
@@ -230,7 +233,8 @@ data class LudoRngState(
     val consecutiveInvalidTurns: Map<String, Int> = emptyMap(),
     val reshuffleAt: Map<String, Int> = emptyMap(),
     val homeStretchStallTurns: Map<String, Int> = emptyMap(),
-    val heat: Float = 0.15f
+    val heat: Float = 0.15f,
+    val sharedPool: List<Int> = emptyList()
 )
 
 @Immutable
@@ -316,20 +320,31 @@ data class LudoGameState(
     val lastConsumedOverrideId: String = "",
     val pity: Map<String, Int> = emptyMap(),
     val recentRolls: Map<String, List<Int>> = emptyMap(),
-    val lastReaction: LudoLastReaction? = null
+    val lastReaction: LudoLastReaction? = null,
+    val rollHistory: List<LudoRollLogEntry> = emptyList()
 ) {
     fun tokensForSeat(seat: Int): List<Int> =
         tokens[seat] ?: List(4) { LudoEngine.BASE_STEP }
 
     companion object {
-        fun defaultTokenMap(activeSeats: List<Int> = listOf(0, 1, 2, 3)): Map<Int, List<Int>> =
-            activeSeats.associateWith { List(4) { LudoEngine.BASE_STEP } }
+        fun defaultTokenMap(
+            activeSeats: List<Int> = listOf(0, 1, 2, 3),
+            tokensPerPlayer: Int = 4
+        ): Map<Int, List<Int>> {
+            val count = if (tokensPerPlayer <= 2) 2 else 4
+            return activeSeats.associateWith { List(count) { LudoEngine.BASE_STEP } }
+        }
 
-        @Suppress("UNUSED_PARAMETER")
         fun initialTokenMap(
             activeSeats: List<Int> = listOf(0, 1, 2, 3),
-            mode: LudoGameMode = LudoGameMode.CLASSIC
-        ): Map<Int, List<Int>> = defaultTokenMap(activeSeats)
+            mode: LudoGameMode = LudoGameMode.CLASSIC,
+            rules: LudoRulesConfig? = null
+        ): Map<Int, List<Int>> {
+            val count = rules?.tokensPerPlayer ?: mode.tokensToWin
+            // Preserve 4-token default map for legacy callers when rules == null to keep PR #2 tests exact
+            val safeCount = if (rules != null && count <= 2) 2 else 4
+            return activeSeats.associateWith { List(safeCount) { LudoEngine.BASE_STEP } }
+        }
     }
 }
 

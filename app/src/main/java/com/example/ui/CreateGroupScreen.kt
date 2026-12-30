@@ -300,7 +300,7 @@ fun CreateGroupScreen(
                                     contentPadding = PaddingValues(vertical = 2.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    items(selectedUsers, key = { "chip_${it.uid.ifBlank { it.id }}" }) { member ->
+                                    items(selectedUsers, key = { "chip_${it.uid.ifBlank { it.id }}" }, contentType = { "selected_chip" }) { member ->
                                         val uid = member.uid.ifBlank { member.id }
                                         val label = member.displayName.substringBefore(" ").ifBlank { member.username }
                                         Surface(
@@ -384,7 +384,7 @@ fun CreateGroupScreen(
                                     .fillMaxWidth(),
                                 contentPadding = PaddingValues(bottom = 16.dp)
                             ) {
-                                items(filteredUsers, key = { "pick_${it.uid.ifBlank { it.id }}" }) { user ->
+                                items(filteredUsers, key = { "pick_${it.uid.ifBlank { it.id }}" }, contentType = { "user_pick" }) { user ->
                                     val uid = user.uid.ifBlank { user.id }
                                     val isSelected = uid in selectedIds
                                     MemberSelectionRow(
@@ -588,7 +588,7 @@ fun CreateGroupScreen(
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    items(selectedUsers, key = { "preview_${it.uid.ifBlank { it.id }}" }) { member ->
+                                    items(selectedUsers, key = { "preview_${it.uid.ifBlank { it.id }}" }, contentType = { "preview_avatar" }) { member ->
                                         val uid = member.uid.ifBlank { member.id }
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,

@@ -36,14 +36,12 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -156,7 +154,7 @@ fun AdminLudoInspectorScreen(
                                 text = "Room $roomCode",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = FontFamily.Monospace
+                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily
                                 ),
                                 color = colors.textPrimary
                             )
@@ -212,7 +210,7 @@ fun AdminLudoInspectorScreen(
 
             if (isLoading) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    com.example.ui.components.NothingMatrixLoader()
                 }
             } else if (liveState == null || !errorText.isNullOrBlank()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -313,7 +311,7 @@ fun AdminLudoInspectorScreen(
                                                         tint = if (isShielded) colors.accentGold else colors.textSecondary,
                                                         modifier = Modifier.size(15.dp)
                                                     )
-                                                    Switch(
+                                                    com.example.ui.components.NothingToggleSwitch(
                                                         checked = isShielded,
                                                         onCheckedChange = { checked ->
                                                             scope.launch {
@@ -420,7 +418,7 @@ fun AdminLudoInspectorScreen(
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                         contentPadding = PaddingValues(vertical = 2.dp)
                                     ) {
-                                        items(state.chatMessages, key = { it.id }) { msg ->
+                                        items(state.chatMessages, key = { it.id }, contentType = { "admin_ludo_chat_msg" }) { msg ->
                                             val seatColor = LudoSeat.fromIndex(msg.seat).color
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -519,7 +517,9 @@ fun AdminLudoInspectorScreen(
     if (showCloseRoomConfirm) {
         AlertDialog(
             onDismissRequest = { showCloseRoomConfirm = false },
-            title = { Text("Force-Close Room $roomCode?") },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = colors.surfaceElevated,
+            title = { Text("Force-Close Room $roomCode?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text("This permanently deletes the room from Realtime Database and disconnects any remaining players.")
             },

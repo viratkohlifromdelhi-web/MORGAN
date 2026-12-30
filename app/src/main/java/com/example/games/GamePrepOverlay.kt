@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -355,15 +354,21 @@ fun GamePrepOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    LinearProgressIndicator(
-                        progress = { animatedProgress },
-                        color = if (isFinalSnap) colors.accentGold else colors.primary,
-                        trackColor = colors.surfaceSubtle,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
                             .clip(CircleShape)
-                    )
+                            .background(colors.surfaceSubtle)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction = animatedProgress.coerceIn(0f, 1f))
+                                .height(6.dp)
+                                .clip(CircleShape)
+                                .background(if (isFinalSnap) colors.accentGold else colors.primary)
+                        )
+                    }
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),

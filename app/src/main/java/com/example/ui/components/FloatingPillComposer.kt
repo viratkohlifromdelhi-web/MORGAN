@@ -400,7 +400,8 @@ fun FloatingPillComposer(
                     }
                     items(
                         items = recentMediaUrls.take(8),
-                        key = { "recent_media_$it" }
+                        key = { "recent_media_$it" },
+                        contentType = { "recent_media_thumb" }
                     ) { url ->
                         Surface(
                             onClick = { onOpenPhotoPreview(url) },
@@ -690,7 +691,7 @@ fun FloatingPillComposer(
                             }
 
                             val trailingIconTint = if (colors.isMidnightCarnival) {
-                                Color(0xFFEAF3FA)
+                                colors.textPrimary
                             } else {
                                 colors.textSecondary
                             }

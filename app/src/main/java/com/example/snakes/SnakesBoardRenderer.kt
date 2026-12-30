@@ -79,10 +79,11 @@ private data class ClassicMintSnakeStyle(
  */
 object SnakesBoardGeometry {
 
-    /** Exact center pixel coordinate of square `1..100` inside a square canvas of `boardSizePx`. */
-    fun squareCenterPx(square: Int, boardSizePx: Float): Offset {
-        val cell = boardSizePx / 10f
-        val (rowFromTop, col) = squareToRowCol(square)
+    /** Exact center pixel coordinate of square `1..gridSize^2` inside a square canvas of `boardSizePx`. */
+    fun squareCenterPx(square: Int, boardSizePx: Float, gridSize: Int = 10): Offset {
+        val g = if (gridSize == 8) 8 else 10
+        val cell = boardSizePx / g.toFloat()
+        val (rowFromTop, col) = squareToRowCol(square, g)
         return Offset(
             x = (col + 0.5f) * cell,
             y = (rowFromTop + 0.5f) * cell
@@ -458,7 +459,11 @@ object SnakesPawnSpriteCache {
  * render ONCE per layout/theme change — guaranteeing locked 60fps gameplay animation.
  */
 object SnakesBoardCache {
-    private data class CacheKey(val sizePx: Int, val theme: SnakesBoardTheme)
+    private data class CacheKey(
+        val sizePx: Int,
+        val theme: SnakesBoardTheme,
+        val gameMode: com.example.ludo.SnakesGameMode
+    )
 
     private val cache = ConcurrentHashMap<CacheKey, ImageBitmap>()
 
@@ -467,14 +472,18 @@ object SnakesBoardCache {
     private val CLASSIC_MINT_INK = Color(0xFF1A2126)
     private val CLASSIC_MINT_NUM = Color(0xFF11161A)
 
-    fun getOrRender(sizePx: Int, theme: SnakesBoardTheme): ImageBitmap {
+    fun getOrRender(
+        sizePx: Int,
+        theme: SnakesBoardTheme,
+        gameMode: com.example.ludo.SnakesGameMode = com.example.ludo.SnakesGameMode.CLASSIC_100
+    ): ImageBitmap {
         val safeSize = sizePx.coerceIn(240, 1800)
-        val key = CacheKey(safeSize, theme)
+        val key = CacheKey(safeSize, theme, gameMode)
         return cache.getOrPut(key) {
-            if (cache.size > 8) {
+            if (cache.size > 10) {
                 cache.clear()
             }
-            renderStaticBoard(safeSize, theme)
+            renderStaticBoard(safeSize, theme, gameMode)
         }
     }
 
@@ -646,7 +655,11 @@ object SnakesBoardCache {
         )
     }
 
-    private fun renderStaticBoard(sizePx: Int, theme: SnakesBoardTheme): ImageBitmap {
+    private fun renderStaticBoard(
+        sizePx: Int,
+        theme: SnakesBoardTheme,
+        gameMode: com.example.ludo.SnakesGameMode = com.example.ludo.SnakesGameMode.CLASSIC_100
+    ): ImageBitmap {
         val bitmap = ImageBitmap(
             width = sizePx,
             height = sizePx,
@@ -661,13 +674,172 @@ object SnakesBoardCache {
             canvas = canvas,
             size = Size(sizePx.toFloat(), sizePx.toFloat())
         ) {
-            if (theme == SnakesBoardTheme.CLASSIC_MINT) {
-                renderClassicMintBoard(sizePx.toFloat())
+            val boardF = sizePx.toFloat()
+            if (gameMode == com.example.ludo.SnakesGameMode.FAST_64) {
+                renderFast64Board(boardF, theme)
             } else {
-                renderEditorialTabletopBoard(sizePx.toFloat(), theme)
+                if (theme == SnakesBoardTheme.CLASSIC_MINT) {
+                    renderClassicMintBoard(boardF)
+                } else {
+                    renderEditorialTabletopBoard(boardF, theme)
+                }
+                if (gameMode == com.example.ludo.SnakesGameMode.SHIELDS_BOOSTS) {
+                    drawModifierTileBadges(
+                        cell = boardF / 10f,
+                        gridSize = 10,
+                        boostTiles = SnakesBoardPresets.BOOST_TILES,
+                        shieldTiles = SnakesBoardPresets.SHIELD_TILES
+                    )
+                }
             }
         }
         return bitmap
+    }
+
+    private fun DrawScope.renderFast64Board(boardF: Float, theme: SnakesBoardTheme) {
+        val g = 8
+        val cell = boardF / g.toFloat()
+        val isMint = theme == SnakesBoardTheme.CLASSIC_MINT
+        val palette = if (isMint) null else editorialPaletteFor(theme)
+        val tileLight = if (isMint) CLASSIC_MINT_LIGHT else palette!!.tileA
+        val tileDark = if (isMint) CLASSIC_MINT_TEAL else palette!!.tileB
+        val numColor = if (isMint) CLASSIC_MINT_NUM else palette!!.numberColor
+
+        for (sq in 1..64) {
+            val (row, col) = squareToRowCol(sq, g)
+            val rowFromBottom = (g - 1) - row
+            val isEven = (rowFromBottom + col) % 2 == 0
+            val tl = Offset(col * cell, row * cell)
+            drawRect(
+                color = if (isEven) tileLight else tileDark,
+                topLeft = tl,
+                size = Size(cell + 0.5f, cell + 0.5f)
+            )
+            drawRect(
+                color = Color.Black.copy(alpha = 0.08f),
+                topLeft = tl,
+                size = Size(cell, cell),
+                style = Stroke(width = 1f)
+            )
+            if (sq == 64) {
+                val c = Offset(tl.x + cell * 0.5f, tl.y + cell * 0.52f)
+                drawCircle(color = Color(0xFFF59E0B).copy(alpha = 0.35f), radius = cell * 0.38f, center = c)
+                drawCircle(color = Color(0xFFD97706), radius = cell * 0.25f, center = c, style = Stroke(width = cell * 0.055f))
+            }
+        }
+
+        // Ladders (5 disjoint ascending rails + rungs)
+        SnakesBoardPresets.FAST_64_LADDERS.forEach { (fromSq, toSq) ->
+            val p0 = SnakesBoardGeometry.squareCenterPx(fromSq, boardF, g)
+            val p1 = SnakesBoardGeometry.squareCenterPx(toSq, boardF, g)
+            val dx = p1.x - p0.x
+            val dy = p1.y - p0.y
+            val len = hypot(dx, dy).coerceAtLeast(1f)
+            val nx = -dy / len
+            val ny = dx / len
+            val halfW = cell * 0.16f
+            val railW = (cell * 0.065f).coerceAtLeast(2.2f)
+            val rungW = (cell * 0.048f).coerceAtLeast(1.8f)
+
+            drawLine(Color(0x66000000), Offset(p0.x + nx * halfW + 2f, p0.y + ny * halfW + 3f), Offset(p1.x + nx * halfW + 2f, p1.y + ny * halfW + 3f), railW, StrokeCap.Round)
+            drawLine(Color(0x66000000), Offset(p0.x - nx * halfW + 2f, p0.y - ny * halfW + 3f), Offset(p1.x - nx * halfW + 2f, p1.y - ny * halfW + 3f), railW, StrokeCap.Round)
+            val rungs = (len / (cell * 0.42f)).toInt().coerceIn(3, 12)
+            for (r in 1 until rungs) {
+                val t = r.toFloat() / rungs.toFloat()
+                val mx = p0.x + dx * t
+                val my = p0.y + dy * t
+                drawLine(Color(0xFFD6A85A), Offset(mx - nx * halfW, my - ny * halfW), Offset(mx + nx * halfW, my + ny * halfW), rungW, StrokeCap.Round)
+            }
+            drawLine(Color(0xFF9A5B25), Offset(p0.x + nx * halfW, p0.y + ny * halfW), Offset(p1.x + nx * halfW, p1.y + ny * halfW), railW, StrokeCap.Round)
+            drawLine(Color(0xFF9A5B25), Offset(p0.x - nx * halfW, p0.y - ny * halfW), Offset(p1.x - nx * halfW, p1.y - ny * halfW), railW, StrokeCap.Round)
+        }
+
+        // Snakes (5 disjoint descending sinuous curves + crisp head/eyes)
+        val snakePalette = listOf(Color(0xFFE03E3E), Color(0xFF8E44AD), Color(0xFFF26829), Color(0xFF16A085), Color(0xFFD97706))
+        SnakesBoardPresets.FAST_64_SNAKES.entries.forEachIndexed { idx, (headSq, tailSq) ->
+            val p0 = SnakesBoardGeometry.squareCenterPx(headSq, boardF, g)
+            val p1 = SnakesBoardGeometry.squareCenterPx(tailSq, boardF, g)
+            val dx = p1.x - p0.x
+            val dy = p1.y - p0.y
+            val len = hypot(dx, dy).coerceAtLeast(1f)
+            val nx = -dy / len
+            val ny = dx / len
+            val amp = cell * 0.34f
+            val path = Path().apply {
+                moveTo(p0.x, p0.y)
+                for (i in 1..24) {
+                    val t = i / 24f
+                    val wave = sin(t * PI * 2.0).toFloat() * amp * (1f - t * 0.35f)
+                    lineTo(p0.x + dx * t + nx * wave, p0.y + dy * t + ny * wave)
+                }
+            }
+            val bodyColor = snakePalette[idx % snakePalette.size]
+            val bodyW = (cell * 0.16f).coerceAtLeast(5f)
+            drawPath(path, Color(0x55000000), style = Stroke(width = bodyW * 1.15f, cap = StrokeCap.Round))
+            drawPath(path, bodyColor, style = Stroke(width = bodyW, cap = StrokeCap.Round))
+            drawPath(path, Color.White.copy(alpha = 0.25f), style = Stroke(width = bodyW * 0.35f, cap = StrokeCap.Round))
+            drawCircle(bodyColor, radius = cell * 0.19f, center = p0)
+            drawCircle(Color.White, radius = cell * 0.05f, center = Offset(p0.x - cell * 0.06f, p0.y - cell * 0.05f))
+            drawCircle(Color.White, radius = cell * 0.05f, center = Offset(p0.x + cell * 0.06f, p0.y - cell * 0.05f))
+            drawCircle(Color(0xFF111111), radius = cell * 0.024f, center = Offset(p0.x - cell * 0.06f, p0.y - cell * 0.05f))
+            drawCircle(Color(0xFF111111), radius = cell * 0.024f, center = Offset(p0.x + cell * 0.06f, p0.y - cell * 0.05f))
+        }
+
+        // Top-layer crisp numerals 1..64
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = numColor.toArgb()
+            textSize = (cell * 0.24f).coerceAtLeast(11f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        for (sq in 1..64) {
+            val (row, col) = squareToRowCol(sq, g)
+            drawContext.canvas.nativeCanvas.drawText(
+                sq.toString(),
+                col * cell + cell * 0.10f,
+                row * cell + cell * 0.29f,
+                textPaint
+            )
+        }
+    }
+
+    private fun DrawScope.drawModifierTileBadges(
+        cell: Float,
+        gridSize: Int,
+        boostTiles: Set<Int>,
+        shieldTiles: Set<Int>
+    ) {
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = (cell * 0.24f).coerceAtLeast(10f)
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        boostTiles.forEach { sq ->
+            val (row, col) = squareToRowCol(sq, gridSize)
+            val cx = (col + 0.5f) * cell
+            val cy = (row + 0.58f) * cell
+            drawCircle(color = Color(0xFFD97706).copy(alpha = 0.24f), radius = cell * 0.36f, center = Offset(cx, cy))
+            drawCircle(color = Color(0xFFF59E0B), radius = cell * 0.26f, center = Offset(cx, cy))
+            drawContext.canvas.nativeCanvas.drawText("+2", cx, cy + cell * 0.09f, badgePaint)
+        }
+        shieldTiles.forEach { sq ->
+            val (row, col) = squareToRowCol(sq, gridSize)
+            val cx = (col + 0.5f) * cell
+            val cy = (row + 0.58f) * cell
+            val shieldPath = Path().apply {
+                moveTo(cx, cy - cell * 0.27f)
+                lineTo(cx + cell * 0.23f, cy - cell * 0.16f)
+                lineTo(cx + cell * 0.20f, cy + cell * 0.07f)
+                quadraticTo(cx, cy + cell * 0.29f, cx, cy + cell * 0.29f)
+                quadraticTo(cx, cy + cell * 0.29f, cx - cell * 0.20f, cy + cell * 0.07f)
+                lineTo(cx - cell * 0.23f, cy - cell * 0.16f)
+                close()
+            }
+            drawCircle(color = Color(0xFF06B6D4).copy(alpha = 0.24f), radius = cell * 0.36f, center = Offset(cx, cy))
+            drawPath(shieldPath, color = Color(0xFF0891B2))
+            drawPath(shieldPath, color = Color.White, style = Stroke(width = (cell * 0.038f).coerceAtLeast(1.2f)))
+            drawContext.canvas.nativeCanvas.drawText("S", cx, cy + cell * 0.08f, badgePaint)
+        }
     }
 
     // ============================================================================================
@@ -1564,60 +1736,87 @@ object SnakesBoardCache {
         val warmGoldEdge = Color(0xFFF2C974)
         val brassRivet = Color(0xFFFFF0C2)
 
-        // 1. Soft offset cast shadow
-        for (i in 1..rungCount) {
-            val f = i.toFloat() / (rungCount + 1).toFloat()
-            val a = Offset(l0.x + (l1.x - l0.x) * f + shadowOffset.x, l0.y + (l1.y - l0.y) * f + shadowOffset.y)
-            val b = Offset(r0.x + (r1.x - r0.x) * f + shadowOffset.x, r0.y + (r1.y - r0.y) * f + shadowOffset.y)
-            drawLine(shadowColor, a, b, strokeWidth = rungStroke * 1.18f, cap = StrokeCap.Round)
-        }
-        drawLine(shadowColor, l0 + shadowOffset, l1 + shadowOffset, strokeWidth = railStroke * 1.18f, cap = StrokeCap.Round)
-        drawLine(shadowColor, r0 + shadowOffset, r1 + shadowOffset, strokeWidth = railStroke * 1.18f, cap = StrokeCap.Round)
-
-        // 2. Sculpted wooden cross-rungs
+        // 1. Soft ambient offset cast shadow + crisp tight contact drop shadows beneath rungs
+        val tightShadow = Offset(cell * 0.032f, cell * 0.044f)
         for (i in 1..rungCount) {
             val f = i.toFloat() / (rungCount + 1).toFloat()
             val a = Offset(l0.x + (l1.x - l0.x) * f, l0.y + (l1.y - l0.y) * f)
             val b = Offset(r0.x + (r1.x - r0.x) * f, r0.y + (r1.y - r0.y) * f)
-            drawLine(darkWoodContour, a, b, strokeWidth = rungStroke * 1.25f, cap = StrokeCap.Round)
+            drawLine(Color(0x42000000), a + shadowOffset, b + shadowOffset, strokeWidth = rungStroke * 1.24f, cap = StrokeCap.Round)
+            drawLine(Color(0x68000000), a + tightShadow, b + tightShadow, strokeWidth = rungStroke * 0.94f, cap = StrokeCap.Round)
+        }
+        drawLine(shadowColor, l0 + shadowOffset, l1 + shadowOffset, strokeWidth = railStroke * 1.20f, cap = StrokeCap.Round)
+        drawLine(shadowColor, r0 + shadowOffset, r1 + shadowOffset, strokeWidth = railStroke * 1.20f, cap = StrokeCap.Round)
+
+        // 2. Sculpted beveled wooden cross-rungs (dark contour + lower bevel + oak fill + top specular ridge)
+        for (i in 1..rungCount) {
+            val f = i.toFloat() / (rungCount + 1).toFloat()
+            val a = Offset(l0.x + (l1.x - l0.x) * f, l0.y + (l1.y - l0.y) * f)
+            val b = Offset(r0.x + (r1.x - r0.x) * f, r0.y + (r1.y - r0.y) * f)
+            drawLine(darkWoodContour, a, b, strokeWidth = rungStroke * 1.28f, cap = StrokeCap.Round)
             drawLine(
-                brush = Brush.linearGradient(colors = listOf(teakDark, honeyOak, warmGoldEdge), start = a, end = b),
+                brush = Brush.linearGradient(colors = listOf(teakDark, honeyOak, warmGoldEdge, honeyOak), start = a, end = b),
                 start = a,
                 end = b,
-                strokeWidth = rungStroke * 0.80f,
+                strokeWidth = rungStroke * 0.84f,
+                cap = StrokeCap.Round
+            )
+            // Lower bevel chamfer shadow
+            drawLine(
+                color = Color(0x552E1505),
+                start = Offset(a.x + ux * rungStroke * 0.22f, a.y + uy * rungStroke * 0.22f),
+                end = Offset(b.x + ux * rungStroke * 0.22f, b.y + uy * rungStroke * 0.22f),
+                strokeWidth = rungStroke * 0.20f,
+                cap = StrokeCap.Round
+            )
+            // Top bevel specular ridge
+            drawLine(
+                color = Color(0x88FFF4D2),
+                start = Offset(a.x - ux * rungStroke * 0.20f, a.y - uy * rungStroke * 0.20f),
+                end = Offset(b.x - ux * rungStroke * 0.20f, b.y - uy * rungStroke * 0.20f),
+                strokeWidth = rungStroke * 0.22f,
                 cap = StrokeCap.Round
             )
         }
 
         // 3. Sculpted warm teak-to-honey-oak parallel rails with specular inner highlight
         listOf(l0 to l1, r0 to r1).forEach { (a, b) ->
-            drawLine(darkWoodContour, a, b, strokeWidth = railStroke * 1.24f, cap = StrokeCap.Round)
+            drawLine(darkWoodContour, a, b, strokeWidth = railStroke * 1.26f, cap = StrokeCap.Round)
             drawLine(
                 brush = Brush.linearGradient(colors = listOf(teakDark, honeyOak, warmGoldEdge), start = a, end = b),
                 start = a,
                 end = b,
-                strokeWidth = railStroke * 0.86f,
+                strokeWidth = railStroke * 0.88f,
                 cap = StrokeCap.Round
             )
             drawLine(
-                color = Color(0x88FFF4D2),
-                start = Offset(a.x - nx * railStroke * 0.14f, a.y - ny * railStroke * 0.14f),
-                end = Offset(b.x - nx * railStroke * 0.14f, b.y - ny * railStroke * 0.14f),
+                color = Color(0x452A1304),
+                start = Offset(a.x + nx * railStroke * 0.20f, a.y + ny * railStroke * 0.20f),
+                end = Offset(b.x + nx * railStroke * 0.20f, b.y + ny * railStroke * 0.20f),
+                strokeWidth = railStroke * 0.20f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = Color(0x90FFF4D2),
+                start = Offset(a.x - nx * railStroke * 0.16f, a.y - ny * railStroke * 0.16f),
+                end = Offset(b.x - nx * railStroke * 0.16f, b.y - ny * railStroke * 0.16f),
                 strokeWidth = railStroke * 0.24f,
                 cap = StrokeCap.Round
             )
         }
 
-        // 4. Brushed-brass joint rivets where rungs meet rails
+        // 4. Brushed-brass joint rivets with tiny glint where rungs meet rails
         val rivetR = (cell * 0.042f).coerceIn(1.5f, 3.4f)
         for (i in 1..rungCount) {
             val f = i.toFloat() / (rungCount + 1).toFloat()
             val a = Offset(l0.x + (l1.x - l0.x) * f, l0.y + (l1.y - l0.y) * f)
             val b = Offset(r0.x + (r1.x - r0.x) * f, r0.y + (r1.y - r0.y) * f)
-            drawCircle(darkWoodContour, radius = rivetR * 1.28f, center = a)
+            drawCircle(darkWoodContour, radius = rivetR * 1.32f, center = a)
             drawCircle(brassRivet, radius = rivetR, center = a)
-            drawCircle(darkWoodContour, radius = rivetR * 1.28f, center = b)
+            drawCircle(Color.White.copy(alpha = 0.72f), radius = rivetR * 0.36f, center = Offset(a.x - rivetR * 0.25f, a.y - rivetR * 0.25f))
+            drawCircle(darkWoodContour, radius = rivetR * 1.32f, center = b)
             drawCircle(brassRivet, radius = rivetR, center = b)
+            drawCircle(Color.White.copy(alpha = 0.72f), radius = rivetR * 0.36f, center = Offset(b.x - rivetR * 0.25f, b.y - rivetR * 0.25f))
         }
     }
 
@@ -1706,9 +1905,10 @@ object SnakesBoardCache {
             )
         )
 
-        // 3. Clipped low-contrast dorsal diamond scales + glossy top specular ridge
+        // 3. Clipped micro-scale texture, underside contour shadow, dorsal diamond scales & layered specular sheen
         clipPath(bodyPath) {
-            for (i in 4 until sampleCount - 6 step 4) {
+            val microScalePath = Path()
+            for (i in 2 until sampleCount - 3 step 2) {
                 val t = i.toFloat() / sampleCount.toFloat()
                 val w = halfWidthAt(t)
                 val p = pts[i]
@@ -1722,18 +1922,57 @@ object SnakesBoardCache {
                 val nx = normals[i].x
                 val ny = normals[i].y
 
-                val halfLen = w * 0.80f
-                val halfSpan = w * 0.56f
-                val diamond = Path().apply {
-                    moveTo(p.x - ux * halfLen, p.y - uy * halfLen)
-                    lineTo(p.x + nx * halfSpan, p.y + ny * halfSpan)
-                    lineTo(p.x + ux * halfLen, p.y + uy * halfLen)
-                    lineTo(p.x - nx * halfSpan, p.y - ny * halfSpan)
-                    close()
+                // Subtle overlapping scalloped micro-scale arc across the curved body width
+                microScalePath.reset()
+                microScalePath.moveTo(p.x - nx * w * 0.92f, p.y - ny * w * 0.92f)
+                microScalePath.quadraticTo(
+                    p.x + ux * w * 0.42f,
+                    p.y + uy * w * 0.42f,
+                    p.x + nx * w * 0.92f,
+                    p.y + ny * w * 0.92f
+                )
+                drawPath(
+                    path = microScalePath,
+                    color = sp.outlineColor.copy(alpha = 0.16f),
+                    style = Stroke(width = (cell * 0.015f).coerceAtLeast(0.75f), cap = StrokeCap.Round)
+                )
+
+                // Low-contrast dorsal diamond markings on every other scale band
+                if (i % 4 == 0 && i in 4 until sampleCount - 6) {
+                    val halfLen = w * 0.78f
+                    val halfSpan = w * 0.54f
+                    val diamond = Path().apply {
+                        moveTo(p.x - ux * halfLen, p.y - uy * halfLen)
+                        lineTo(p.x + nx * halfSpan, p.y + ny * halfSpan)
+                        lineTo(p.x + ux * halfLen, p.y + uy * halfLen)
+                        lineTo(p.x - nx * halfSpan, p.y - ny * halfSpan)
+                        close()
+                    }
+                    drawPath(path = diamond, color = sp.dorsalPattern.copy(alpha = 0.24f))
+                    drawPath(
+                        path = diamond,
+                        color = sp.outlineColor.copy(alpha = 0.14f),
+                        style = Stroke(width = (cell * 0.012f).coerceAtLeast(0.6f), join = StrokeJoin.Round)
+                    )
                 }
-                drawPath(path = diamond, color = sp.dorsalPattern.copy(alpha = 0.22f))
             }
 
+            // Subtle underside belly ambient shadow for cylindrical volume
+            val bellyShadowPath = Path().apply {
+                for (i in 1 until sampleCount - 2) {
+                    val w = halfWidthAt(i.toFloat() / sampleCount.toFloat())
+                    val bx = pts[i].x - normals[i].x * (w * 0.52f)
+                    val by = pts[i].y - normals[i].y * (w * 0.52f)
+                    if (i == 1) moveTo(bx, by) else lineTo(bx, by)
+                }
+            }
+            drawPath(
+                path = bellyShadowPath,
+                color = sp.outlineColor.copy(alpha = 0.22f),
+                style = Stroke(width = (cell * 0.095f).coerceAtLeast(2.2f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+
+            // Two-pass glossy top specular sheen ribbon (soft broad glow + crisp fine highlight)
             val sheenPath = Path().apply {
                 for (i in 1 until sampleCount - 3) {
                     val w = halfWidthAt(i.toFloat() / sampleCount.toFloat())
@@ -1744,8 +1983,13 @@ object SnakesBoardCache {
             }
             drawPath(
                 path = sheenPath,
-                color = Color(0x38FFFFFF),
-                style = Stroke(width = (cell * 0.036f).coerceAtLeast(1.2f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                color = Color(0x28FFFFFF),
+                style = Stroke(width = (cell * 0.072f).coerceAtLeast(2.0f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+            drawPath(
+                path = sheenPath,
+                color = Color(0x52FFFFFF),
+                style = Stroke(width = (cell * 0.026f).coerceAtLeast(1.0f), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         }
 

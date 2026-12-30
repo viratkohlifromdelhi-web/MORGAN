@@ -48,7 +48,6 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,8 +55,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1266,13 +1263,10 @@ private fun AdminControlsAndSecurityTab(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
+                    com.example.ui.components.NothingToggleSwitch(
                         checked = settings.masterEnabled,
                         onCheckedChange = onToggleMaster,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onPrimary,
-                            checkedTrackColor = colors.primary
-                        ),
+                        useRedAccent = colors.isNothing,
                         modifier = Modifier.testTag("admin_master_switch")
                     )
                 }
@@ -1657,14 +1651,11 @@ private fun AdminPresetSwitchRow(
             )
         }
 
-        Switch(
+        com.example.ui.components.NothingToggleSwitch(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onPrimary,
-                checkedTrackColor = colors.primary
-            )
+            useRedAccent = colors.isNothing
         )
     }
 }

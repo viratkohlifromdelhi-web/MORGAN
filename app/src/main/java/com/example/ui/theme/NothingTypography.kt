@@ -7,6 +7,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.DisplayFontPreset
 
 /**
  * Authentic Three-Tier Nothing OS Typography using locally bundled Google Fonts (`res/font/`):
@@ -40,13 +41,59 @@ val GeistMonoFontFamily: FontFamily = FontFamily(
     Font(R.font.geist_mono, FontWeight.Bold)
 )
 
+val FrauncesDisplayFontFamily: FontFamily = FontFamily(
+    Font(R.font.fraunces, FontWeight.Normal),
+    Font(R.font.fraunces, FontWeight.Medium),
+    Font(R.font.fraunces, FontWeight.SemiBold),
+    Font(R.font.fraunces, FontWeight.Bold)
+)
+
+/**
+ * Resolves the bundled local display [FontFamily] for an Appearance Studio [DisplayFontPreset].
+ * Strictly uses offline `res/font/` families — zero remote font fetches.
+ */
+fun displayFontFamilyFor(preset: DisplayFontPreset): FontFamily = when (preset) {
+    DisplayFontPreset.DOT_MATRIX -> DotoDisplayFontFamily
+    DisplayFontPreset.MICROGRAPHICS -> GeistMonoFontFamily
+    DisplayFontPreset.CLEAN_GEIST -> GeistSansFontFamily
+    DisplayFontPreset.GOOEY_PLAYFUL -> DisplayFontFamily // bundled plus_jakarta_sans bold rounded display
+}
+
+/**
+ * Applies an Appearance Studio [DisplayFontPreset] across display, headline, and large title roles
+ * while preserving tabular numerals (`tnum`) on numeric/mono/label styles.
+ */
+fun typographyFor(base: Typography, preset: DisplayFontPreset): Typography {
+    val displayFamily = displayFontFamilyFor(preset)
+    val tightTracking = preset != DisplayFontPreset.DOT_MATRIX && preset != DisplayFontPreset.MICROGRAPHICS
+    fun TextStyle.applyDisplay(tnum: Boolean = false): TextStyle = copy(
+        fontFamily = displayFamily,
+        fontWeight = if (preset == DisplayFontPreset.GOOEY_PLAYFUL) FontWeight.ExtraBold else fontWeight,
+        letterSpacing = if (tightTracking) (-0.3).sp else letterSpacing,
+        fontFeatureSettings = if (tnum) "tnum" else fontFeatureSettings
+    )
+    return base.copy(
+        displayLarge = base.displayLarge.applyDisplay(tnum = true),
+        displayMedium = base.displayMedium.applyDisplay(tnum = true),
+        displaySmall = base.displaySmall.applyDisplay(tnum = true),
+        headlineLarge = base.headlineLarge.applyDisplay(),
+        headlineMedium = base.headlineMedium.applyDisplay(),
+        headlineSmall = base.headlineSmall.applyDisplay(),
+        titleLarge = base.titleLarge.applyDisplay(),
+        labelLarge = base.labelLarge.withTabularDigits(),
+        labelMedium = base.labelMedium.withTabularDigits(),
+        labelSmall = base.labelSmall.withTabularDigits()
+    )
+}
+
 object NothingTextStyles {
     val Wordmark = TextStyle(
         fontFamily = DotoDisplayFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 24.sp,
         lineHeight = 28.sp,
-        letterSpacing = 1.6.sp
+        letterSpacing = 1.6.sp,
+        fontFeatureSettings = "tnum"
     )
 
     val SectionHeader = TextStyle(
@@ -54,7 +101,8 @@ object NothingTextStyles {
         fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
         lineHeight = 26.sp,
-        letterSpacing = 1.4.sp
+        letterSpacing = 1.4.sp,
+        fontFeatureSettings = "tnum"
     )
 
     val ScoreDigit = TextStyle(

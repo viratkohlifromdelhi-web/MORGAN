@@ -4,17 +4,15 @@ import android.content.Context
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.example.data.FirebaseProvider
-import com.example.data.MediaStorageService
 import java.io.File
 import java.util.UUID
 
 /**
- * Legacy background uploader for Game Recordings.
+ * Legacy background worker preserved strictly for compatibility with previously enqueued
+ * WorkManager jobs.
  *
- * Music Vault recordings are now strictly **local-only** and are saved directly via
- * [VaultRecordingRepository.saveLocalRecording]. Server upload is disabled by default so
- * neither new saves nor previously queued WorkManager jobs upload recordings to any server.
+ * Game Recordings are **strictly device-only** — this worker NEVER uploads recorded audio
+ * to Backblaze, Supabase, Firestore, or any remote server regardless of input flags.
  */
 class RecordingUploadWorker(
     appContext: Context,
@@ -22,129 +20,42 @@ class RecordingUploadWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val allowUpload = SERVER_UPLOAD_ENABLED && inputData.getBoolean(KEY_ALLOW_SERVER_UPLOAD, false)
-        if (!allowUpload) {
-            val recordingId = inputData.getString(KEY_RECORDING_ID).orEmpty()
-            val filePath = inputData.getString(KEY_FILE_PATH).orEmpty()
-            Log.i(TAG, "Server upload disabled; preserving recording locally only (id=$recordingId).")
-            // If an older app version enqueued an upload before this policy change, ensure the
-            // recording is preserved inside the local Music Vault manifest without uploading.
-            val sourceFile = File(filePath)
-            if (filePath.isNotBlank() && sourceFile.exists() && sourceFile.length() > 0L) {
-                val pending = PendingSavedRecording(
-                    localFilePath = filePath,
-                    suggestedTitle = inputData.getString(KEY_TITLE).orEmpty().ifBlank { "Game Recording" },
-                    gameType = inputData.getString(KEY_GAME_TYPE).orEmpty().ifBlank { "GAME" },
-                    roomCode = inputData.getString(KEY_ROOM_CODE).orEmpty(),
-                    matchId = inputData.getString(KEY_MATCH_ID).orEmpty(),
-                    captureMode = RecordingCaptureMode.fromWire(inputData.getString(KEY_CAPTURE_MODE)),
-                    quality = if (inputData.getString(KEY_FILE_EXT).equals("wav", ignoreCase = true)) {
-                        RecordingQualityPreset.LOSSLESS_WAV
-                    } else {
-                        RecordingQualityPreset.HQ_AAC_256
-                    },
-                    durationMs = inputData.getLong(KEY_DURATION_MS, 0L),
-                    fileSizeBytes = sourceFile.length(),
-                    mimeType = inputData.getString(KEY_MIME_TYPE).orEmpty().ifBlank { "audio/mp4" },
-                    fileExtension = inputData.getString(KEY_FILE_EXT).orEmpty().ifBlank { "m4a" },
-                    recordedAtMs = inputData.getLong(KEY_CREATED_AT_MS, System.currentTimeMillis()),
-                    participantNames = inputData.getStringArray(KEY_PARTICIPANTS)?.toList().orEmpty()
-                )
-                VaultRecordingRepository.saveLocalRecording(
-                    context = applicationContext,
-                    pending = pending,
-                    editedTitle = pending.suggestedTitle,
-                    recorderUsername = inputData.getString(KEY_RECORDER_USERNAME).orEmpty().ifBlank { "me" },
-                    recorderPhotoUrl = inputData.getString(KEY_RECORDER_PHOTO).orEmpty(),
-                    linkToMatch = inputData.getBoolean(KEY_LINK_TO_MATCH, true),
-                    recordingId = recordingId.takeIf { it.isNotBlank() }
-                )
-            }
-            return Result.success()
-        }
-
         val recordingId = inputData.getString(KEY_RECORDING_ID).orEmpty()
         val filePath = inputData.getString(KEY_FILE_PATH).orEmpty()
-        val title = inputData.getString(KEY_TITLE).orEmpty().ifBlank { "Game Recording" }
-        val gameType = inputData.getString(KEY_GAME_TYPE).orEmpty().ifBlank { "GAME" }
-        val roomCode = inputData.getString(KEY_ROOM_CODE).orEmpty()
-        val matchId = inputData.getString(KEY_MATCH_ID).orEmpty()
-        val captureMode = inputData.getString(KEY_CAPTURE_MODE).orEmpty()
-        val qualityLabel = inputData.getString(KEY_QUALITY_LABEL).orEmpty()
-        val mimeType = inputData.getString(KEY_MIME_TYPE).orEmpty().ifBlank { "audio/mp4" }
-        val fileExt = inputData.getString(KEY_FILE_EXT).orEmpty().ifBlank { "m4a" }
-        val durationMs = inputData.getLong(KEY_DURATION_MS, 0L)
-        val bitrateKbps = inputData.getInt(KEY_BITRATE_KBPS, 256)
-        val sampleRateHz = inputData.getInt(KEY_SAMPLE_RATE_HZ, 48_000)
-        val recordedByUsername = inputData.getString(KEY_RECORDER_USERNAME).orEmpty().ifBlank { "member" }
-        val recordedByPhotoUrl = inputData.getString(KEY_RECORDER_PHOTO).orEmpty()
-        val participants = inputData.getStringArray(KEY_PARTICIPANTS)?.toList().orEmpty()
-        val linkToMatch = inputData.getBoolean(KEY_LINK_TO_MATCH, true)
-        val createdAtMs = inputData.getLong(KEY_CREATED_AT_MS, System.currentTimeMillis())
+        Log.i(TAG, "Device-only policy active: server upload disabled; preserving recording locally only (id=$recordingId).")
 
         val sourceFile = File(filePath)
-        if (recordingId.isBlank() || !sourceFile.exists() || sourceFile.length() <= 0L) {
-            Log.w(TAG, "Missing local recording file for upload: $filePath")
-            return Result.failure()
+        if (filePath.isNotBlank() && sourceFile.exists() && sourceFile.length() > 0L) {
+            val pending = PendingSavedRecording(
+                localFilePath = filePath,
+                suggestedTitle = inputData.getString(KEY_TITLE).orEmpty().ifBlank { "Game Recording" },
+                gameType = inputData.getString(KEY_GAME_TYPE).orEmpty().ifBlank { "GAME" },
+                roomCode = inputData.getString(KEY_ROOM_CODE).orEmpty(),
+                matchId = inputData.getString(KEY_MATCH_ID).orEmpty(),
+                captureMode = RecordingCaptureMode.fromWire(inputData.getString(KEY_CAPTURE_MODE)),
+                quality = if (inputData.getString(KEY_FILE_EXT).equals("wav", ignoreCase = true)) {
+                    RecordingQualityPreset.LOSSLESS_WAV
+                } else {
+                    RecordingQualityPreset.HQ_AAC_256
+                },
+                durationMs = inputData.getLong(KEY_DURATION_MS, 0L),
+                fileSizeBytes = sourceFile.length(),
+                mimeType = inputData.getString(KEY_MIME_TYPE).orEmpty().ifBlank { "audio/mp4" },
+                fileExtension = inputData.getString(KEY_FILE_EXT).orEmpty().ifBlank { "m4a" },
+                recordedAtMs = inputData.getLong(KEY_CREATED_AT_MS, System.currentTimeMillis()),
+                participantNames = inputData.getStringArray(KEY_PARTICIPANTS)?.toList().orEmpty()
+            )
+            VaultRecordingRepository.saveLocalRecording(
+                context = applicationContext,
+                pending = pending,
+                editedTitle = pending.suggestedTitle,
+                recorderUsername = inputData.getString(KEY_RECORDER_USERNAME).orEmpty().ifBlank { "me" },
+                recorderPhotoUrl = inputData.getString(KEY_RECORDER_PHOTO).orEmpty(),
+                linkToMatch = inputData.getBoolean(KEY_LINK_TO_MATCH, true),
+                recordingId = recordingId.takeIf { it.isNotBlank() },
+                exportToDevice = false
+            )
         }
-        val authUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
-        if (authUid.isBlank()) {
-            return Result.retry()
-        }
-
-        val draftItem = VaultRecordingItem(
-            id = recordingId,
-            title = title,
-            gameType = gameType,
-            roomCode = roomCode,
-            matchId = matchId,
-            captureMode = captureMode,
-            qualityLabel = qualityLabel,
-            mimeType = mimeType,
-            fileExtension = fileExt,
-            durationMs = durationMs,
-            fileSizeBytes = sourceFile.length(),
-            bitrateKbps = bitrateKbps,
-            sampleRateHz = sampleRateHz,
-            recordedByUid = authUid,
-            recordedByUsername = recordedByUsername,
-            recordedByPhotoUrl = recordedByPhotoUrl,
-            participantNames = participants,
-            createdAtMs = createdAtMs,
-            uploadStatus = "UPLOADING"
-        )
-        VaultRecordingRepository.saveRecordingMetadata(draftItem, linkToMatch = false)
-
-        val storage = MediaStorageService()
-        val uploadRes = storage.uploadVaultRecordingStream(
-            recordingId = recordingId,
-            sourceFile = sourceFile,
-            fileExtension = fileExt,
-            contentType = mimeType,
-            onProgress = { pct ->
-                setProgressAsync(
-                    androidx.work.Data.Builder()
-                        .putInt(KEY_PROGRESS, (pct * 100).toInt().coerceIn(0, 100))
-                        .build()
-                )
-            }
-        )
-
-        val uploaded = uploadRes.getOrElse { err ->
-            Log.w(TAG, "Recording upload attempt failed for $recordingId: ${err.message}")
-            return if (runAttemptCount < 3) Result.retry() else {
-                VaultRecordingRepository.saveRecordingMetadata(draftItem.copy(uploadStatus = "FAILED"), false)
-                Result.failure()
-            }
-        }
-
-        val readyItem = draftItem.copy(
-            audioUrl = uploaded.publicUrl,
-            storageProvider = uploaded.storageProvider,
-            storagePath = uploaded.storagePath,
-            uploadStatus = "READY"
-        )
-        VaultRecordingRepository.saveRecordingMetadata(readyItem, linkToMatch = linkToMatch)
         return Result.success()
     }
 
@@ -152,6 +63,7 @@ class RecordingUploadWorker(
         private const val TAG = "RecordingUploadWorker"
         const val SERVER_UPLOAD_ENABLED = false
         const val KEY_ALLOW_SERVER_UPLOAD = "allow_server_upload"
+        const val KEY_EXPLICIT_RETRY = "explicit_retry"
         const val KEY_PROGRESS = "progress"
         private const val KEY_RECORDING_ID = "recording_id"
         private const val KEY_FILE_PATH = "file_path"
@@ -173,9 +85,8 @@ class RecordingUploadWorker(
         private const val KEY_CREATED_AT_MS = "created_at_ms"
 
         /**
-         * Kept strictly compatible with existing callers, but decoupled from network uploads:
-         * saves the recording locally into [VaultRecordingRepository] and NEVER enqueues a
-         * server upload job while [SERVER_UPLOAD_ENABLED] is `false`.
+         * Kept compatible with existing callers, strictly local-only:
+         * saves directly into [VaultRecordingRepository] and NEVER enqueues a network upload.
          */
         fun enqueue(
             context: Context,
@@ -186,7 +97,7 @@ class RecordingUploadWorker(
             linkToMatch: Boolean
         ): String {
             val recordingId = "rec_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-            Log.i(TAG, "enqueue() redirected to local-only Music Vault save (no server upload).")
+            Log.i(TAG, "enqueue() redirected to strictly local-only Music Vault save (no server upload).")
             VaultRecordingRepository.saveLocalRecordingBlocking(
                 context = context,
                 pending = pending,

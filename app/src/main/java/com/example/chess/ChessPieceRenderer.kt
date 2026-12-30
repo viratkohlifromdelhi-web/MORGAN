@@ -108,6 +108,17 @@ object ChessPieceSpriteCache {
         }
         val basePath = if (piece.type == ChessPieceType.PAWN) null else buildDetachedPedestalPath()
 
+        // 0. Subtle baked contact shadow seats pieces cleanly on Wood, Slate, Marble & Frosted OLED
+        val contactShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = if (isWhite) 0x26000000 else 0x33000000
+        }
+        val shadowHalfW = if (piece.type == ChessPieceType.PAWN) 28.0f else 33.5f
+        canvas.drawOval(
+            RectF(50f - shadowHalfW, 87.2f, 50f + shadowHalfW, 94.2f),
+            contactShadowPaint
+        )
+
         // 1. Render main body with flat 2-tone right-edge shading & clean outline
         drawShadedShape(
             canvas = canvas,

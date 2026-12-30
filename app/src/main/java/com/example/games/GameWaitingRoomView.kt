@@ -80,6 +80,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -97,7 +98,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -114,10 +114,12 @@ import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.morganDisplayFont
 import com.example.ui.theme.safeCutoutTopPadding
+import com.example.ui.theme.withTabularDigits
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -198,6 +200,7 @@ fun GameWaitingRoomView(
     isSideBySideChessMode: Boolean = false,
     onSwapChessSides: (() -> Unit)? = null,
     rosterPreviewContent: (@Composable () -> Unit)? = null,
+    houseRuleBadges: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -216,6 +219,8 @@ fun GameWaitingRoomView(
     var swapSourceUid by remember(roomCode) { mutableStateOf<String?>(null) }
     var initialSeatChangeSeq by remember(roomCode) { mutableStateOf(lastSeatChange?.seq) }
     var activeSeatToastText by remember(roomCode) { mutableStateOf<String?>(null) }
+    var lastStartClickMs by remember(roomCode) { mutableLongStateOf(0L) }
+    var lastSendClickMs by remember(roomCode) { mutableLongStateOf(0L) }
     val chatListState = rememberLazyListState()
 
     // Skip stale initial event on lobby entry; surface every live swap/assign banner for 2.4s
@@ -293,8 +298,11 @@ fun GameWaitingRoomView(
     }
 
     fun dispatchDraft() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastSendClickMs < 300L) return
         val clean = draftText.trim()
         if (clean.isEmpty()) return
+        lastSendClickMs = now
         FeedbackManager.playMessageSent()
         onSendMessage(clean, "")
         draftText = ""
@@ -351,7 +359,7 @@ fun GameWaitingRoomView(
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontFamily = morganDisplayFont(),
                             fontWeight = FontWeight.Bold
-                        ),
+                        ).withTabularDigits(),
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -424,7 +432,8 @@ fun GameWaitingRoomView(
                             color = if (isInVoice) colors.secondary else colors.hairline.copy(alpha = 0.7f)
                         ),
                         modifier = Modifier
-                            .height(38.dp)
+                            .heightIn(min = 40.dp)
+                            .minimumInteractiveComponentSize()
                             .testTag("waiting_room_voice_button")
                     ) {
                         Row(
@@ -441,7 +450,8 @@ fun GameWaitingRoomView(
                             Text(
                                 text = if (isInVoice) "Voice On" else "Voice",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (isInVoice) colors.secondary else colors.textPrimary
+                                color = if (isInVoice) colors.secondary else colors.textPrimary,
+                                maxLines = 1
                             )
                         }
                     }
@@ -473,6 +483,37 @@ fun GameWaitingRoomView(
                     }
                 }
 
+                if (houseRuleBadges.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("waiting_room_house_rules_row"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        houseRuleBadges.forEach { badge ->
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(0.9.dp, colors.hairline.copy(alpha = 0.8f))
+                            ) {
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = GeistMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ).withTabularDigits(),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 extraHeaderContent?.invoke()
 
                 // Prominent 4-digit Room Code + Copy + Invite Friend Row
@@ -488,7 +529,7 @@ fun GameWaitingRoomView(
                         modifier = Modifier.weight(1f)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -505,10 +546,10 @@ fun GameWaitingRoomView(
                                 Text(
                                     text = roomCode,
                                     style = MaterialTheme.typography.titleLarge.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = GeistMonoFontFamily,
                                         fontWeight = FontWeight.ExtraBold,
                                         letterSpacing = 5.sp
-                                    ),
+                                    ).withTabularDigits(),
                                     color = colors.accentGold
                                 )
                             }
@@ -520,7 +561,7 @@ fun GameWaitingRoomView(
                                     onCopyCodeFeedback()
                                 },
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(48.dp)
                                     .testTag("waiting_room_copy_code")
                             ) {
                                 Icon(
@@ -861,7 +902,17 @@ fun GameWaitingRoomView(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(messages, key = { it.id }) { msg ->
+                            items(
+                                items = messages,
+                                key = { it.id },
+                                contentType = { msg ->
+                                    when {
+                                        msg.isSystem || msg.senderUid == "system" -> "system"
+                                        msg.stickerId.isNotBlank() -> "sticker"
+                                        else -> "text"
+                                    }
+                                }
+                            ) { msg ->
                                 WaitingRoomChatBubble(
                                     msg = msg,
                                     isMine = msg.senderUid == currentUserId,
@@ -887,7 +938,7 @@ fun GameWaitingRoomView(
                             .fillMaxWidth()
                             .background(colors.surfaceElevated.copy(alpha = 0.7f))
                     ) {
-                        items(KineticStickerPack.all.take(12), key = { it.id }) { sticker ->
+                        items(KineticStickerPack.all.take(12), key = { it.id }, contentType = { "sticker_tile" }) { sticker ->
                             Box(
                                 modifier = Modifier
                                     .size(72.dp)
@@ -945,7 +996,7 @@ fun GameWaitingRoomView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 4.dp),
+                        .padding(start = 6.dp, end = 6.dp, bottom = 6.dp, top = 4.dp),
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -954,7 +1005,7 @@ fun GameWaitingRoomView(
                             FeedbackManager.playUiTap()
                             showStickerTray = !showStickerTray
                         },
-                        modifier = Modifier.size(44.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.EmojiEmotions,
@@ -969,12 +1020,12 @@ fun GameWaitingRoomView(
                         border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.75f)),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 44.dp, max = 96.dp)
+                            .heightIn(min = 48.dp, max = 96.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (draftText.isEmpty()) {
@@ -1008,7 +1059,7 @@ fun GameWaitingRoomView(
                         shape = CircleShape,
                         color = if (draftText.isNotBlank()) colors.primary else colors.surfaceElevated,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("waiting_room_chat_send")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1122,6 +1173,9 @@ fun GameWaitingRoomView(
                     text = if (canStart) "Start Match" else "Need 2+",
                     enabled = canStart,
                     onClick = {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastStartClickMs < 650L) return@MorganPillButton
+                        lastStartClickMs = now
                         FeedbackManager.playUiTap()
                         onStartMatch()
                     },
@@ -1319,7 +1373,7 @@ private fun InteractiveWaitingRosterCard(
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontFamily = morganDisplayFont(),
                         fontWeight = FontWeight.Bold
-                    ),
+                    ).withTabularDigits(),
                     color = colors.textPrimary
                 )
                 Text(
@@ -1452,21 +1506,20 @@ private fun InteractiveWaitingRosterCard(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                if (seat.isHost) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = colors.accentGold.copy(alpha = 0.22f)
-                                    ) {
-                                        Text(
-                                            text = "Host",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.ExtraBold
-                                            ),
-                                            color = colors.accentGold,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                        )
-                                    }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (seat.isHost) colors.accentGold.copy(alpha = 0.22f) else colors.surface,
+                                    border = if (seat.isHost) null else BorderStroke(0.8.dp, colors.hairline.copy(alpha = 0.7f))
+                                ) {
+                                    Text(
+                                        text = if (seat.isHost) "Host" else "Guest",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        ),
+                                        color = if (seat.isHost) colors.accentGold else colors.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
                                 }
                                 if (seat.uid == currentUserId) {
                                     Surface(
@@ -1524,18 +1577,31 @@ private fun InteractiveWaitingRosterCard(
                             }
                         }
 
-                        // Host-only Quick ⇄ Swap button (48dp touch target)
+                        // Host-only Quick ⇄ Swap button (guaranteed 48dp touch target with crisp 34dp chip)
                         if (isHost && seats.size >= 2) {
                             IconButton(
                                 onClick = { onTapSwapIcon(seat) },
                                 modifier = Modifier.testTag("waiting_roster_swap_${seat.uid}")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SwapHoriz,
-                                    contentDescription = "Swap ${seat.displayName}",
-                                    tint = if (isSwapSource) colors.primary else colors.textSecondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSwapSource) colors.primaryContainer else colors.surface)
+                                        .border(
+                                            width = if (isSwapSource) 1.4.dp else 0.9.dp,
+                                            color = if (isSwapSource) colors.primary else colors.hairline.copy(alpha = 0.75f),
+                                            shape = CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SwapHoriz,
+                                        contentDescription = "Swap ${seat.displayName}",
+                                        tint = if (isSwapSource) colors.primary else colors.textPrimary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -1624,9 +1690,20 @@ private fun ChessWaitingSideRoster(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val chessIsNothing = colors.isNothing
+                val whiteSlotAccent = if (chessIsNothing) {
+                    com.example.ui.theme.nothingTokensFor(colors.isDark).inkPrimary
+                } else {
+                    colors.textPrimary
+                }
+                val blackSlotAccent = if (chessIsNothing) {
+                    com.example.ui.theme.nothingTokensFor(colors.isDark).nothingRed
+                } else {
+                    colors.secondary
+                }
                 ChessSideSlotCard(
                     sideLabel = "WHITE",
-                    sideColor = Color(0xFFE8D8C3),
+                    sideColor = whiteSlotAccent,
                     seat = whiteSeat,
                     currentUserId = currentUserId,
                     isInVoice = isInVoice,
@@ -1665,7 +1742,7 @@ private fun ChessWaitingSideRoster(
                 }
                 ChessSideSlotCard(
                     sideLabel = "BLACK",
-                    sideColor = Color(0xFF4AA97C),
+                    sideColor = blackSlotAccent,
                     seat = blackSeat,
                     currentUserId = currentUserId,
                     isInVoice = isInVoice,

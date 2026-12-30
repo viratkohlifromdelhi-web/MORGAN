@@ -26,7 +26,7 @@ val EspressoDangerContainer = Color(0xFF461A1D)
 val EspressoFocus = Color(0xFFFFD096)
 val EspressoTextPrimary = Color(0xFFFBF3E8)
 val EspressoTextSecondary = Color(0xFFC4B6A8)
-val EspressoHairline = Color(0x22F5E8D6)         // Warm cream hairline
+val EspressoHairline = Color(0xFF332924)         // Crisp warm espresso hairline
 
 // --- Rice Paper & Cinnabar (Warm Washi Daylight Mode) ---
 val OatCanvas = Color(0xFFF6EFE2)
@@ -44,8 +44,8 @@ val OatDanger = Color(0xFFA82C28)
 val OatDangerContainer = Color(0xFFFFDDD9)
 val OatFocus = Color(0xFF28558F)
 val OatTextPrimary = Color(0xFF1E1B18)
-val OatTextSecondary = Color(0xFF635A50)
-val OatHairline = Color(0x181E1B18)              // Crisp ink hairline
+val OatTextSecondary = Color(0xFF5A5147)
+val OatHairline = Color(0xFFD5C8B3)              // Crisp warm washi hairline
 
 // --- Golden Valley (Deep Indigo, Lantern Gold & Sapphire Blue) ---
 val CarnivalCanvas = Color(0xFF080E18)
@@ -64,7 +64,7 @@ val CarnivalDangerContainer = Color(0xFF481B27)
 val CarnivalFocus = Color(0xFF8EDCFF)
 val CarnivalTextPrimary = Color(0xFFF4F8FD)
 val CarnivalTextSecondary = Color(0xFFA5BFCF)
-val CarnivalHairline = Color(0x28A7C8E6)         // Subtle moonlit hairline
+val CarnivalHairline = Color(0xFF263B59)         // Crisp moonlit slate hairline
 val CarnivalFeedBackdrop = Color(0xFF071122)
 val CarnivalOutgoingBubble = Color(0xFFF7C968)
 val CarnivalOnOutgoingBubble = Color(0xFF241504)

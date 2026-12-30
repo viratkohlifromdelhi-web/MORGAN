@@ -469,7 +469,11 @@ object SnakesLaddersDiceEngine {
                     tracker.overshootStreakByUid[rollerUid] = 0
                     tracker.lockedAtZeroStreakByUid[rollerUid] = 0
                 }
-                SnakesEventType.LADDER, SnakesEventType.BUMP -> {
+                SnakesEventType.LADDER,
+                SnakesEventType.BUMP,
+                SnakesEventType.BOOST,
+                SnakesEventType.SHIELD_PICKUP,
+                SnakesEventType.SHIELD_BLOCK -> {
                     tracker.quietGlobalTurns = 0
                     tracker.overshootStreakByUid[rollerUid] = 0
                     tracker.lockedAtZeroStreakByUid[rollerUid] = 0

@@ -49,15 +49,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FeedbackManager
 import com.example.data.MorganChatTheme
-import com.example.ui.theme.NothingLightTokens
+import com.example.data.SurfaceStyle
+import com.example.data.TextureIntensity
+import com.example.ui.theme.LocalAppearanceStudioPrefs
+import com.example.ui.theme.NothingTextStyles
 import com.example.ui.theme.buildChatColors
 import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.morganDisplayFont
+import com.example.ui.theme.morganSurfaceTexture
+import com.example.ui.theme.nothingTokensFor
 import com.example.ui.theme.resolveContrastForeground
 
 /**
  * Visual 2-column Chat Theme gallery bottom sheet with live miniature previews of each theme's
- * header bar, animated procedural wallpaper, incoming/outgoing bubbles, read tick, and composer bar.
+ * header bar, animated procedural wallpaper, texture pairing, incoming/outgoing bubbles, read tick,
+ * and composer bar.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -66,35 +72,29 @@ fun ChatThemePickerSheet(
     onSelectTheme: (MorganChatTheme) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val studio = LocalAppearanceStudioPrefs.current
     val activeColors = remember(currentTheme) { buildChatColors(currentTheme) }
     val isLight = currentTheme.isLight
     val isNothing = activeColors.isNothing
+    val tokens = nothingTokensFor(!isLight, studio.accentMode)
     val sheetBg = when {
-        isNothing && isLight -> NothingLightTokens.bgBase
-        isNothing -> Color(0xFF060607)
-        isLight -> Color(0xFFFAF6F0)
+        isNothing -> tokens.surfaceLow
+        isLight -> activeColors.opaqueBarBg
         else -> activeColors.opaqueBarBg
     }
-    val textPrimary = when {
-        isNothing && isLight -> NothingLightTokens.inkPrimary
-        isLight -> Color(0xFF1D1916)
-        else -> Color(0xFFF5F6F8)
-    }
+    val textPrimary = if (isNothing) tokens.inkPrimary else if (isLight) Color(0xFF1D1916) else Color(0xFFF5F6F8)
     val textMuted = when {
-        isNothing && isLight -> NothingLightTokens.inkSecondary
+        isNothing -> tokens.inkTertiary
         isLight -> Color(0xFF6B625A)
-        isNothing -> Color(0xFF9A9AA0)
         else -> Color(0xFF9EA5B4)
     }
     val pillBg = when {
-        isNothing && isLight -> NothingLightTokens.surfaceCard
-        isNothing -> Color(0xFF151518)
+        isNothing -> tokens.surfaceElevated
         isLight -> Color.Black.copy(alpha = 0.06f)
         else -> Color.White.copy(alpha = 0.08f)
     }
     val pillBorder = when {
-        isNothing && isLight -> NothingLightTokens.hairline
-        isNothing -> Color(0xFF2C2C32)
+        isNothing -> tokens.hairline
         isLight -> Color.Black.copy(alpha = 0.08f)
         else -> Color.White.copy(alpha = 0.10f)
     }
@@ -206,7 +206,8 @@ fun ChatThemePickerSheet(
             ) {
                 items(
                     items = MorganChatTheme.entries,
-                    key = { it.name }
+                    key = { it.name },
+                    contentType = { "chat_theme_card" }
                 ) { option ->
                     ThemeGalleryCard(
                         option = option,
@@ -234,13 +235,32 @@ private fun ThemeGalleryCard(
     isParentNothing: Boolean,
     onClick: () -> Unit
 ) {
+    val studio = LocalAppearanceStudioPrefs.current
     val palette = remember(option) { buildChatColors(option) }
+    val optionTokens = nothingTokensFor(!option.isLight, studio.accentMode)
+    val pairedSurfaceStyle = remember(option, studio.surfaceStyle) {
+        when (option) {
+            MorganChatTheme.NOTHING, MorganChatTheme.NOTHING_LIGHT -> studio.surfaceStyle
+            MorganChatTheme.MATCHA_PAPER, MorganChatTheme.OAT_LIGHT -> SurfaceStyle.HARDWARE_GRID
+            else -> if (studio.surfaceStyle == SurfaceStyle.LUCENT_FROSTED) {
+                SurfaceStyle.LUCENT_FROSTED
+            } else {
+                SurfaceStyle.OLED_MATTE
+            }
+        }
+    }
+    val pairedTexture = remember(option, studio.textureIntensity) {
+        when (option) {
+            MorganChatTheme.NOTHING, MorganChatTheme.NOTHING_LIGHT -> studio.textureIntensity
+            MorganChatTheme.MATCHA_PAPER, MorganChatTheme.OAT_LIGHT, MorganChatTheme.AMBER_VINYL -> TextureIntensity.TACTILE
+            else -> if (studio.textureIntensity == TextureIntensity.OFF) TextureIntensity.OFF else TextureIntensity.SUBTLE
+        }
+    }
     val borderColor = when {
         isSelected -> palette.displayAccent
-        palette.isNothing && option.isLight -> NothingLightTokens.hairline
-        palette.isNothing -> Color(0xFF2E2E34)
-        option.isLight -> Color.Black.copy(alpha = 0.12f)
-        else -> Color.White.copy(alpha = 0.12f)
+        palette.isNothing -> optionTokens.hairline
+        option.isLight -> palette.hairlineBorder
+        else -> palette.hairlineBorder
     }
     val shape = RoundedCornerShape(if (palette.isNothing) 14.dp else 18.dp)
 
@@ -259,7 +279,16 @@ private fun ThemeGalleryCard(
                 .fillMaxWidth()
                 .height(152.dp)
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .morganSurfaceTexture(
+                        textureIntensity = pairedTexture,
+                        surfaceStyle = pairedSurfaceStyle,
+                        isDark = !option.isLight,
+                        accentColor = palette.displayAccent
+                    )
+            ) {
                 ChatThemeWallpaper(
                     chatTheme = option,
                     compactPreview = true,
@@ -344,12 +373,9 @@ private fun ThemeGalleryCard(
                         color = palette.incomingBubble,
                         border = BorderStroke(
                             0.6.dp,
-                            when {
-                                palette.isNothing && option.isLight -> NothingLightTokens.hairline
-                                palette.isNothing -> Color(0xFF2C2C32)
-                                option.isLight -> Color.Black.copy(alpha = 0.08f)
-                                else -> Color.White.copy(alpha = 0.09f)
-                            }
+                            if (palette.isNothing) optionTokens.hairline
+                            else if (option.isLight) Color.Black.copy(alpha = 0.08f)
+                            else Color.White.copy(alpha = 0.09f)
                         ),
                         modifier = Modifier
                             .align(Alignment.Start)
@@ -501,7 +527,11 @@ private fun ThemeGalleryCard(
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                     fontSize = 13.sp
                 ),
-                color = if (isSelected) palette.displayAccent else titleColor,
+                color = if (isSelected) {
+                    if (palette.isNothing) optionTokens.nothingRedText else palette.displayAccent
+                } else {
+                    titleColor
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
@@ -510,6 +540,7 @@ private fun ThemeGalleryCard(
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = "· Default",
+                    style = NothingTextStyles.MonoTimestamp,
                     fontSize = 10.sp,
                     color = subtitleColor
                 )

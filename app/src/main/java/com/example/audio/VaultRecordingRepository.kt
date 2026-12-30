@@ -3,9 +3,12 @@ package com.example.audio
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.StatFs
 import android.util.Log
 import com.example.data.FirebaseProvider
+import com.example.data.MediaFileCache
 import com.example.data.MediaStorageService
+import com.example.data.MorganHttpClient
 import com.example.data.SharedMusicRepository
 import com.example.history.MatchHistoryRepository
 import com.google.firebase.firestore.Query
@@ -14,25 +17,33 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Local-first Music Vault Game Recordings repository.
  *
- * - Saving a game recording stores the audio file permanently inside
- *   `filesDir/music_vault_recordings/` and indexes it atomically in `manifest.json`.
- * - ZERO server upload is performed when saving a recording to the Music Vault.
- * - `observeRecordings()` reactively emits local recordings immediately (even offline or
- *   signed out) and merges any legacy remote Firestore `vaultRecordings` read-only.
+ * - Saving a game recording stores the primary copy durably inside
+ *   `filesDir/music_vault_recordings/` (never `cacheDir`), extracts real audio metadata via
+ *   [MediaMetadataRetriever] (with `.release()` in `finally`), and indexes it atomically via
+ *   temp-file + `renameTo` in `manifest.json` with full [RecordingSyncState] tracking.
+ * - Optional scoped-storage device copy export is delegated to [MediaStoreAudioExporter].
+ * - `observeRecordings()` emits local recordings immediately (even offline or signed out)
+ *   and merges remote Firestore `vaultRecordings` by `recordingId`.
+ * - Missing local files downgrade gracefully to `CLOUD_ONLY` when a remote URL exists, or
+ *   prune cleanly when purely local.
  */
 object VaultRecordingRepository {
     private const val TAG = "VaultRecordingRepo"
@@ -40,10 +51,21 @@ object VaultRecordingRepository {
     const val LOCAL_STORAGE_PROVIDER = VaultRecordingItem.LOCAL_STORAGE_PROVIDER
     const val LOCAL_DIR_NAME = "music_vault_recordings"
     const val MANIFEST_FILE_NAME = "manifest.json"
+    const val FAVORITES_FILE_NAME = "favorites.json"
+    const val MIN_RECORDING_BYTES = 1024L
+    private const val STREAM_BUFFER_BYTES = 8 * 1024
     private const val MAX_TITLE_LEN = 120
     private val ALLOWED_EXTENSIONS = setOf("m4a", "aac", "wav", "mp4", "mp3", "ogg", "flac")
 
     private val storageService by lazy { MediaStorageService() }
+    private val downloadClient by lazy {
+        MorganHttpClient.base.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
     private val manifestLock = Any()
     private val localLoaded = AtomicBoolean(false)
 
@@ -54,6 +76,8 @@ object VaultRecordingRepository {
     private var loadedVaultDirPath: String? = null
 
     private val _localRecordings = MutableStateFlow<List<VaultRecordingItem>>(emptyList())
+    private val _favoriteIds = MutableStateFlow<Set<String>>(emptySet())
+    val favoriteIds: StateFlow<Set<String>> = _favoriteIds.asStateFlow()
 
     @Volatile
     private var cachedRemoteRecordings: List<VaultRecordingItem> = emptyList()
@@ -77,6 +101,17 @@ object VaultRecordingRepository {
         }
     }
 
+    /**
+     * Re-runs local file integrity checks (e.g., when opening the Music Vault tab) so any
+     * externally deleted files downgrade gracefully to `CLOUD_ONLY` without crashing.
+     */
+    suspend fun verifyIntegrity(context: Context): List<VaultRecordingItem> =
+        withContext(Dispatchers.IO) {
+            val ctx = context.applicationContext
+            appContext = ctx
+            reloadLocalManifestFromDir(vaultDir(ctx))
+        }
+
     fun getLastCached(): List<VaultRecordingItem> = cachedRecordings
 
     fun listLocalRecordings(context: Context): List<VaultRecordingItem> {
@@ -92,8 +127,8 @@ object VaultRecordingRepository {
     }
 
     /**
-     * Saves a recorded audio file STRICTLY LOCALLY inside the Music Vault directory and
-     * updates the atomic local manifest. Never uploads audio or writes to any server.
+     * Saves a recorded audio file durably inside the app-owned Music Vault directory and
+     * updates the atomic local manifest. Optionally streams a copy to device MediaStore.
      */
     suspend fun saveLocalRecording(
         context: Context,
@@ -102,7 +137,8 @@ object VaultRecordingRepository {
         recorderUsername: String,
         recorderPhotoUrl: String = "",
         linkToMatch: Boolean = false,
-        recordingId: String? = null
+        recordingId: String? = null,
+        exportToDevice: Boolean = false
     ): Result<VaultRecordingItem> = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         init(appCtx)
@@ -110,7 +146,7 @@ object VaultRecordingRepository {
         val currentUid = runCatching {
             FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
         }.getOrDefault("")
-        saveLocalRecordingToDir(
+        val saveResult = saveLocalRecordingToDir(
             dir = dir,
             pending = pending,
             editedTitle = editedTitle,
@@ -120,8 +156,19 @@ object VaultRecordingRepository {
             recorderUid = currentUid,
             recordingId = recordingId,
             waitForFlush = true,
-            durationResolver = { file -> probeAudioDurationMs(file) }
+            durationResolver = { file -> probeAudioDurationMs(file) },
+            metadataResolver = { file -> extractAudioMetadata(file) },
+            minFileBytes = MIN_RECORDING_BYTES
         )
+        if (exportToDevice && saveResult.isSuccess) {
+            val saved = saveResult.getOrThrow()
+            val exportRes = exportRecordingToDevice(appCtx, saved)
+            if (exportRes.isSuccess) {
+                val uri = exportRes.getOrThrow()
+                return@withContext Result.success(saved.copy(mediaStoreUri = uri))
+            }
+        }
+        saveResult
     }
 
     /**
@@ -152,7 +199,9 @@ object VaultRecordingRepository {
             recorderUid = currentUid,
             recordingId = null,
             waitForFlush = false,
-            durationResolver = { file -> probeAudioDurationMs(file) }
+            durationResolver = { file -> probeAudioDurationMs(file) },
+            metadataResolver = { file -> extractAudioMetadata(file) },
+            minFileBytes = 1L
         )
     }
 
@@ -166,19 +215,25 @@ object VaultRecordingRepository {
         recorderUid: String = "",
         recordingId: String? = null,
         waitForFlush: Boolean = false,
-        durationResolver: ((File) -> Long)? = null
+        durationResolver: ((File) -> Long)? = null,
+        metadataResolver: ((File) -> VaultAudioMetadata)? = null,
+        minFileBytes: Long = 1L
     ): Result<VaultRecordingItem> = runCatching {
         dir.mkdirs()
         val sourceFile = File(pending.localFilePath)
-        if (waitForFlush && (!sourceFile.exists() || sourceFile.length() <= 0L)) {
+        if (waitForFlush && (!sourceFile.exists() || sourceFile.length() <= minFileBytes)) {
             // Agora CHANNEL_MIX flushes its AAC trailer asynchronously after stopAudioRecording().
             val deadline = System.currentTimeMillis() + 600L
-            while (System.currentTimeMillis() < deadline && (!sourceFile.exists() || sourceFile.length() <= 0L)) {
+            while (System.currentTimeMillis() < deadline && (!sourceFile.exists() || sourceFile.length() <= minFileBytes)) {
                 runCatching { Thread.sleep(100L) }
             }
         }
+        val threshold = minFileBytes.coerceAtLeast(0L)
         if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
             throw IllegalStateException("Recording file is empty or missing.")
+        }
+        if (threshold > 1L && sourceFile.length() <= threshold) {
+            throw IllegalStateException("Recording file is too small or corrupted (${sourceFile.length()} bytes).")
         }
 
         val cleanId = recordingId?.trim()?.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -195,12 +250,17 @@ object VaultRecordingRepository {
             try {
                 FileInputStream(sourceFile).use { input ->
                     FileOutputStream(tmpDest).use { output ->
-                        input.copyTo(output, bufferSize = 64 * 1024)
+                        val buffer = ByteArray(STREAM_BUFFER_BYTES)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
                         output.flush()
                         runCatching { output.fd.sync() }
                     }
                 }
-                if (!tmpDest.exists() || tmpDest.length() <= 0L) {
+                if (!tmpDest.exists() || tmpDest.length() <= 0L || (threshold > 1L && tmpDest.length() <= threshold)) {
                     throw IllegalStateException("Failed to copy recording into local Music Vault.")
                 }
                 if (destFile.exists()) destFile.delete()
@@ -218,11 +278,25 @@ object VaultRecordingRepository {
             throw IllegalStateException("Saved local recording file is empty.")
         }
 
+        val probedMeta = metadataResolver?.let { resolver ->
+            runCatching { resolver(destFile) }.getOrNull()
+        } ?: VaultAudioMetadata()
+
         val resolvedDurationMs = when {
             pending.durationMs > 0L -> pending.durationMs
+            probedMeta.durationMs > 0L -> probedMeta.durationMs
             durationResolver != null -> runCatching { durationResolver(destFile) }.getOrDefault(0L).coerceAtLeast(0L)
             else -> 0L
         }
+        val resolvedBitrate = probedMeta.bitrateKbps.takeIf { it > 0 }
+            ?: pending.bitrateKbps.takeIf { it > 0 }
+            ?: pending.quality.bitrateKbps
+        val resolvedSampleRate = probedMeta.sampleRateHz.takeIf { it > 0 }
+            ?: pending.sampleRateHz.takeIf { it > 0 }
+            ?: pending.quality.sampleRateHz
+        val resolvedMime = probedMeta.mimeType.takeIf { it.startsWith("audio/") }
+            ?: pending.mimeType.ifBlank { pending.quality.mimeType }
+
         val cleanTitle = editedTitle.trim().take(MAX_TITLE_LEN)
             .ifBlank { pending.suggestedTitle.trim().take(MAX_TITLE_LEN) }
             .ifBlank { "Game Recording" }
@@ -235,12 +309,12 @@ object VaultRecordingRepository {
             matchId = if (linkToMatch) pending.matchId.trim() else "",
             captureMode = pending.captureMode.wire,
             qualityLabel = pending.quality.badge,
-            mimeType = pending.mimeType.ifBlank { pending.quality.mimeType },
+            mimeType = resolvedMime,
             fileExtension = ext,
             durationMs = resolvedDurationMs,
             fileSizeBytes = destFile.length(),
-            bitrateKbps = pending.quality.bitrateKbps,
-            sampleRateHz = pending.quality.sampleRateHz,
+            bitrateKbps = resolvedBitrate,
+            sampleRateHz = resolvedSampleRate,
             audioUrl = toFileUriString(destFile),
             storageProvider = LOCAL_STORAGE_PROVIDER,
             storagePath = destFile.absolutePath,
@@ -249,7 +323,9 @@ object VaultRecordingRepository {
             recordedByPhotoUrl = recorderPhotoUrl,
             participantNames = pending.participantNames.filter { it.isNotBlank() }.distinct(),
             createdAtMs = pending.recordedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
-            uploadStatus = "READY"
+            uploadStatus = "READY",
+            syncState = RecordingSyncState.LOCAL_ONLY.wire,
+            localFilePath = destFile.absolutePath
         )
 
         synchronized(manifestLock) {
@@ -272,7 +348,11 @@ object VaultRecordingRepository {
 
     internal fun reloadLocalManifestFromDir(dir: File): List<VaultRecordingItem> {
         synchronized(manifestLock) {
-            val loaded = readManifestEntriesLocked(dir)
+            val favs = readFavoriteIdsLocked(dir)
+            _favoriteIds.value = favs
+            val loaded = readManifestEntriesLocked(dir).map { item ->
+                if (item.id in favs && !item.isFavorite) item.copy(isFavorite = true) else item
+            }
             publishLocalListLocked(dir, loaded)
             return loaded
         }
@@ -308,8 +388,11 @@ object VaultRecordingRepository {
             awaitClose { runCatching { reg.remove() } }
         }
 
-        return combine(_localRecordings, remoteFlow) { local, remote ->
-            val merged = mergeRecordings(local, remote)
+        return combine(_localRecordings, remoteFlow, _favoriteIds) { local, remote, favs ->
+            val merged = mergeRecordings(local, remote).map { item ->
+                val fav = item.isFavorite || item.id in favs
+                if (fav != item.isFavorite) item.copy(isFavorite = fav) else item
+            }
             cachedRecordings = merged
             merged
         }
@@ -362,6 +445,16 @@ object VaultRecordingRepository {
                 val dir = appContext?.let { vaultDir(it) }
                 if (dir != null && _localRecordings.value.any { it.id == cleanId }) {
                     renameLocalRecordingInDir(dir, cleanId, cleanTitle).getOrThrow()
+                    // Keep cloud metadata aligned when synced (best-effort).
+                    if (_localRecordings.value.firstOrNull { it.id == cleanId }?.hasRemoteCopy == true) {
+                        runCatching {
+                            FirebaseProvider.getFirestore().getOrNull()
+                                ?.collection(COLLECTION_VAULT_RECORDINGS)
+                                ?.document(cleanId)
+                                ?.update("title", cleanTitle)
+                                ?.await()
+                        }
+                    }
                     return@runCatching
                 }
                 val firestore = FirebaseProvider.getFirestore().getOrThrow()
@@ -398,39 +491,266 @@ object VaultRecordingRepository {
         }
 
     fun canManage(item: VaultRecordingItem, currentUid: String): Boolean =
-        item.isLocal || (currentUid.isNotBlank() &&
+        item.isLocal || item.hasLocalCopy || (currentUid.isNotBlank() &&
             (item.recordedByUid == currentUid || SharedMusicRepository.isVaultAdmin(currentUid)))
 
-    suspend fun deleteRecording(item: VaultRecordingItem): Result<Unit> =
+    suspend fun toggleFavorite(context: Context, recordingId: String): Boolean =
         withContext(Dispatchers.IO) {
-            runCatching {
-                if (item.isLocal) {
-                    val dir = appContext?.let { vaultDir(it) }
-                        ?: resolveLocalFile(item)?.parentFile
-                        ?: throw IllegalStateException("Local Music Vault storage is unavailable.")
-                    runCatching { VaultRecordingPlayer.stopIfPlaying(item.id) }
-                    deleteLocalRecordingInDir(dir, item).getOrThrow()
-                    return@runCatching
-                }
-                val authUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
-                if (!canManage(item, authUid)) {
-                    throw SecurityException("Only the recorder or Admin can delete this recording.")
-                }
-                val firestore = FirebaseProvider.getFirestore().getOrThrow()
-                firestore.collection(COLLECTION_VAULT_RECORDINGS)
-                    .document(item.id)
-                    .delete()
-                    .await()
-                if (item.storageProvider.equals("b2", ignoreCase = true) && item.storagePath.isNotBlank()) {
-                    runCatching {
-                        storageService.deleteVaultTrackFromBackblaze(item.storagePath, item.audioUrl)
-                    }
-                }
-                cachedRemoteRecordings = cachedRemoteRecordings.filterNot { it.id == item.id }
-                cachedRecordings = mergeRecordings(_localRecordings.value, cachedRemoteRecordings)
-                Unit
-            }
+            val appCtx = context.applicationContext
+            init(appCtx)
+            toggleFavoriteInDir(vaultDir(appCtx), recordingId)
         }
+
+    internal fun toggleFavoriteInDir(dir: File, recordingId: String): Boolean {
+        val cleanId = recordingId.trim()
+        if (cleanId.isBlank()) return false
+        synchronized(manifestLock) {
+            val currentFavs = readFavoriteIdsLocked(dir).toMutableSet()
+            val nowFav = if (cleanId in currentFavs) {
+                currentFavs.remove(cleanId)
+                false
+            } else {
+                currentFavs.add(cleanId)
+                true
+            }
+            writeFavoriteIdsLocked(dir, currentFavs)
+            _favoriteIds.value = currentFavs
+            val entries = readManifestEntriesLocked(dir)
+            if (entries.any { it.id == cleanId }) {
+                val updated = entries.map { item ->
+                    if (item.id == cleanId) item.copy(isFavorite = nowFav) else item
+                }
+                writeManifestEntriesLocked(dir, updated)
+                publishLocalListLocked(dir, updated)
+            } else {
+                cachedRecordings = cachedRecordings.map {
+                    if (it.id == cleanId) it.copy(isFavorite = nowFav) else it
+                }
+            }
+            return nowFav
+        }
+    }
+
+    suspend fun exportRecordingToDevice(context: Context, item: VaultRecordingItem): Result<String> =
+        withContext(Dispatchers.IO) {
+            val appCtx = context.applicationContext
+            init(appCtx)
+            val localFile = resolveLocalFile(item)?.takeIf { it.exists() && it.length() > 0L }
+                ?: return@withContext Result.failure(IllegalStateException("Local recording file is missing."))
+            val exportRes = MediaStoreAudioExporter.exportToDevice(
+                context = appCtx,
+                sourceFile = localFile,
+                title = item.title,
+                extension = item.fileExtension,
+                mimeType = item.mimeType,
+                durationMs = item.durationMs,
+                recorderUsername = item.recordedByUsername
+            )
+            exportRes.onSuccess { uri ->
+                updateManifestEntryInDir(
+                    dir = vaultDir(appCtx),
+                    recordingId = item.id
+                ) { it.copy(mediaStoreUri = uri) }
+            }
+            exportRes
+        }
+
+    suspend fun downloadCloudRecording(
+        context: Context,
+        item: VaultRecordingItem,
+        onProgress: (Int) -> Unit = {}
+    ): Result<VaultRecordingItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val appCtx = context.applicationContext
+            init(appCtx)
+            val url = item.effectiveRemoteUrl
+            if (url.isBlank()) {
+                throw IllegalStateException("No cloud backup URL available for this recording.")
+            }
+            val dir = vaultDir(appCtx)
+            val ext = item.fileExtension.trim().lowercase(Locale.US).removePrefix(".")
+                .takeIf { it in ALLOWED_EXTENSIONS } ?: "m4a"
+            val destFile = File(dir, "${item.id}.$ext")
+            val tmpFile = File(dir, "${item.id}.$ext.dl.tmp")
+            val req = Request.Builder().url(url).build()
+            downloadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Download failed (HTTP ${resp.code}).")
+                }
+                val body = resp.body ?: throw IllegalStateException("Empty download response.")
+                val total = body.contentLength()
+                var written = 0L
+                var lastPct = -1
+                try {
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buffer = ByteArray(STREAM_BUFFER_BYTES)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                written += read
+                                if (total > 0L) {
+                                    val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct) {
+                                        lastPct = pct
+                                        onProgress(pct)
+                                    }
+                                }
+                            }
+                            output.flush()
+                            runCatching { output.fd.sync() }
+                        }
+                    }
+                    if (!tmpFile.exists() || tmpFile.length() <= 0L) {
+                        throw IllegalStateException("Downloaded file was empty.")
+                    }
+                    if (destFile.exists()) destFile.delete()
+                    if (!tmpFile.renameTo(destFile)) {
+                        tmpFile.copyTo(destFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                } catch (err: Throwable) {
+                    runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                    throw err
+                }
+            }
+
+            val meta = extractAudioMetadata(destFile)
+            val synced = item.copy(
+                audioUrl = toFileUriString(destFile),
+                storageProvider = LOCAL_STORAGE_PROVIDER,
+                storagePath = destFile.absolutePath,
+                localFilePath = destFile.absolutePath,
+                remoteUrl = url,
+                storageKey = item.storageKey.ifBlank { item.storagePath.takeUnless { it.startsWith("/") }.orEmpty() },
+                fileSizeBytes = destFile.length(),
+                durationMs = meta.durationMs.takeIf { it > 0L } ?: item.durationMs,
+                bitrateKbps = meta.bitrateKbps.takeIf { it > 0 } ?: item.bitrateKbps,
+                sampleRateHz = meta.sampleRateHz.takeIf { it > 0 } ?: item.sampleRateHz,
+                mimeType = meta.mimeType.takeIf { it.startsWith("audio/") } ?: item.mimeType,
+                syncState = RecordingSyncState.SYNCED.wire,
+                uploadStatus = "READY",
+                uploadProgress = 100,
+                errorMessage = ""
+            )
+            synchronized(manifestLock) {
+                val existing = readManifestEntriesLocked(dir).filterNot { it.id == synced.id }
+                val updated = (listOf(synced) + existing).sortedByDescending { it.createdAtMs }
+                writeManifestEntriesLocked(dir, updated)
+                publishLocalListLocked(dir, updated)
+            }
+            synced
+        }
+    }
+
+    /**
+     * Disabled by policy: game recordings are strictly **device-only** and never uploaded to
+     * Backblaze, Supabase, or any server. Existing callers safely receive a failure while the
+     * local file remains intact and playable inside the Music Vault.
+     */
+    suspend fun uploadRecordingToCloud(
+        context: Context,
+        item: VaultRecordingItem,
+        onProgress: (Int) -> Unit = {}
+    ): Result<VaultRecordingItem> = withContext(Dispatchers.IO) {
+        init(context.applicationContext)
+        Result.failure(
+            UnsupportedOperationException("Recordings are saved strictly on this device — server upload is disabled.")
+        )
+    }
+
+    /**
+     * Disabled by policy: game recordings stay strictly on device (returns `0 to 0`).
+     */
+    suspend fun uploadAllPending(context: Context): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        init(context.applicationContext)
+        0 to 0
+    }
+
+    internal fun markSyncStateInDir(
+        dir: File,
+        recordingId: String,
+        syncState: RecordingSyncState,
+        uploadProgress: Int = 0,
+        remoteUrl: String? = null,
+        storageKey: String? = null,
+        mediaStoreUri: String? = null,
+        errorMessage: String? = null
+    ) {
+        val uploadStatus = when (syncState) {
+            RecordingSyncState.UPLOADING -> "UPLOADING"
+            RecordingSyncState.UPLOAD_FAILED -> "FAILED"
+            else -> "READY"
+        }
+        updateManifestEntryInDir(dir, recordingId) { current ->
+            current.copy(
+                syncState = syncState.wire,
+                uploadStatus = uploadStatus,
+                uploadProgress = uploadProgress.coerceIn(0, 100),
+                remoteUrl = remoteUrl ?: current.remoteUrl,
+                storageKey = storageKey ?: current.storageKey,
+                mediaStoreUri = mediaStoreUri ?: current.mediaStoreUri,
+                errorMessage = errorMessage ?: current.errorMessage
+            )
+        }
+    }
+
+    private fun updateManifestEntryInDir(
+        dir: File,
+        recordingId: String,
+        transform: (VaultRecordingItem) -> VaultRecordingItem
+    ) {
+        synchronized(manifestLock) {
+            val entries = readManifestEntriesLocked(dir)
+            if (entries.none { it.id == recordingId }) return
+            val updated = entries.map { item ->
+                if (item.id == recordingId) transform(item) else item
+            }
+            writeManifestEntriesLocked(dir, updated)
+            publishLocalListLocked(dir, updated)
+        }
+    }
+
+    suspend fun deleteRecording(
+        item: VaultRecordingItem,
+        deleteDeviceCopy: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val ctx = appContext
+            if (item.isLocal || item.hasLocalCopy) {
+                val dir = ctx?.let { vaultDir(it) }
+                    ?: resolveLocalFile(item)?.parentFile
+                    ?: throw IllegalStateException("Local Music Vault storage is unavailable.")
+                runCatching { VaultRecordingPlayer.stopIfPlaying(item.id) }
+                deleteLocalRecordingInDir(dir, item).getOrThrow()
+                if (deleteDeviceCopy && ctx != null && item.mediaStoreUri.isNotBlank()) {
+                    MediaStoreAudioExporter.deleteExportedCopy(ctx, item.mediaStoreUri)
+                }
+                return@runCatching
+            }
+            val authUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
+            if (!canManage(item, authUid)) {
+                throw SecurityException("Only the recorder or Admin can delete this recording.")
+            }
+            val firestore = FirebaseProvider.getFirestore().getOrThrow()
+            firestore.collection(COLLECTION_VAULT_RECORDINGS)
+                .document(item.id)
+                .delete()
+                .await()
+            if (item.storageProvider.equals("b2", ignoreCase = true) && item.storagePath.isNotBlank()) {
+                runCatching {
+                    storageService.deleteVaultTrackFromBackblaze(item.storagePath, item.effectiveRemoteUrl.ifBlank { item.audioUrl })
+                }
+            }
+            if (deleteDeviceCopy && ctx != null && item.mediaStoreUri.isNotBlank()) {
+                MediaStoreAudioExporter.deleteExportedCopy(ctx, item.mediaStoreUri)
+            }
+            cachedRemoteRecordings = cachedRemoteRecordings.filterNot { it.id == item.id }
+            cachedRecordings = mergeRecordings(_localRecordings.value, cachedRemoteRecordings)
+            Unit
+        }
+    }
 
     internal fun deleteLocalRecordingInDir(dir: File, item: VaultRecordingItem): Result<Unit> =
         runCatching {
@@ -444,6 +764,60 @@ object VaultRecordingRepository {
             }
         }
 
+    fun computeStorageSummary(context: Context): VaultStorageSummary {
+        val appCtx = context.applicationContext
+        init(appCtx)
+        val localItems = _localRecordings.value
+        val onDevice = localItems.filter { it.hasLocalCopy }
+        val localBytes = onDevice.sumOf { it.fileSizeBytes.coerceAtLeast(0L) }
+        val freeBytes = runCatching {
+            val stat = StatFs(vaultDir(appCtx).absolutePath)
+            stat.availableBlocksLong * stat.blockSizeLong
+        }.getOrDefault(0L)
+        val cacheBytes = dirSizeBytes(File(appCtx.cacheDir, "music_cache")) +
+            dirSizeBytes(File(appCtx.cacheDir, "vault_recordings_cache")) +
+            dirSizeBytes(MediaFileCache.cacheDirectory(appCtx))
+        return VaultStorageSummary(
+            localClipCount = onDevice.size,
+            localTotalBytes = localBytes,
+            freeSpaceBytes = freeBytes,
+            cacheBytes = cacheBytes,
+            pendingUploadCount = 0
+        )
+    }
+
+    /**
+     * Safely deletes disposable stream caches ONLY — never touches `filesDir/music_vault_recordings/`.
+     */
+    suspend fun clearCachedStreamFiles(context: Context): Long = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        var cleared = 0L
+        val safeCacheDirs = listOf(
+            File(appCtx.cacheDir, "music_cache"),
+            File(appCtx.cacheDir, "vault_recordings_cache"),
+            MediaFileCache.cacheDirectory(appCtx)
+        )
+        for (dir in safeCacheDirs) {
+            if (!dir.exists()) continue
+            dir.walkBottomUp().forEach { f ->
+                if (f.isFile) {
+                    val len = f.length()
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        cleared += len
+                    }
+                }
+            }
+        }
+        cleared
+    }
+
+    private fun dirSizeBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        return runCatching {
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+    }
+
     internal fun toFileUriString(file: File): String {
         val raw = file.toURI().toString()
         return if (raw.startsWith("file:/") && !raw.startsWith("file:///")) {
@@ -454,6 +828,10 @@ object VaultRecordingRepository {
     }
 
     internal fun resolveLocalFile(item: VaultRecordingItem): File? {
+        if (item.localFilePath.isNotBlank()) {
+            val f = File(item.localFilePath)
+            if (f.isAbsolute) return f
+        }
         if (item.storagePath.isNotBlank()) {
             val f = File(item.storagePath)
             if (f.isAbsolute) return f
@@ -474,10 +852,46 @@ object VaultRecordingRepository {
     ): List<VaultRecordingItem> {
         val byId = LinkedHashMap<String, VaultRecordingItem>(remote.size + local.size)
         for (item in remote) {
-            if (item.id.isNotBlank()) byId[item.id] = item
+            if (item.id.isNotBlank()) {
+                val remoteUrl = item.effectiveRemoteUrl
+                val normalizedSyncState = when {
+                    item.syncState.isBlank() -> RecordingSyncState.CLOUD_ONLY.wire
+                    !item.hasLocalCopy && item.syncStateEnum == RecordingSyncState.LOCAL_ONLY ->
+                        RecordingSyncState.CLOUD_ONLY.wire
+                    else -> item.syncState
+                }
+                val normalized = item.copy(
+                    remoteUrl = remoteUrl,
+                    syncState = normalizedSyncState
+                )
+                byId[item.id] = normalized
+            }
         }
-        for (item in local) {
-            if (item.id.isNotBlank()) byId[item.id] = item
+        for (localItem in local) {
+            if (localItem.id.isBlank()) continue
+            val existingRemote = byId[localItem.id]
+            if (existingRemote == null) {
+                byId[localItem.id] = localItem
+            } else {
+                val combinedRemoteUrl = localItem.effectiveRemoteUrl.ifBlank { existingRemote.effectiveRemoteUrl }
+                val combinedStorageKey = localItem.storageKey
+                    .ifBlank { existingRemote.storageKey }
+                    .ifBlank { existingRemote.storagePath.takeUnless { it.startsWith("/") }.orEmpty() }
+                val localStillExists = localItem.hasLocalCopy && localItem.syncStateEnum != RecordingSyncState.CLOUD_ONLY
+                val nextSyncState = when {
+                    localStillExists && localItem.syncStateEnum == RecordingSyncState.UPLOADING -> RecordingSyncState.UPLOADING
+                    localStillExists && combinedRemoteUrl.isNotBlank() -> RecordingSyncState.SYNCED
+                    localStillExists -> localItem.syncStateEnum
+                    else -> RecordingSyncState.CLOUD_ONLY
+                }
+                byId[localItem.id] = localItem.copy(
+                    remoteUrl = combinedRemoteUrl,
+                    storageKey = combinedStorageKey,
+                    syncState = nextSyncState.wire,
+                    isFavorite = localItem.isFavorite || existingRemote.isFavorite,
+                    audioUrl = if (localStillExists) localItem.audioUrl else combinedRemoteUrl.ifBlank { localItem.audioUrl }
+                )
+            }
         }
         return byId.values.sortedWith(
             compareByDescending<VaultRecordingItem> { it.createdAtMs }
@@ -503,22 +917,61 @@ object VaultRecordingRepository {
             runCatching { Log.w(TAG, "Failed parsing local recordings manifest: ${it.message}") }
             return emptyList()
         }
+        var changed = false
         val valid = parsed.mapNotNull { item ->
-            val file = resolveLocalFile(item) ?: File(dir, "${item.id}.${item.fileExtension.ifBlank { "m4a" }}")
-            if (!file.exists() || !file.isFile || file.length() <= 0L) {
-                null
-            } else {
+            val fallbackLocal = File(dir, "${item.id}.${item.fileExtension.ifBlank { "m4a" }}")
+            val candidate = resolveLocalFile(item) ?: fallbackLocal
+            val hasDiskFile = candidate.exists() && candidate.isFile && candidate.length() > 0L
+            if (hasDiskFile) {
+                val resolvedSync = when (item.syncStateEnum) {
+                    RecordingSyncState.CLOUD_ONLY ->
+                        if (item.hasRemoteCopy) RecordingSyncState.SYNCED else RecordingSyncState.LOCAL_ONLY
+                    else -> item.syncStateEnum
+                }
+                val resolvedUploadStatus = when (resolvedSync) {
+                    RecordingSyncState.UPLOADING -> "UPLOADING"
+                    RecordingSyncState.UPLOAD_FAILED -> "FAILED"
+                    else -> "READY"
+                }
+                val nextLocalPath = candidate.absolutePath
+                val nextAudioUrl = toFileUriString(candidate)
+                if (item.localFilePath != nextLocalPath || item.audioUrl != nextAudioUrl || item.syncState != resolvedSync.wire) {
+                    changed = true
+                }
                 item.copy(
                     storageProvider = LOCAL_STORAGE_PROVIDER,
-                    storagePath = file.absolutePath,
-                    audioUrl = toFileUriString(file),
-                    fileSizeBytes = file.length(),
-                    uploadStatus = "READY"
+                    storagePath = nextLocalPath,
+                    localFilePath = nextLocalPath,
+                    audioUrl = nextAudioUrl,
+                    fileSizeBytes = candidate.length(),
+                    syncState = resolvedSync.wire,
+                    uploadStatus = resolvedUploadStatus
                 )
+            } else {
+                // Missing local file: downgrade gracefully to CLOUD_ONLY if a remote copy exists,
+                // otherwise prune the orphaned local-only record.
+                val remoteUrl = item.effectiveRemoteUrl
+                if (remoteUrl.isNotBlank()) {
+                    changed = true
+                    item.copy(
+                        storageProvider = if (item.storageProvider.equals(LOCAL_STORAGE_PROVIDER, ignoreCase = true)) "b2" else item.storageProvider,
+                        storagePath = item.storageKey.ifBlank { item.storagePath.takeUnless { it.startsWith("/") }.orEmpty() },
+                        localFilePath = "",
+                        audioUrl = remoteUrl,
+                        remoteUrl = remoteUrl,
+                        syncState = RecordingSyncState.CLOUD_ONLY.wire,
+                        uploadStatus = "READY",
+                        uploadProgress = 0,
+                        errorMessage = item.errorMessage.ifBlank { "Local file missing • Re-download" }
+                    )
+                } else {
+                    changed = true
+                    null
+                }
             }
         }.sortedByDescending { it.createdAtMs }
 
-        if (valid.size != parsed.size) {
+        if (changed || valid.size != parsed.size) {
             runCatching { writeManifestEntriesLocked(dir, valid) }
         }
         return valid
@@ -546,17 +999,64 @@ object VaultRecordingRepository {
         }
     }
 
-    private fun probeAudioDurationMs(file: File): Long {
+    private fun readFavoriteIdsLocked(dir: File): Set<String> {
+        val favFile = File(dir, FAVORITES_FILE_NAME)
+        if (!favFile.exists() || favFile.length() <= 0L) return emptySet()
+        return runCatching {
+            favFile.readText(Charsets.UTF_8)
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    private fun writeFavoriteIdsLocked(dir: File, ids: Set<String>) {
+        dir.mkdirs()
+        val favFile = File(dir, FAVORITES_FILE_NAME)
+        val tmpFile = File(dir, "$FAVORITES_FILE_NAME.tmp")
+        try {
+            FileOutputStream(tmpFile).use { out ->
+                out.write(ids.joinToString("\n").toByteArray(Charsets.UTF_8))
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (favFile.exists()) favFile.delete()
+            if (!tmpFile.renameTo(favFile)) {
+                tmpFile.copyTo(favFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } catch (err: Throwable) {
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
+        }
+    }
+
+    internal fun extractAudioMetadata(file: File): VaultAudioMetadata {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.absolutePath)
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val bitrateBps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                ?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val sampleRateHz = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)
+                ?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+                ?.trim().orEmpty()
+            VaultAudioMetadata(
+                durationMs = durationMs,
+                bitrateKbps = if (bitrateBps > 0) (bitrateBps / 1000).coerceAtLeast(1) else 0,
+                sampleRateHz = sampleRateHz,
+                mimeType = mimeType
+            )
         } catch (_: Throwable) {
-            0L
+            VaultAudioMetadata()
         } finally {
             runCatching { retriever.release() }
         }
     }
+
+    private fun probeAudioDurationMs(file: File): Long = extractAudioMetadata(file).durationMs
 
     internal fun resetForTesting() {
         synchronized(manifestLock) {
@@ -564,6 +1064,7 @@ object VaultRecordingRepository {
             loadedVaultDirPath = null
             localLoaded.set(false)
             _localRecordings.value = emptyList()
+            _favoriteIds.value = emptySet()
             cachedRemoteRecordings = emptyList()
             cachedRecordings = emptyList()
         }
@@ -583,21 +1084,37 @@ object VaultRecordingRepository {
         "fileSizeBytes" to item.fileSizeBytes,
         "bitrateKbps" to item.bitrateKbps,
         "sampleRateHz" to item.sampleRateHz,
-        "audioUrl" to item.audioUrl,
+        "audioUrl" to item.effectiveRemoteUrl.ifBlank { item.audioUrl },
         "storageProvider" to item.storageProvider,
-        "storagePath" to item.storagePath,
+        "storagePath" to item.storageKey.ifBlank { item.storagePath },
         "recordedByUid" to item.recordedByUid,
         "recordedByUsername" to item.recordedByUsername,
         "recordedByPhotoUrl" to item.recordedByPhotoUrl,
         "participantNames" to item.participantNames,
         "createdAtMs" to item.createdAtMs,
-        "uploadStatus" to item.uploadStatus
+        "uploadStatus" to item.uploadStatus,
+        "syncState" to item.syncState,
+        "remoteUrl" to item.effectiveRemoteUrl,
+        "storageKey" to item.storageKey
     )
 
     private fun parseDoc(docId: String, data: Map<String, Any>?): VaultRecordingItem? {
         if (data == null) return null
         val title = (data["title"] as? String).orEmpty().trim()
         if (title.isBlank()) return null
+        val storageProvider = (data["storageProvider"] as? String).orEmpty().ifBlank { "b2" }
+        val audioUrl = (data["audioUrl"] as? String).orEmpty()
+        val remoteUrl = (data["remoteUrl"] as? String).orEmpty()
+            .ifBlank { audioUrl.takeIf { it.startsWith("http", ignoreCase = true) }.orEmpty() }
+        val rawSyncState = (data["syncState"] as? String).orEmpty()
+        val resolvedSyncState = rawSyncState.ifBlank {
+            when {
+                storageProvider.equals(LOCAL_STORAGE_PROVIDER, ignoreCase = true) ||
+                    audioUrl.startsWith("file:", ignoreCase = true) -> RecordingSyncState.LOCAL_ONLY.wire
+                remoteUrl.isNotBlank() -> RecordingSyncState.CLOUD_ONLY.wire
+                else -> RecordingSyncState.LOCAL_ONLY.wire
+            }
+        }
         return VaultRecordingItem(
             id = (data["id"] as? String).orEmpty().ifBlank { docId },
             title = title,
@@ -612,15 +1129,23 @@ object VaultRecordingRepository {
             fileSizeBytes = (data["fileSizeBytes"] as? Number)?.toLong() ?: 0L,
             bitrateKbps = (data["bitrateKbps"] as? Number)?.toInt() ?: 256,
             sampleRateHz = (data["sampleRateHz"] as? Number)?.toInt() ?: 48_000,
-            audioUrl = (data["audioUrl"] as? String).orEmpty(),
-            storageProvider = (data["storageProvider"] as? String).orEmpty().ifBlank { "b2" },
+            audioUrl = audioUrl,
+            storageProvider = storageProvider,
             storagePath = (data["storagePath"] as? String).orEmpty(),
             recordedByUid = (data["recordedByUid"] as? String).orEmpty(),
             recordedByUsername = (data["recordedByUsername"] as? String).orEmpty().ifBlank { "member" },
             recordedByPhotoUrl = (data["recordedByPhotoUrl"] as? String).orEmpty(),
             participantNames = (data["participantNames"] as? List<*>)?.mapNotNull { it as? String }.orEmpty(),
             createdAtMs = (data["createdAtMs"] as? Number)?.toLong() ?: 0L,
-            uploadStatus = (data["uploadStatus"] as? String).orEmpty().ifBlank { "READY" }
+            uploadStatus = (data["uploadStatus"] as? String).orEmpty().ifBlank { "READY" },
+            syncState = resolvedSyncState,
+            localFilePath = (data["localFilePath"] as? String).orEmpty(),
+            mediaStoreUri = (data["mediaStoreUri"] as? String).orEmpty(),
+            remoteUrl = remoteUrl,
+            storageKey = (data["storageKey"] as? String).orEmpty(),
+            uploadProgress = (data["uploadProgress"] as? Number)?.toInt() ?: 0,
+            isFavorite = (data["isFavorite"] as? Boolean) ?: false,
+            errorMessage = (data["errorMessage"] as? String).orEmpty()
         )
     }
 
@@ -661,6 +1186,14 @@ object VaultRecordingRepository {
                 append(']')
                 appendLongField("createdAtMs", item.createdAtMs)
                 appendStringField("uploadStatus", item.uploadStatus)
+                appendStringField("syncState", item.syncState)
+                appendStringField("localFilePath", item.localFilePath)
+                appendStringField("mediaStoreUri", item.mediaStoreUri)
+                appendStringField("remoteUrl", item.remoteUrl)
+                appendStringField("storageKey", item.storageKey)
+                appendLongField("uploadProgress", item.uploadProgress.toLong())
+                appendBoolField("isFavorite", item.isFavorite)
+                appendStringField("errorMessage", item.errorMessage)
                 append('}')
             }
             append(']')
@@ -678,6 +1211,13 @@ object VaultRecordingRepository {
             appendJsonString(key)
             append(':')
             append(value)
+        }
+
+        private fun StringBuilder.appendBoolField(key: String, value: Boolean) {
+            append(',')
+            appendJsonString(key)
+            append(':')
+            append(if (value) "true" else "false")
         }
 
         private fun StringBuilder.appendJsonString(value: String) {

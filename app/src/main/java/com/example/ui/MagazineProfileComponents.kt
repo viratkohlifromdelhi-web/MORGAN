@@ -41,8 +41,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -390,18 +388,10 @@ internal fun SettingsSwitchRow(
                 color = colors.textSecondary
             )
         }
-        val isNothingLight = colors.isNothing && !colors.isDark
-        Switch(
+        com.example.ui.components.NothingToggleSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = if (colors.isNothing) Color.White else colors.onPrimary,
-                checkedTrackColor = if (colors.isNothing) com.example.ui.theme.NothingSignalRed else colors.primary,
-                checkedBorderColor = Color.Transparent,
-                uncheckedThumbColor = if (isNothingLight) Color.White else colors.textSecondary,
-                uncheckedTrackColor = if (isNothingLight) Color(0xFFDCDCD4) else colors.surfaceSubtle,
-                uncheckedBorderColor = if (isNothingLight) Color(0xFF767670) else colors.hairline
-            ),
+            useRedAccent = colors.isNothing,
             modifier = Modifier.testTag(switchTag)
         )
     }

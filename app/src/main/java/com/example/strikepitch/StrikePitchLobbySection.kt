@@ -30,15 +30,12 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -63,8 +59,10 @@ import androidx.compose.ui.unit.sp
 import com.example.data.FeedbackManager
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.MorganTonalCard
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.morganDisplayFont
+import com.example.ui.theme.withTabularDigits
 
 /**
  * Native Morgan Games Hub lobby section for **Strike Pitch** (Football Air Hockey).
@@ -220,7 +218,7 @@ fun StrikePitchLobbySection(
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(StrikePitchClub.entries, key = { "p1_${it.code}" }) { club ->
+                    items(StrikePitchClub.entries, key = { "p1_${it.code}" }, contentType = { "club_chip" }) { club ->
                         val selected = p1Club == club
                         val chipPrimary = if (club == StrikePitchClub.CUSTOM) customPalette.first else club.primaryHex
                         val chipSecondary = if (club == StrikePitchClub.CUSTOM) customPalette.second else club.secondaryHex
@@ -297,8 +295,8 @@ fun StrikePitchLobbySection(
                                 ) {
                                     items(
                                         count = STRIKE_CUSTOM_KIT_PALETTES.size,
-                                        key = { idx -> "kit_palette_$idx" },
-                                        contentType = { "kit_palette" }
+                                        key = { idx -> "${idx}_${STRIKE_CUSTOM_KIT_PALETTES[idx].first}_${STRIKE_CUSTOM_KIT_PALETTES[idx].second}" },
+                                        contentType = { "kit_palette_swatch" }
                                     ) { idx ->
                                         val pair = STRIKE_CUSTOM_KIT_PALETTES[idx]
                                         val isPicked = customPaletteIndex == idx
@@ -339,7 +337,7 @@ fun StrikePitchLobbySection(
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(StrikePitchClub.standardClubs, key = { "p2_${it.code}" }) { club ->
+                    items(StrikePitchClub.standardClubs, key = { "p2_${it.code}" }, contentType = { "club_chip" }) { club ->
                         val selected = p2Club == club
                         Surface(
                             onClick = {
@@ -486,10 +484,10 @@ fun StrikePitchLobbySection(
                             )
                         },
                         textStyle = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = GeistMonoFontFamily,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 6.sp
-                        ),
+                        ).withTabularDigits(),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Go
@@ -529,11 +527,7 @@ fun StrikePitchLobbySection(
                             .testTag("strike_pitch_join_room_button")
                     ) {
                         if (lobbyState.isLoading) {
-                            CircularProgressIndicator(
-                                color = colors.onPrimary,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            com.example.ui.components.NothingMatrixLoader(sizeDp = 16.dp)
                         } else {
                             Spacer(modifier = Modifier.width(2.dp))
                             Text(
@@ -732,16 +726,12 @@ fun StrikePitchLobbySection(
                             )
                         }
                     }
-                    Switch(
+                    com.example.ui.components.NothingToggleSwitch(
                         checked = powerUpsEnabled,
                         onCheckedChange = { enabled ->
                             FeedbackManager.playUiTap()
                             powerUpsEnabled = enabled
                         },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onPrimary,
-                            checkedTrackColor = colors.primary
-                        ),
                         modifier = Modifier.testTag("strike_powerups_switch")
                     )
                 }

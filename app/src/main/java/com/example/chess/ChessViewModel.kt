@@ -3,12 +3,15 @@ package com.example.chess
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.UserProfile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ChessViewModel(
     private val repository: ChessRepository,
@@ -20,11 +23,15 @@ class ChessViewModel(
     )
     val lobbyState: StateFlow<ChessLobbyUiState> = _lobbyState.asStateFlow()
 
-    private val _uiState = MutableStateFlow(ChessUiState())
+    private val _uiState = MutableStateFlow(
+        ChessUiState(localAiDifficulty = ChessAiPrefs.selectedDifficulty.value)
+    )
     val uiState: StateFlow<ChessUiState> = _uiState.asStateFlow()
 
     private var roomObserverJob: Job? = null
     private var openRoomsJob: Job? = null
+    private var aiSearchJob: Job? = null
+    private var liveEvalJob: Job? = null
     private var realtimeConnected = false
     private val recordedMatchKeys = HashSet<String>()
 
@@ -100,10 +107,16 @@ class ChessViewModel(
     }
 
     /**
-     * Starts a 100% offline local 2-player Pass & Play Chess match on one phone.
-     * Zero Firebase / RTDB / Firestore writes.
+     * Starts a 100% offline local 2-player Pass & Play Chess match (or consumes a pending
+     * Solo vs Morgan AI request from `ChessLobbySection`). Zero Firebase / RTDB / Firestore writes.
      */
     fun startLocalPassAndPlay(user: UserProfile?, autoFlip: Boolean = true) {
+        val pendingAi = ChessAiPrefs.consumePendingBotDifficulty()
+        if (pendingAi != null) {
+            startLocalBotMatch(user = user, difficulty = pendingAi)
+            return
+        }
+        cancelLocalAiJobs()
         roomObserverJob?.cancel()
         roomObserverJob = null
         val state = _lobbyState.value
@@ -120,7 +133,7 @@ class ChessViewModel(
         val players = linkedMapOf(
             p1Uid to ChessPlayer(
                 uid = p1Uid,
-                displayName = if (p1IsBlack) p1Name else p1Name,
+                displayName = p1Name,
                 username = user?.username.orEmpty().ifBlank { "player_1" },
                 avatarUrl = user?.photoURL.orEmpty(),
                 side = p1Side.wire,
@@ -148,7 +161,9 @@ class ChessViewModel(
                 createdAt = nowMs,
                 lastActivityAt = nowMs,
                 isLocalPassAndPlay = true,
-                autoFlipLocal = autoFlip
+                autoFlipLocal = autoFlip,
+                isAiMatch = false,
+                aiSide = ""
             ),
             players = players,
             connected = mapOf(p1Uid to true, p2Uid to true),
@@ -177,8 +192,108 @@ class ChessViewModel(
             room = localRoom,
             isLoadingRoom = false,
             roomMissingConfirmed = false,
+            localAiDifficulty = ChessAiPrefs.selectedDifficulty.value,
             errorMessage = null
         )
+        maybeTriggerLiveEval(localRoom)
+    }
+
+    /**
+     * Starts a 100% offline Solo Chess match vs [ChessAi].
+     * Strictly zero Firebase / RTDB writes and never invoked for online PvP.
+     */
+    fun startLocalBotMatch(
+        user: UserProfile?,
+        difficulty: ChessAiDifficulty = ChessAiPrefs.selectedDifficulty.value
+    ) {
+        cancelLocalAiJobs()
+        roomObserverJob?.cancel()
+        roomObserverJob = null
+        val state = _lobbyState.value
+        val tc = state.selectedTimeControl
+        val nowMs = ChessClockEngine.nowServerMs()
+        val roomCode = "BOT${(100..999).random()}"
+        val p1Uid = currentUserId.ifBlank { "local_p1" }
+        val aiUid = "local_ai"
+        val p1Name = user?.displayName?.ifBlank { user.username.ifBlank { "You" } } ?: "You"
+        val p1Side = when (state.preferredSide) {
+            ChessPreferredSide.BLACK -> ChessSide.BLACK
+            ChessPreferredSide.RANDOM -> if (kotlin.random.Random.nextBoolean()) ChessSide.WHITE else ChessSide.BLACK
+            ChessPreferredSide.WHITE -> ChessSide.WHITE
+        }
+        val aiSide = p1Side.opposite
+
+        val players = linkedMapOf(
+            p1Uid to ChessPlayer(
+                uid = p1Uid,
+                displayName = p1Name,
+                username = user?.username.orEmpty().ifBlank { "player_1" },
+                avatarUrl = user?.photoURL.orEmpty(),
+                side = p1Side.wire,
+                joinedAt = nowMs
+            ),
+            aiUid to ChessPlayer(
+                uid = aiUid,
+                displayName = "Morgan AI · ${difficulty.label}",
+                username = "morgan_ai",
+                avatarUrl = "",
+                side = aiSide.wire,
+                joinedAt = nowMs + 1L
+            )
+        )
+
+        val whiteUid = if (p1Side == ChessSide.WHITE) p1Uid else aiUid
+        val blackUid = if (p1Side == ChessSide.BLACK) p1Uid else aiUid
+        val botRoom = ChessRoom(
+            meta = ChessRoomMeta(
+                roomCode = roomCode,
+                hostUid = p1Uid,
+                status = ChessRoomStatus.PLAYING.wire,
+                timeControl = tc.wire,
+                boardTheme = state.selectedTheme.wire,
+                createdAt = nowMs,
+                lastActivityAt = nowMs,
+                isLocalPassAndPlay = true,
+                autoFlipLocal = false,
+                isAiMatch = true,
+                aiSide = aiSide.wire,
+                aiDifficulty = difficulty.name
+            ),
+            players = players,
+            connected = mapOf(p1Uid to true, aiUid to true),
+            game = ChessGameState(
+                phase = ChessRoomStatus.PLAYING.wire,
+                fen = ChessEngineHelper.INITIAL_FEN,
+                turnSide = ChessSide.WHITE.wire,
+                whiteUid = whiteUid,
+                blackUid = blackUid,
+                moveSeq = 0,
+                fenHistory = listOf(ChessEngineHelper.INITIAL_FEN),
+                whiteTimeMs = tc.initialMs,
+                blackTimeMs = tc.initialMs,
+                incrementMs = tc.incrementMs,
+                isUnlimited = tc.isUnlimited,
+                timeControlLabel = tc.label,
+                turnStartedAt = nowMs,
+                lastTurnStartedAt = nowMs,
+                pendingOffer = null,
+                lastOfferResponse = null,
+                endReason = ""
+            )
+        )
+        _uiState.value = ChessUiState(
+            activeRoomCode = roomCode,
+            room = botRoom,
+            isLoadingRoom = false,
+            roomMissingConfirmed = false,
+            localAiDifficulty = difficulty,
+            errorMessage = null
+        )
+        if (aiSide == ChessSide.WHITE) {
+            maybeTriggerAiTurn(botRoom)
+        } else {
+            maybeTriggerLiveEval(botRoom)
+        }
     }
 
     fun toggleLocalAutoFlip() {
@@ -186,6 +301,125 @@ class ChessViewModel(
             val r = state.room ?: return@update state
             if (!r.meta.isLocalPassAndPlay) return@update state
             state.copy(room = r.copy(meta = r.meta.copy(autoFlipLocal = !r.meta.autoFlipLocal)))
+        }
+    }
+
+    fun toggleLocalEvalBar(enabled: Boolean = !ChessAiPrefs.showLocalEvalBar.value) {
+        val room = _uiState.value.room
+        // Fair-play guard: never enable live eval bar on online PvP matches.
+        if (room != null && !room.meta.isLocalPassAndPlay) return
+        ChessAiPrefs.setShowLocalEvalBar(null, enabled)
+        if (!enabled) {
+            liveEvalJob?.cancel()
+            liveEvalJob = null
+            _uiState.update { it.copy(liveLocalEval = null, isLiveEvalRunning = false) }
+        } else if (room != null) {
+            maybeTriggerLiveEval(room)
+        }
+    }
+
+    private fun cancelLocalAiJobs() {
+        aiSearchJob?.cancel()
+        aiSearchJob = null
+        liveEvalJob?.cancel()
+        liveEvalJob = null
+        _uiState.update { it.copy(isAiThinking = false, isLiveEvalRunning = false) }
+    }
+
+    private fun maybeTriggerAiTurn(room: ChessRoom) {
+        // Hard fair-play invariant: zero AI search on online PvP matches.
+        val isOnlinePvp = !room.meta.isLocalPassAndPlay
+        if (!ChessAi.isSearchAllowed(isOnlinePvp)) return
+        if (!room.meta.isAiMatch) return
+        if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return
+        val aiSide = room.meta.aiSideEnum ?: return
+        if (room.game.turnSideEnum != aiSide) return
+
+        val expectedCode = room.meta.roomCode
+        val expectedSeq = room.game.moveSeq
+        val fen = room.game.fen
+        val difficulty = room.meta.aiDifficultyEnum
+        val fenHistSnapshot = room.game.fenHistory
+
+        aiSearchJob?.cancel()
+        liveEvalJob?.cancel()
+        _uiState.update { it.copy(isAiThinking = true, isLiveEvalRunning = false) }
+        aiSearchJob = viewModelScope.launch {
+            try {
+                val hashes = withContext(Dispatchers.Default) {
+                    ChessAi.computePositionHashes(fenHistSnapshot)
+                }
+                val result = ChessAi.findBestMove(
+                    fen = fen,
+                    difficulty = difficulty,
+                    isOnlinePvp = false,
+                    recentHashes = hashes
+                ) ?: return@launch
+
+                // Gentle pacing floor so instant opening book / forced mates feel natural
+                val padMs = (320L - result.elapsedMs).coerceAtLeast(0L)
+                if (padMs > 0L) delay(padMs)
+
+                val current = _uiState.value.room ?: return@launch
+                if (!current.meta.isLocalPassAndPlay || !current.meta.isAiMatch) return@launch
+                if (current.meta.roomCode != expectedCode || current.game.moveSeq != expectedSeq) return@launch
+                if (current.game.phaseEnum != ChessRoomStatus.PLAYING) return@launch
+                if (current.game.turnSideEnum != aiSide) return@launch
+
+                if (ChessAiPrefs.showLocalEvalBar.value) {
+                    _uiState.update { it.copy(liveLocalEval = result.toPositionEval()) }
+                }
+                applyLocalMoveInternal(
+                    room = current,
+                    fromSquare = result.fromSquare,
+                    toSquare = result.toSquare,
+                    promotionPiece = result.promotion
+                )
+            } finally {
+                _uiState.update { state ->
+                    if (state.activeRoomCode == expectedCode) state.copy(isAiThinking = false) else state
+                }
+            }
+        }
+    }
+
+    private fun maybeTriggerLiveEval(room: ChessRoom) {
+        val isOnlinePvp = !room.meta.isLocalPassAndPlay
+        if (!ChessAi.isSearchAllowed(isOnlinePvp)) return
+        if (!ChessAiPrefs.showLocalEvalBar.value) return
+        if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return
+        if (room.meta.isAiMatch && room.game.turnSideEnum == room.meta.aiSideEnum) return
+
+        val expectedCode = room.meta.roomCode
+        val expectedSeq = room.game.moveSeq
+        val fen = room.game.fen
+        val fenHistSnapshot = room.game.fenHistory
+
+        liveEvalJob?.cancel()
+        _uiState.update { it.copy(isLiveEvalRunning = true) }
+        liveEvalJob = viewModelScope.launch {
+            try {
+                val hashes = withContext(Dispatchers.Default) {
+                    ChessAi.computePositionHashes(fenHistSnapshot)
+                }
+                val res = ChessAi.findBestMove(
+                    fen = fen,
+                    difficulty = ChessAiDifficulty.CLUB,
+                    isOnlinePvp = false,
+                    recentHashes = hashes
+                )
+                val current = _uiState.value.room ?: return@launch
+                if (current.meta.isLocalPassAndPlay &&
+                    current.meta.roomCode == expectedCode &&
+                    current.game.moveSeq == expectedSeq
+                ) {
+                    _uiState.update { it.copy(liveLocalEval = res?.toPositionEval()) }
+                }
+            } finally {
+                _uiState.update { state ->
+                    if (state.activeRoomCode == expectedCode) state.copy(isLiveEvalRunning = false) else state
+                }
+            }
         }
     }
 
@@ -262,6 +496,7 @@ class ChessViewModel(
     }
 
     private fun observeRoom(roomCode: String) {
+        cancelLocalAiJobs()
         roomObserverJob?.cancel()
         _uiState.update {
             ChessUiState(
@@ -330,14 +565,70 @@ class ChessViewModel(
         val isLocal = room.meta.isLocalPassAndPlay
         if (game.phaseEnum != ChessRoomStatus.PLAYING) return
 
-        val actingSide = if (isLocal) {
-            game.turnSideEnum
-        } else {
-            if (state.isMoveCommitInFlight) return
-            val mySide = room.mySideOrNull(currentUserId) ?: return
-            if (mySide != game.turnSideEnum) return
-            mySide
+        if (isLocal) {
+            // In solo AI matches, ignore human taps while it's the AI's turn.
+            if (room.meta.isAiMatch && game.turnSideEnum == room.meta.aiSideEnum) return
+            applyLocalMoveInternal(room, fromSquare, toSquare, promotionPiece)
+            return
         }
+
+        if (state.isMoveCommitInFlight) return
+        val mySide = room.mySideOrNull(currentUserId) ?: return
+        if (mySide != game.turnSideEnum) return
+
+        ChessEngineHelper.applyMove(
+            fen = game.fen,
+            moveHistorySan = game.moveHistorySan,
+            fromSquare = fromSquare,
+            toSquare = toSquare,
+            promotionPiece = promotionPiece,
+            fenHistory = game.fenHistory
+        ) ?: return
+
+        // Online PvP: never invoke ChessAi and never mutate local board state speculatively.
+        // Wait strictly for authoritative RTDB transaction.
+        val myDisplayName = room.players[currentUserId]?.bestName.orEmpty()
+        val expectedSeq = game.moveSeq
+        val targetRoomCode = room.meta.roomCode
+        _uiState.update { it.copy(isMoveCommitInFlight = true, errorMessage = null) }
+        viewModelScope.launch {
+            try {
+                val res = repository.makeMove(
+                    room = room,
+                    myUid = currentUserId,
+                    myDisplayName = myDisplayName,
+                    fromSquare = fromSquare,
+                    toSquare = toSquare,
+                    promotionPiece = promotionPiece,
+                    expectedMoveSeq = expectedSeq
+                )
+                res.onFailure { err ->
+                    _uiState.update { current ->
+                        if (current.activeRoomCode == targetRoomCode) {
+                            current.copy(errorMessage = err.message ?: "Move could not be committed.")
+                        } else current
+                    }
+                }
+            } finally {
+                _uiState.update { current ->
+                    if (current.activeRoomCode == targetRoomCode) {
+                        current.copy(isMoveCommitInFlight = false)
+                    } else current
+                }
+            }
+        }
+    }
+
+    private fun applyLocalMoveInternal(
+        room: ChessRoom,
+        fromSquare: String,
+        toSquare: String,
+        promotionPiece: String?
+    ) {
+        if (!room.meta.isLocalPassAndPlay) return
+        val game = room.game
+        if (game.phaseEnum != ChessRoomStatus.PLAYING) return
+        val actingSide = game.turnSideEnum
 
         val validated = ChessEngineHelper.applyMove(
             fen = game.fen,
@@ -347,41 +638,6 @@ class ChessViewModel(
             promotionPiece = promotionPiece,
             fenHistory = game.fenHistory
         ) ?: return
-
-        if (!isLocal) {
-            // Online PvP: never mutate local board state speculatively. Wait for authoritative RTDB transaction.
-            val myDisplayName = room.players[currentUserId]?.bestName.orEmpty()
-            val expectedSeq = game.moveSeq
-            val targetRoomCode = room.meta.roomCode
-            _uiState.update { it.copy(isMoveCommitInFlight = true, errorMessage = null) }
-            viewModelScope.launch {
-                try {
-                    val res = repository.makeMove(
-                        room = room,
-                        myUid = currentUserId,
-                        myDisplayName = myDisplayName,
-                        fromSquare = fromSquare,
-                        toSquare = toSquare,
-                        promotionPiece = promotionPiece,
-                        expectedMoveSeq = expectedSeq
-                    )
-                    res.onFailure { err ->
-                        _uiState.update { current ->
-                            if (current.activeRoomCode == targetRoomCode) {
-                                current.copy(errorMessage = err.message ?: "Move could not be committed.")
-                            } else current
-                        }
-                    }
-                } finally {
-                    _uiState.update { current ->
-                        if (current.activeRoomCode == targetRoomCode) {
-                            current.copy(isMoveCommitInFlight = false)
-                        } else current
-                    }
-                }
-            }
-            return
-        }
 
         val nowServerMs = ChessClockEngine.nowServerMs()
         val tc = room.meta.timeControlEnum
@@ -486,6 +742,13 @@ class ChessViewModel(
             )
         )
         _uiState.update { it.copy(room = nextRoom, errorMessage = null) }
+        if (isTerminal) {
+            cancelLocalAiJobs()
+        } else if (nextRoom.meta.isAiMatch && nextRoom.game.turnSideEnum == nextRoom.meta.aiSideEnum) {
+            maybeTriggerAiTurn(nextRoom)
+        } else {
+            maybeTriggerLiveEval(nextRoom)
+        }
     }
 
     fun claimTimeout(timedOutSide: ChessSide) {
@@ -574,7 +837,12 @@ class ChessViewModel(
         val room = state.room ?: return
         if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return
         if (room.meta.isLocalPassAndPlay) {
-            val winnerSide = room.game.turnSideEnum.opposite
+            cancelLocalAiJobs()
+            val winnerSide = if (room.meta.isAiMatch) {
+                room.meta.aiSideEnum ?: room.game.turnSideEnum.opposite
+            } else {
+                room.game.turnSideEnum.opposite
+            }
             val winnerUid = room.playerForSide(winnerSide)?.uid.orEmpty()
             _uiState.update {
                 it.copy(
@@ -752,41 +1020,62 @@ class ChessViewModel(
     fun requestRematch() {
         val room = _uiState.value.room ?: return
         if (room.meta.isLocalPassAndPlay) {
+            cancelLocalAiJobs()
             val tc = room.meta.timeControlEnum
             val nowMs = ChessClockEngine.nowServerMs()
             val swappedPlayers = room.players.mapValues { (_, p) ->
                 val newSide = p.sideEnum.opposite
-                val newName = if (p.uid == "local_p2") "Friend (${newSide.label})" else p.displayName
+                val newName = when (p.uid) {
+                    "local_p2" -> "Friend (${newSide.label})"
+                    "local_ai" -> "Morgan AI · ${room.meta.aiDifficultyEnum.label}"
+                    else -> p.displayName
+                }
                 p.copy(side = newSide.wire, displayName = newName)
             }
             val nextWhiteUid = swappedPlayers.values.firstOrNull { it.sideEnum == ChessSide.WHITE }?.uid.orEmpty()
             val nextBlackUid = swappedPlayers.values.firstOrNull { it.sideEnum == ChessSide.BLACK }?.uid.orEmpty()
+            val nextAiSide = if (room.meta.isAiMatch) {
+                swappedPlayers["local_ai"]?.side.orEmpty()
+            } else ""
+            val rematchRoom = room.copy(
+                meta = room.meta.copy(
+                    status = ChessRoomStatus.PLAYING.wire,
+                    lastActivityAt = nowMs,
+                    aiSide = nextAiSide
+                ),
+                players = swappedPlayers,
+                game = ChessGameState(
+                    phase = ChessRoomStatus.PLAYING.wire,
+                    fen = ChessEngineHelper.INITIAL_FEN,
+                    turnSide = ChessSide.WHITE.wire,
+                    whiteUid = nextWhiteUid,
+                    blackUid = nextBlackUid,
+                    moveSeq = 0,
+                    fenHistory = listOf(ChessEngineHelper.INITIAL_FEN),
+                    whiteTimeMs = tc.initialMs,
+                    blackTimeMs = tc.initialMs,
+                    incrementMs = tc.incrementMs,
+                    isUnlimited = tc.isUnlimited,
+                    timeControlLabel = tc.label,
+                    turnStartedAt = nowMs,
+                    lastTurnStartedAt = nowMs,
+                    pendingOffer = null,
+                    lastOfferResponse = null,
+                    endReason = ""
+                )
+            )
             _uiState.update {
                 it.copy(
-                    room = room.copy(
-                        meta = room.meta.copy(status = ChessRoomStatus.PLAYING.wire, lastActivityAt = nowMs),
-                        players = swappedPlayers,
-                        game = ChessGameState(
-                            phase = ChessRoomStatus.PLAYING.wire,
-                            fen = ChessEngineHelper.INITIAL_FEN,
-                            turnSide = ChessSide.WHITE.wire,
-                            whiteUid = nextWhiteUid,
-                            blackUid = nextBlackUid,
-                            moveSeq = 0,
-                            fenHistory = listOf(ChessEngineHelper.INITIAL_FEN),
-                            whiteTimeMs = tc.initialMs,
-                            blackTimeMs = tc.initialMs,
-                            incrementMs = tc.incrementMs,
-                            isUnlimited = tc.isUnlimited,
-                            timeControlLabel = tc.label,
-                            turnStartedAt = nowMs,
-                            lastTurnStartedAt = nowMs,
-                            pendingOffer = null,
-                            lastOfferResponse = null,
-                            endReason = ""
-                        )
-                    )
+                    room = rematchRoom,
+                    liveLocalEval = null,
+                    isAiThinking = false,
+                    isLiveEvalRunning = false
                 )
+            }
+            if (rematchRoom.meta.isAiMatch && rematchRoom.meta.aiSideEnum == ChessSide.WHITE) {
+                maybeTriggerAiTurn(rematchRoom)
+            } else {
+                maybeTriggerLiveEval(rematchRoom)
             }
             return
         }
@@ -861,12 +1150,13 @@ class ChessViewModel(
     }
 
     fun leaveRoom(myUsername: String = "Player") {
+        cancelLocalAiJobs()
         val room = _uiState.value.room
         val isLocal = room?.meta?.isLocalPassAndPlay == true
         val code = _uiState.value.activeRoomCode
         roomObserverJob?.cancel()
         roomObserverJob = null
-        _uiState.value = ChessUiState()
+        _uiState.value = ChessUiState(localAiDifficulty = ChessAiPrefs.selectedDifficulty.value)
         if (!isLocal && !code.isNullOrBlank()) {
             viewModelScope.launch {
                 repository.leaveRoom(code, currentUserId, myUsername)
@@ -875,12 +1165,13 @@ class ChessViewModel(
     }
 
     suspend fun leaveRoomAndAwait(myUsername: String = "Player") {
+        cancelLocalAiJobs()
         val room = _uiState.value.room
         val isLocal = room?.meta?.isLocalPassAndPlay == true
         val code = _uiState.value.activeRoomCode
         roomObserverJob?.cancel()
         roomObserverJob = null
-        _uiState.value = ChessUiState()
+        _uiState.value = ChessUiState(localAiDifficulty = ChessAiPrefs.selectedDifficulty.value)
         if (!isLocal && !code.isNullOrBlank()) {
             runCatching {
                 repository.leaveRoom(code, currentUserId, myUsername)
@@ -889,6 +1180,7 @@ class ChessViewModel(
     }
 
     override fun onCleared() {
+        cancelLocalAiJobs()
         roomObserverJob?.cancel()
         openRoomsJob?.cancel()
         super.onCleared()

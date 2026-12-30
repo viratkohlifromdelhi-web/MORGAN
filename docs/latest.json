@@ -1,14 +1,50 @@
 {
-  "versionCode": 162,
-  "versionName": "2.34",
-  "fileName": "Morgan-v2.34-b162.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.34-162/Morgan-v2.34-b162.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.34-162/Morgan-v2.34-b162.apk",
+  "versionCode": 166,
+  "versionName": "2.37",
+  "fileName": "Morgan-v2.37-b166.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.37-166/Morgan-v2.37-b166.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.37-166/Morgan-v2.37-b166.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(ui): add support for Nothing hardware theme styling\n\nIntegrate Nothing theme support across screens and components with specific typography, dot grid backgrounds, and wordmarks.",
-  "publishedAt": "2026-12-28T13:04:20Z",
-  "publishedAtIst": "28 Dec 2026, 06:34 PM IST",
+  "releaseNotes": "fix(v2.37): gentle scroll, remove dice log/Your Turn/auto-moves, device-only audio recordings, typing flicker/slab, compact Music Vault & Nothing dark chat visibility",
+  "publishedAt": "2026-12-29T14:25:15Z",
+  "publishedAtIst": "29 Dec 2026, 07:55 PM IST",
   "history": [
+    {
+      "versionName": "2.37",
+      "versionCode": 166,
+      "fileName": "Morgan-v2.37-b166.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.37-166/Morgan-v2.37-b166.apk",
+      "timestampIso": "2026-12-29T14:25:15Z",
+      "timestampIst": "29 Dec 2026, 07:55 PM IST",
+      "summary": "fix(v2.37): gentle scroll, remove dice log/Your Turn/auto-moves, device-only audio recordings, typing flicker/slab, compact Music Vault & Nothing dark chat visibility"
+    },
+    {
+      "versionName": "2.36",
+      "versionCode": 165,
+      "fileName": "Morgan-v2.36-b165.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.36-165/Morgan-v2.36-b165.apk",
+      "timestampIso": "2026-12-29T09:33:28Z",
+      "timestampIst": "29 Dec 2026, 03:03 PM IST",
+      "summary": "feat(v2.36): durable local vault & MediaStore export, Music Vault deck, 2-6P house rules, ChessAi engine & full UI audit cleanup"
+    },
+    {
+      "versionName": "2.35",
+      "versionCode": 164,
+      "fileName": "Morgan-v2.35-b164.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.35-164/Morgan-v2.35-b164.apk",
+      "timestampIso": "2026-12-28T17:51:16Z",
+      "timestampIst": "28 Dec 2026, 11:21 PM IST",
+      "summary": "Merge remote-tracking branch 'origin/main'"
+    },
+    {
+      "versionName": "2.34",
+      "versionCode": 163,
+      "fileName": "Morgan-v2.34-b163.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.34-163/Morgan-v2.34-b163.apk",
+      "timestampIso": "2026-12-28T17:27:38Z",
+      "timestampIst": "28 Dec 2026, 10:57 PM IST",
+      "summary": "Merge pull request #2 from viratkohlifromdelhi-web/fix/dice-vault-nothing-ui\n\nfix: upgrade 2P–6P dice pacing, local Music Vault saving, Nothing Light UI & reaction blur"
+    },
     {
       "versionName": "2.34",
       "versionCode": 162,
@@ -242,24 +278,6 @@
       "timestampIso": "2026-12-15T09:37:05Z",
       "timestampIst": "15 Dec 2026, 03:07 PM IST",
       "summary": "feat(audio): migrate solo player to ExoPlayer and improve stream resolution"
-    },
-    {
-      "versionName": "2.13",
-      "versionCode": 115,
-      "fileName": "Morgan-v2.13-b115.apk",
-      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.13-115/Morgan-v2.13-b115.apk",
-      "timestampIso": "2026-12-15T08:47:16Z",
-      "timestampIst": "15 Dec 2026, 02:17 PM IST",
-      "summary": "feat(chess,voice,ci): update release workflow and improve UI components\n\n- Enhance GitHub release workflow to include build numbers and IST timestamps\n- Clean up unused imports and icons in Chess screens and optimize chat sheet layout\n- Add immutability annotations and host mute state tracking in VoiceCallManager"
-    },
-    {
-      "versionName": "2.12",
-      "versionCode": 110,
-      "fileName": "Morgan-v2.12-b110.apk",
-      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.12-110/Morgan-v2.12.apk",
-      "timestampIso": "2026-12-14T22:59:51Z",
-      "timestampIst": "15 Dec 2026, 04:29 AM IST",
-      "summary": "feat(player): add SoloMusicPlayer for solo listening mode\n\nIntroduce SoloMusicPlayer to enable standalone audio playback of tracks and radio stations outside of active Agora voice rooms. Includes smart handoff logic to seamlessly stop solo playback when joining voice calls, along with related UI integrations and GIF repository preview optimizations."
     }
   ]
 }

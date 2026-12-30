@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -69,6 +68,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import com.example.ui.components.NothingMatrixLoader
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
 import com.example.data.ChatMessage
 import com.example.data.SoloMusicPlayer
 import kotlinx.coroutines.delay
@@ -266,13 +268,29 @@ fun VideoNoteBubble(
                             .background(Color.Black.copy(alpha = 0.45f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(
-                            progress = { uploadProgress },
-                            color = Color.White,
-                            trackColor = Color.White.copy(alpha = 0.25f),
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(44.dp)
-                        )
+                        Canvas(modifier = Modifier.size(44.dp)) {
+                            val strokePx = 3.dp.toPx()
+                            val inset = strokePx / 2f
+                            val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                            drawArc(
+                                color = Color.White.copy(alpha = 0.25f),
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = Offset(inset, inset),
+                                size = arcSize,
+                                style = Stroke(width = strokePx)
+                            )
+                            drawArc(
+                                color = Color.White,
+                                startAngle = -90f,
+                                sweepAngle = 360f * uploadProgress.coerceIn(0f, 1f),
+                                useCenter = false,
+                                topLeft = Offset(inset, inset),
+                                size = arcSize,
+                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                            )
+                        }
                     }
                 } else if (uploadFailed) {
                     Box(
@@ -404,10 +422,12 @@ fun VideoNoteBubble(
                     contentAlignment = Alignment.Center
                 ) {
                     if (isSavingVideo) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
+                        NothingMatrixLoader(
+                            sizeDp = 18.dp,
+                            tokens = nothingTokensFor(true, MorganTheme.appearanceStudio.accentMode).copy(
+                                dotMatrixActive = Color.White,
+                                dotMatrixInactive = Color.White.copy(alpha = 0.25f)
+                            )
                         )
                     } else {
                         Icon(
@@ -438,10 +458,12 @@ fun CallEventBubble(
     onCallBack: (isVideo: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = MorganTheme.colors
+    val tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
     val isVideo = message.callType.equals("video", ignoreCase = true)
     val stateUpper = message.callState.orEmpty().uppercase()
     val isMissed = stateUpper == "MISSED" || stateUpper == "DECLINED" || stateUpper == "BUSY"
-    val badgeColor = if (isMissed) Color(0xFFEF4444) else Color(0xFF10B981)
+    val badgeColor = if (isMissed) colors.danger else tokens.sageGreenTint
 
     Surface(
         modifier = modifier

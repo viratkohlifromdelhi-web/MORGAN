@@ -110,14 +110,18 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -130,7 +134,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -796,30 +800,31 @@ fun DotsGameScreen(
                     game.lastClaimedBoxes.isNotEmpty() && isLastActor ->
                         "✨ Box Claimed! $activeName's Bonus Turn!"
                     isLocalPassAndPlay -> "$activeName's Turn · Draw a line"
-                    isMyTurn -> "Your Turn · Draw a line"
+                    isMyTurn -> "Draw a line"
                     else -> "$activeName's Turn"
                 }
             }
 
-            val tickerBg = when {
-                isMyTurn && colors.isNothing -> colors.primaryContainer
-                isMyTurn -> Color(0xFFFFEBD8)
-                else -> colors.surfaceElevated
+            val isNothing = colors.isNothing
+            val nothingTokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
+            val turnAccent = if (isNothing) nothingTokens.nothingRed else colors.primary
+            val turnBg = when {
+                !isMyTurn -> colors.surfaceElevated
+                isNothing -> nothingTokens.nothingRedDim
+                else -> colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f)
             }
-            val tickerBorder = when {
-                isMyTurn && colors.isNothing -> colors.primary.copy(alpha = 0.65f)
-                isMyTurn -> Color(0xFFD94836).copy(alpha = 0.72f)
-                else -> colors.hairline.copy(alpha = 0.65f)
+            val turnBorder = if (isMyTurn) turnAccent.copy(alpha = 0.72f) else colors.hairline.copy(alpha = 0.65f)
+            val turnInk = if (isMyTurn) {
+                if (isNothing) nothingTokens.inkPrimary else colors.primary
+            } else {
+                colors.textPrimary
             }
-            val tickerText = when {
-                isMyTurn && colors.isNothing -> colors.primary
-                isMyTurn -> Color(0xFF9F2E25)
-                else -> colors.textPrimary
-            }
+            val boxCountInk = if (isNothing) nothingTokens.inkSecondary else colors.accentGold
+
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = tickerBg,
-                border = BorderStroke(1.dp, tickerBorder),
+                color = turnBg,
+                border = BorderStroke(1.dp, turnBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(36.dp)
@@ -834,7 +839,7 @@ fun DotsGameScreen(
                     Text(
                         text = statusMessage,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = tickerText,
+                        color = turnInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
@@ -844,10 +849,10 @@ fun DotsGameScreen(
                     Text(
                         text = "${game.boxes.size}/${grid.totalBoxes}",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = GeistMonoFontFamily,
                             fontWeight = FontWeight.ExtraBold
                         ).withTabularDigits(),
-                        color = if (colors.isDark) Color(0xFFFBBF24) else Color(0xFF9A6812)
+                        color = boxCountInk
                     )
                 }
             }
@@ -1150,9 +1155,9 @@ fun DotsGameScreen(
                                         Text(
                                             text = "#${idx + 1}",
                                             style = MaterialTheme.typography.labelLarge.copy(
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = GeistMonoFontFamily,
                                                 fontWeight = FontWeight.ExtraBold
-                                            ),
+                                            ).withTabularDigits(),
                                             color = if (idx == 0) colors.accentGold else colors.textSecondary
                                         )
                                         MorganSquircleAvatar(
@@ -1171,7 +1176,7 @@ fun DotsGameScreen(
                                         Text(
                                             text = "$score boxes",
                                             style = MaterialTheme.typography.labelLarge.copy(
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = GeistMonoFontFamily,
                                                 fontWeight = FontWeight.ExtraBold
                                             ).withTabularDigits(),
                                             color = player.color
@@ -1288,8 +1293,18 @@ fun DotsGameScreen(
         }
         AlertDialog(
             onDismissRequest = { showLeaveDialog = false },
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
-            title = { Text("Leave Dots & Boxes?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    "Leave Dots & Boxes?",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = DisplayFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textPrimary
+                )
+            },
             text = {
                 Text(
                     "If fewer than 2 players remain, this room will close.",
@@ -1371,12 +1386,15 @@ private fun DotsBoardCanvas(
         return Offset(pad + c * stepX, pad + r * stepY)
     }
 
+    val densityLocal = LocalDensity.current
+    val minEdgeHitPx = with(densityLocal) { 22.dp.toPx() }
+
     fun findClosestUnclaimedEdge(tap: Offset, boardPx: Float): String? {
         if (boardPx <= 0f) return null
         val pad = boardPx * 0.085f
         val usable = boardPx - pad * 2f
         val cellSize = usable / maxOf(grid.rows, grid.cols).toFloat()
-        val threshold = cellSize * 0.40f
+        val threshold = (cellSize * 0.46f).coerceAtLeast(minEdgeHitPx)
 
         var bestKey: String? = null
         var bestDist = threshold
@@ -1548,13 +1566,100 @@ private fun DotsBoardCanvas(
                     }
             )
 
-            // Dynamic Claimed Boxes, Ink Edges & Interactive Vertex Dots Layer (reads Animatable States strictly in DrawScope)
-            val monogramPaint = remember {
+            // Hoist all paints, PathEffects, scratch Paths, gradients, and coordinate parsing out of onDraw (B-09).
+            val boldSansTypeface = remember { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+            val monogramPaint = remember(boldSansTypeface) {
                 AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
                     textAlign = AndroidPaint.Align.CENTER
-                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    typeface = boldSansTypeface
                 }
             }
+            val monogramShadowPaint = remember(boldSansTypeface) {
+                AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                    textAlign = AndroidPaint.Align.CENTER
+                    typeface = boldSansTypeface
+                    color = 0x55000000
+                }
+            }
+            val candidateDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f) }
+            val boxClipPath = remember { Path() }
+            val hatchPath = remember { Path() }
+            val studDomeBrush = remember(theme.dotFill, theme.dotBorder) {
+                val highlight = androidx.compose.ui.graphics.lerp(theme.dotFill, Color.White, 0.36f)
+                val shadow = androidx.compose.ui.graphics.lerp(theme.dotFill, theme.dotBorder, 0.45f)
+                Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.0f to highlight,
+                        0.58f to theme.dotFill,
+                        1.0f to shadow
+                    ),
+                    center = Offset(-0.28f, -0.30f),
+                    radius = 1.32f
+                )
+            }
+            val parsedBoxes = remember(boxes) {
+                buildList(boxes.size) {
+                    for ((boxKey, ownerUid) in boxes) {
+                        val u1 = boxKey.indexOf('_')
+                        val u2 = if (u1 >= 0) boxKey.indexOf('_', u1 + 1) else -1
+                        if (u1 < 0 || u2 < 0) continue
+                        val br = boxKey.substring(u1 + 1, u2).toIntOrNull() ?: continue
+                        val bc = boxKey.substring(u2 + 1).toIntOrNull() ?: continue
+                        add(DotsParsedBox(boxKey, br, bc, ownerUid))
+                    }
+                }
+            }
+            val parsedEdges = remember(edges) {
+                buildList(edges.size) {
+                    for ((edgeKey, ownerUid) in edges) {
+                        val u1 = edgeKey.indexOf('_')
+                        val u2 = if (u1 >= 0) edgeKey.indexOf('_', u1 + 1) else -1
+                        if (u1 < 0 || u2 < 0) continue
+                        val isHoriz = when (edgeKey[0]) {
+                            'h' -> true
+                            'v' -> false
+                            else -> continue
+                        }
+                        val er = edgeKey.substring(u1 + 1, u2).toIntOrNull() ?: continue
+                        val ec = edgeKey.substring(u2 + 1).toIntOrNull() ?: continue
+                        add(DotsParsedEdge(edgeKey, isHoriz, er, ec, ownerUid))
+                    }
+                }
+            }
+            val parsedCandidate = remember(dragCandidateEdge) {
+                val cand = dragCandidateEdge ?: return@remember null
+                val u1 = cand.indexOf('_')
+                val u2 = if (u1 >= 0) cand.indexOf('_', u1 + 1) else -1
+                if (u1 < 0 || u2 < 0) return@remember null
+                val isHoriz = when (cand[0]) {
+                    'h' -> true
+                    'v' -> false
+                    else -> return@remember null
+                }
+                val er = cand.substring(u1 + 1, u2).toIntOrNull() ?: return@remember null
+                val ec = cand.substring(u2 + 1).toIntOrNull() ?: return@remember null
+                DotsParsedEdge(cand, isHoriz, er, ec, "")
+            }
+            val animatedEdgeVertices = remember(animatedEdgeKey) {
+                if (animatedEdgeKey.isBlank()) return@remember null
+                val u1 = animatedEdgeKey.indexOf('_')
+                val u2 = if (u1 >= 0) animatedEdgeKey.indexOf('_', u1 + 1) else -1
+                if (u1 < 0 || u2 < 0) return@remember null
+                val er = animatedEdgeKey.substring(u1 + 1, u2).toIntOrNull() ?: return@remember null
+                val ec = animatedEdgeKey.substring(u2 + 1).toIntOrNull() ?: return@remember null
+                when (animatedEdgeKey[0]) {
+                    'h' -> (er to ec) to (er to (ec + 1))
+                    'v' -> (er to ec) to ((er + 1) to ec)
+                    else -> null
+                }
+            }
+            val animatedBoxSet = remember(animatedBoxes) { animatedBoxes.toSet() }
+            val boxRimStroke = remember(densityLocal) { with(densityLocal) { Stroke(width = 1.dp.toPx()) } }
+            val hatchStroke = remember(densityLocal) { with(densityLocal) { Stroke(width = 1.1.dp.toPx()) } }
+            val comboPulseStroke = remember(densityLocal) { with(densityLocal) { Stroke(width = 2.4.dp.toPx()) } }
+            val comboGlowStroke = remember(densityLocal) { with(densityLocal) { Stroke(width = 5.5.dp.toPx()) } }
+
+            // Dynamic Claimed Boxes, Ink Edges & Beveled Metallic Studs Layer (reads Animatable States strictly in DrawScope)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val edgeDrawProgress = edgeDrawProgressState.value
                 val boxPopScale = boxPopScaleState.value
@@ -1566,135 +1671,179 @@ private fun DotsBoardCanvas(
                 val stepY = usable / grid.rows.toFloat()
                 val strokeWidth = (stepX * 0.14f).coerceIn(7f, 15f)
                 val dotRadius = (stepX * 0.125f).coerceIn(6.5f, 12.5f)
+                val cornerR = stepX * 0.14f
+                val inset = stepX * 0.10f
+                val boxW = stepX - inset * 2f
+                val boxH = stepY - inset * 2f
 
-                fun pt(r: Int, c: Int) = Offset(pad + c * stepX, pad + r * stepY)
-
-                fun edgeEndpoints(key: String): Pair<Offset, Offset>? {
-                    val parts = key.split("_")
-                    if (parts.size != 3) return null
-                    val r = parts[1].toIntOrNull() ?: return null
-                    val c = parts[2].toIntOrNull() ?: return null
-                    return when (parts[0]) {
-                        "h" -> pt(r, c) to pt(r, c + 1)
-                        "v" -> pt(r, c) to pt(r + 1, c)
-                        else -> null
-                    }
-                }
-
-                // 2. Claimed Boxes with ReactionPopSpring + Staggered Chain Micro-Glow + Monogram Initial
                 monogramPaint.textSize = (stepX * 0.36f).coerceIn(18f, 44f)
+                monogramShadowPaint.textSize = monogramPaint.textSize
+                val fontMetrics = monogramPaint.fontMetrics
+                val baselineShift = -(fontMetrics.ascent + fontMetrics.descent) / 2f
 
-                for ((boxKey, ownerUid) in boxes) {
-                    val parts = boxKey.split("_")
-                    if (parts.size != 3) continue
-                    val br = parts[1].toIntOrNull() ?: continue
-                    val bc = parts[2].toIntOrNull() ?: continue
-                    val owner = players[ownerUid]
+                fun ptX(c: Int) = pad + c * stepX
+                fun ptY(r: Int) = pad + r * stepY
+
+                // 2. Claimed Boxes with Foil Diagonal Cross-Hatch, Embossed Monogram & Chain Combo Pulse
+                for (i in parsedBoxes.indices) {
+                    val box = parsedBoxes[i]
+                    val owner = players[box.ownerUid]
                     val ownerColor = owner?.color ?: myColor
-                    val animIdx = animatedBoxes.indexOf(boxKey)
-                    val isNewlyPopped = animIdx >= 0
+                    val isNewlyPopped = box.key in animatedBoxSet
                     val fillFraction = if (isNewlyPopped) boxPopScale.coerceIn(0f, 1f) else 1f
-                    val scale = 1f
 
-                    val tl = pt(br, bc)
-                    val cx = tl.x + stepX * 0.5f
-                    val cy = tl.y + stepY * 0.5f
-                    val inset = stepX * 0.10f
-                    val boxW = (stepX - inset * 2f) * scale
-                    val boxH = (stepY - inset * 2f) * scale
+                    val left = ptX(box.col) + inset
+                    val top = ptY(box.row) + inset
+                    val cx = left + boxW * 0.5f
+                    val cy = top + boxH * 0.5f
 
                     drawRoundRect(
-                        color = ownerColor.copy(alpha = 0.22f * fillFraction),
-                        topLeft = Offset(cx - boxW / 2f, cy - boxH / 2f),
+                        color = ownerColor.copy(alpha = 0.20f * fillFraction),
+                        topLeft = Offset(left, top),
                         size = Size(boxW, boxH),
-                        cornerRadius = CornerRadius(stepX * 0.14f, stepX * 0.14f)
+                        cornerRadius = CornerRadius(cornerR, cornerR)
                     )
 
-                    // Centered player monogram initial
+                    // Subtle diagonal foil cross-hatch clipped to rounded box interior
+                    boxClipPath.reset()
+                    boxClipPath.addRoundRect(
+                        RoundRect(left, top, left + boxW, top + boxH, CornerRadius(cornerR, cornerR))
+                    )
+                    clipPath(boxClipPath) {
+                        hatchPath.reset()
+                        val hStep = (boxW / 4.5f).coerceAtLeast(10f)
+                        var hx = left - boxH
+                        while (hx < left + boxW + boxH) {
+                            hatchPath.moveTo(hx, top + boxH)
+                            hatchPath.lineTo(hx + boxH, top)
+                            hx += hStep
+                        }
+                        drawPath(
+                            path = hatchPath,
+                            color = ownerColor.copy(alpha = 0.12f * fillFraction),
+                            style = hatchStroke
+                        )
+                    }
+
+                    // Crisp inner foil hairline rim
+                    drawRoundRect(
+                        color = ownerColor.copy(alpha = 0.42f * fillFraction),
+                        topLeft = Offset(left + 0.5f, top + 0.5f),
+                        size = Size(boxW - 1f, boxH - 1f),
+                        cornerRadius = CornerRadius(cornerR, cornerR),
+                        style = boxRimStroke
+                    )
+
+                    // Embossed player monogram initial (1.5px shadow + crisp ink)
+                    val initial = owner?.initial ?: "P"
+                    val textY = cy + baselineShift
+                    monogramShadowPaint.alpha = (if (theme.monogramTextOnDark) 115 else 65)
+                    drawContext.canvas.nativeCanvas.drawText(initial, cx, textY + 1.5f, monogramShadowPaint)
                     monogramPaint.color = if (theme.monogramTextOnDark) {
                         ownerColor.copy(alpha = 0.96f).toArgb()
                     } else {
                         ownerColor.toArgb()
                     }
-                    val fontMetrics = monogramPaint.fontMetrics
-                    val textY = cy - (fontMetrics.ascent + fontMetrics.descent) / 2f
-                    drawContext.canvas.nativeCanvas.drawText(
-                        owner?.initial ?: "P",
-                        cx,
-                        textY,
-                        monogramPaint
-                    )
+                    drawContext.canvas.nativeCanvas.drawText(initial, cx, textY, monogramPaint)
 
-                    // Radial mini-sparks on newly claimed box
+                    // Chain combo pulse glow halo + crisp ring + radial mini-sparks on newly claimed box
                     if (isNewlyPopped && sparkProgress < 1f) {
                         val sparkAlpha = (1f - sparkProgress).coerceIn(0f, 1f)
-                        val sparkDist = stepX * (0.18f + 0.40f * sparkProgress)
-                        for (k in 0 until 8) {
-                            val angle = (k * PI / 4.0).toFloat()
-                            val sx = cx + cos(angle) * sparkDist
-                            val sy = cy + sin(angle) * sparkDist
+                        val isMultiChain = animatedBoxSet.size >= 2
+                        val pulseInset = inset * (1f - sparkProgress * 0.65f)
+                        val glowColor = if (isMultiChain) Color(0xFFF59E0B) else ownerColor
+                        drawRoundRect(
+                            color = glowColor.copy(alpha = (if (isMultiChain) 0.34f else 0.22f) * sparkAlpha),
+                            topLeft = Offset(ptX(box.col) + pulseInset, ptY(box.row) + pulseInset),
+                            size = Size(stepX - pulseInset * 2f, stepY - pulseInset * 2f),
+                            cornerRadius = CornerRadius(cornerR * 1.15f, cornerR * 1.15f),
+                            style = comboGlowStroke
+                        )
+                        drawRoundRect(
+                            color = ownerColor.copy(alpha = 0.72f * sparkAlpha),
+                            topLeft = Offset(ptX(box.col) + pulseInset, ptY(box.row) + pulseInset),
+                            size = Size(stepX - pulseInset * 2f, stepY - pulseInset * 2f),
+                            cornerRadius = CornerRadius(cornerR * 1.1f, cornerR * 1.1f),
+                            style = comboPulseStroke
+                        )
+                        val sparkDist = stepX * (0.18f + 0.42f * sparkProgress)
+                        val sparkCount = if (isMultiChain) 10 else 8
+                        for (k in 0 until sparkCount) {
+                            val angle = (k * (2.0 * PI / sparkCount)).toFloat()
                             drawCircle(
-                                color = ownerColor.copy(alpha = sparkAlpha),
-                                radius = (4.5f * (1f - sparkProgress * 0.5f)).coerceAtLeast(1.5f),
-                                center = Offset(sx, sy)
+                                color = (if (isMultiChain && k % 2 == 0) glowColor else ownerColor).copy(alpha = sparkAlpha),
+                                radius = (4.8f * (1f - sparkProgress * 0.45f)).coerceAtLeast(1.6f),
+                                center = Offset(cx + cos(angle) * sparkDist, cy + sin(angle) * sparkDist)
                             )
                         }
                     }
                 }
 
                 // 3. Drag-to-Draw Dashed Glowing Candidate Line
-                dragCandidateEdge?.let { candKey ->
-                    val (a, b) = edgeEndpoints(candKey) ?: return@let
+                parsedCandidate?.let { cand ->
+                    val ax = ptX(cand.col)
+                    val ay = ptY(cand.row)
+                    val bx = ptX(if (cand.isHoriz) cand.col + 1 else cand.col)
+                    val by = ptY(if (cand.isHoriz) cand.row else cand.row + 1)
                     drawLine(
                         color = myColor.copy(alpha = 0.35f),
-                        start = a,
-                        end = b,
+                        start = Offset(ax, ay),
+                        end = Offset(bx, by),
                         strokeWidth = strokeWidth * 1.7f,
                         cap = StrokeCap.Round
                     )
                     drawLine(
                         color = myColor,
-                        start = a,
-                        end = b,
+                        start = Offset(ax, ay),
+                        end = Offset(bx, by),
                         strokeWidth = strokeWidth * 0.9f,
                         cap = StrokeCap.Round,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
+                        pathEffect = candidateDashEffect
                     )
                 }
 
-                // 4. Claimed Edges (midpoint-outward ink snap with GamePhysicsSpring + soft last-move glow)
-                val pulsedVertices = hashSetOf<Pair<Int, Int>>()
-                if (animatedEdgeKey.isNotBlank() && edgeDrawProgress in 0.01f..1.15f) {
-                    val parts = animatedEdgeKey.split("_")
-                    if (parts.size == 3) {
-                        val er = parts[1].toIntOrNull()
-                        val ec = parts[2].toIntOrNull()
-                        if (er != null && ec != null) {
-                            pulsedVertices.add(er to ec)
-                            if (parts[0] == "h") pulsedVertices.add(er to (ec + 1))
-                            else if (parts[0] == "v") pulsedVertices.add((er + 1) to ec)
-                        }
-                    }
-                }
+                // 4. Elevated Claimed Edges (soft shadow + body + thin inner specular ridge)
+                val pulseEndpoints = if (edgeDrawProgress in 0.01f..1.15f) animatedEdgeVertices else null
+                val pv1 = pulseEndpoints?.first
+                val pv2 = pulseEndpoints?.second
 
-                for ((edgeKey, ownerUid) in edges) {
-                    val (a, b) = edgeEndpoints(edgeKey) ?: continue
-                    val ownerColor = players[ownerUid]?.color ?: myColor
-                    val isLast = edgeKey == lastEdgeKey
-                    val t = if (edgeKey == animatedEdgeKey) edgeDrawProgress.coerceIn(0f, 1f) else 1f
-                    val mid = Offset((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f)
-                    val startPt = Offset(mid.x + (a.x - mid.x) * t, mid.y + (a.y - mid.y) * t)
-                    val endPt = Offset(mid.x + (b.x - mid.x) * t, mid.y + (b.y - mid.y) * t)
+                for (i in parsedEdges.indices) {
+                    val edge = parsedEdges[i]
+                    val ax = ptX(edge.col)
+                    val ay = ptY(edge.row)
+                    val bx = ptX(if (edge.isHoriz) edge.col + 1 else edge.col)
+                    val by = ptY(if (edge.isHoriz) edge.row else edge.row + 1)
+                    val ownerColor = players[edge.ownerUid]?.color ?: myColor
+                    val isLast = edge.key == lastEdgeKey
+                    val t = if (edge.key == animatedEdgeKey) edgeDrawProgress.coerceIn(0f, 1f) else 1f
+                    val midX = (ax + bx) * 0.5f
+                    val midY = (ay + by) * 0.5f
+                    val sx = midX + (ax - midX) * t
+                    val sy = midY + (ay - midY) * t
+                    val ex = midX + (bx - midX) * t
+                    val ey = midY + (by - midY) * t
+                    val startPt = Offset(sx, sy)
+                    val endPt = Offset(ex, ey)
 
                     if (isLast) {
                         drawLine(
-                            color = ownerColor.copy(alpha = 0.36f),
+                            color = ownerColor.copy(alpha = 0.32f),
                             start = startPt,
                             end = endPt,
                             strokeWidth = strokeWidth * 2.0f,
                             cap = StrokeCap.Round
                         )
                     }
+                    // Soft grounded elevation shadow
+                    val shadowOffY = strokeWidth * 0.22f
+                    drawLine(
+                        color = Color.Black.copy(alpha = 0.26f),
+                        start = Offset(sx, sy + shadowOffY),
+                        end = Offset(ex, ey + shadowOffY),
+                        strokeWidth = strokeWidth * 1.06f,
+                        cap = StrokeCap.Round
+                    )
+                    // Primary ink stroke
                     drawLine(
                         color = ownerColor,
                         start = startPt,
@@ -1702,15 +1851,27 @@ private fun DotsBoardCanvas(
                         strokeWidth = strokeWidth,
                         cap = StrokeCap.Round
                     )
+                    // Thin inner top/left specular ridge
+                    val ridgeOff = -strokeWidth * 0.22f
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.30f),
+                        start = if (edge.isHoriz) Offset(sx, sy + ridgeOff) else Offset(sx + ridgeOff, sy),
+                        end = if (edge.isHoriz) Offset(ex, ey + ridgeOff) else Offset(ex + ridgeOff, ey),
+                        strokeWidth = (strokeWidth * 0.28f).coerceAtLeast(1.5f),
+                        cap = StrokeCap.Round
+                    )
                 }
 
-                // 5. Chamfered Ivory / Charcoal / Brass Dots on Top (with spring pulse on connected vertices)
+                // 5. Beveled Metallic Studs on Top (contact shadow + machined rim + radial dome + specular glint)
                 val vertexPulseMul = 1f + 0.24f * kotlin.math.sin(edgeDrawProgress.coerceIn(0f, 1f) * PI).toFloat()
                 for (r in 0..grid.rows) {
+                    val cy = ptY(r)
                     for (c in 0..grid.cols) {
-                        val center = pt(r, c)
-                        val isDragOrigin = dragStartDot == (r to c)
-                        val isConnectedPulse = (r to c) in pulsedVertices
+                        val cx = ptX(c)
+                        val center = Offset(cx, cy)
+                        val isDragOrigin = dragStartDot?.let { it.first == r && it.second == c } == true
+                        val isConnectedPulse = (pv1 != null && pv1.first == r && pv1.second == c) ||
+                            (pv2 != null && pv2.first == r && pv2.second == c)
                         val rScaled = if (isConnectedPulse) dotRadius * vertexPulseMul else dotRadius
                         if (isDragOrigin) {
                             drawCircle(
@@ -1719,15 +1880,30 @@ private fun DotsBoardCanvas(
                                 center = center
                             )
                         }
+                        // Contact shadow
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.32f),
+                            radius = rScaled + 2.0f,
+                            center = Offset(cx, cy + 2.0f)
+                        )
+                        // Outer chamfered bezel rim
                         drawCircle(
                             color = theme.dotBorder,
                             radius = rScaled + 1.8f,
                             center = center
                         )
+                        // Radial metallic dome gradient (zero alloc via unit-space transform)
+                        withTransform({
+                            translate(cx, cy)
+                            scale(rScaled, rScaled, pivot = Offset.Zero)
+                        }) {
+                            drawCircle(brush = studDomeBrush, radius = 1f, center = Offset.Zero)
+                        }
+                        // Crisp top-left specular glint
                         drawCircle(
-                            color = theme.dotFill,
-                            radius = rScaled,
-                            center = center
+                            color = Color.White.copy(alpha = 0.56f),
+                            radius = (rScaled * 0.24f).coerceAtLeast(1.2f),
+                            center = Offset(cx - rScaled * 0.30f, cy - rScaled * 0.32f)
                         )
                     }
                 }
@@ -1735,6 +1911,9 @@ private fun DotsBoardCanvas(
         }
     }
 }
+
+private class DotsParsedBox(val key: String, val row: Int, val col: Int, val ownerUid: String)
+private class DotsParsedEdge(val key: String, val isHoriz: Boolean, val row: Int, val col: Int, val ownerUid: String)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1953,7 +2132,13 @@ private fun DotsInGameChatOverlay(
                             items(
                                 items = reversedMessages,
                                 key = { it.id },
-                                contentType = { if (it.isSystem || it.senderUid == "system" || it.senderUid.isBlank()) "dots_sys" else "dots_msg" }
+                                contentType = { msg ->
+                                    when {
+                                        msg.isSystem || msg.senderUid == "system" || msg.senderUid.isBlank() -> "system"
+                                        msg.stickerId.isNotBlank() -> "sticker"
+                                        else -> "text"
+                                    }
+                                }
                             ) { msg ->
                                 val isMine = msg.senderUid == currentUserId
                                 if (msg.isSystem || msg.senderUid == "system" || msg.senderUid.isBlank()) {
@@ -2091,11 +2276,7 @@ private fun DotsInGameChatOverlay(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(
-                            items = KineticStickerPack.all.take(10),
-                            key = { it.id },
-                            contentType = { "dots_sticker" }
-                        ) { st ->
+                        items(KineticStickerPack.all.take(10), key = { it.id }, contentType = { "sticker_chip" }) { st ->
                             Box(
                                 modifier = Modifier
                                     .size(64.dp)
@@ -2131,11 +2312,7 @@ private fun DotsInGameChatOverlay(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(
-                            items = gameEmojis,
-                            key = { "dots_emoji_$it" },
-                            contentType = { "dots_emoji" }
-                        ) { emoji ->
+                        items(gameEmojis, key = { it }, contentType = { "emoji_chip" }) { emoji ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()
@@ -2150,11 +2327,7 @@ private fun DotsInGameChatOverlay(
                                 }
                             }
                         }
-                        items(
-                            items = DOTS_QUICK_BANTER,
-                            key = { "dots_banter_$it" },
-                            contentType = { "dots_banter" }
-                        ) { banter ->
+                        items(DOTS_QUICK_BANTER, key = { it }, contentType = { "banter_chip" }) { banter ->
                             Surface(
                                 onClick = {
                                     FeedbackManager.playEmojiPop()
@@ -2323,6 +2496,7 @@ private fun DotsInviteFriendSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -2340,11 +2514,7 @@ private fun DotsInviteFriendSheet(
                     .fillMaxWidth()
                     .height(300.dp)
             ) {
-                items(
-                    items = friends.take(25),
-                    key = { it.uid.ifBlank { it.id } },
-                    contentType = { "dots_invite_user" }
-                ) { user ->
+                items(friends.take(25), key = { it.uid.ifBlank { it.id } }, contentType = { "invite_friend_row" }) { user ->
                     val targetUid = user.uid.ifBlank { user.id }
                     val matchingDm = availableChats.firstOrNull { !it.isGroup && targetUid in it.participantIds }
                     Surface(
@@ -2562,6 +2732,11 @@ private fun DotsPlayerScorePod(
                         isSelf -> "You"
                         else -> "P${player.seatIndex + 1}"
                     }
+                    val presenceTint = if (colors.isNothing) {
+                        com.example.ui.theme.nothingTokensFor(colors.isDark).nothingRedText
+                    } else {
+                        colors.success
+                    }
                     Text(
                         text = presenceText,
                         style = MaterialTheme.typography.labelSmall.copy(
@@ -2569,8 +2744,8 @@ private fun DotsPlayerScorePod(
                             fontWeight = if (isTypingInChat) FontWeight.Bold else FontWeight.Normal
                         ),
                         color = when {
-                            isTypingInChat -> if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)
-                            isInChat -> (if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)).copy(alpha = 0.85f)
+                            isTypingInChat -> presenceTint
+                            isInChat -> presenceTint.copy(alpha = 0.85f)
                             else -> player.color
                         },
                         maxLines = 1
@@ -2579,7 +2754,7 @@ private fun DotsPlayerScorePod(
                 Text(
                     text = "$score",
                     style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = GeistMonoFontFamily,
                         fontWeight = FontWeight.ExtraBold
                     ).withTabularDigits(),
                     color = player.color

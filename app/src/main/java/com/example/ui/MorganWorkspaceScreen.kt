@@ -47,7 +47,6 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -3910,13 +3909,13 @@ fun MorganWorkspaceScreen(
             targetChat.isGroupAdmin(viewModel.currentUserId) ||
             isCurrentUserAdmin
         AlertDialog(
+            shape = RoundedCornerShape(24.dp),
             onDismissRequest = {
                 if (!isDeletingChat) pendingDeleteChat = null
             },
             containerColor = dialogColors.surfaceElevated,
             titleContentColor = dialogColors.textPrimary,
             textContentColor = dialogColors.textSecondary,
-            shape = RoundedCornerShape(24.dp),
             title = {
                 Text(
                     text = if (canHardDelete) "Delete chat permanently?" else "Exit & delete chat?",
@@ -3943,11 +3942,7 @@ fun MorganWorkspaceScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.padding(top = 4.dp)
                         ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.2.dp,
-                                color = Color(0xFFFF646E)
-                            )
+                            com.example.ui.components.NothingMatrixLoader(sizeDp = 18.dp)
                             Text(
                                 text = "Deleting messages & media...",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),

@@ -61,7 +61,8 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.example.ui.components.NothingMatrixLoader
+import com.example.ui.theme.nothingTokensFor
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -158,10 +159,20 @@ fun TruthDareDockedStageCard(
     val ranked = remember(session.players, session.scores, session.participants) { session.rankedPlayers() }
     var isScoreboardPeekOpen by remember(session.chatId) { mutableStateOf(false) }
 
-    val cardBg = if (isDark) Color(0xFF1A1513) else Color(0xFFFFFBF4)
-    val cardBorder = Brush.horizontalGradient(
-        colors = listOf(TdDareEmber.copy(alpha = 0.46f), TdStageGold.copy(alpha = 0.42f), TdTruthTeal.copy(alpha = 0.46f))
-    )
+    val isNothing = colors.isNothing
+    val nothingTokens = com.example.ui.theme.nothingTokensFor(isDark)
+    val cardBg = if (isNothing) {
+        nothingTokens.surfaceCard
+    } else {
+        colors.surface
+    }
+    val cardBorder: Brush = if (isNothing) {
+        androidx.compose.ui.graphics.SolidColor(nothingTokens.hairlineStrong)
+    } else {
+        Brush.horizontalGradient(
+            colors = listOf(TdDareEmber.copy(alpha = 0.52f), TdStageGold.copy(alpha = 0.44f), TdTruthTeal.copy(alpha = 0.52f))
+        )
+    }
 
     val phaseBadge = when (session.status) {
         TruthDareStatus.IDLE -> "READY"
@@ -182,10 +193,10 @@ fun TruthDareDockedStageCard(
         label = "td_stage_chevron_rot"
     )
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(if (isNothing) 20.dp else 22.dp),
         color = cardBg,
         border = BorderStroke(1.dp, cardBorder),
-        shadowElevation = 6.dp,
+        shadowElevation = if (isNothing) 0.dp else 6.dp,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -204,10 +215,11 @@ fun TruthDareDockedStageCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
+                val phaseAccent = if (isNothing) nothingTokens.nothingRed else TdDareEmber
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = TdDareEmber.copy(alpha = 0.18f),
-                    border = BorderStroke(1.dp, TdDareEmber.copy(alpha = 0.55f))
+                    color = phaseAccent.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.55f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -217,7 +229,7 @@ fun TruthDareDockedStageCard(
                         Icon(
                             imageVector = Icons.Rounded.LocalFireDepartment,
                             contentDescription = null,
-                            tint = TdDareEmber,
+                            tint = phaseAccent,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
@@ -227,8 +239,8 @@ fun TruthDareDockedStageCard(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 9.5.sp,
                                 letterSpacing = 0.5.sp
-                            ),
-                            color = TdDareEmber
+                            ).withTabularDigits(),
+                            color = phaseAccent
                         )
                     }
                 }
@@ -1335,10 +1347,12 @@ private fun Step3AskerPromptingBody(
                         .testTag("td_send_challenge_btn")
                 ) {
                     if (isUploading) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
+                        NothingMatrixLoader(
+                            sizeDp = 18.dp,
+                            tokens = nothingTokensFor(isDark = true).copy(
+                                inkPrimary = Color.White,
+                                nothingRed = Color.White
+                            )
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Uploading…", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)

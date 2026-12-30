@@ -67,7 +67,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -755,11 +754,7 @@ fun ContactProfileScreen(
                                                 .testTag("contact_profile_follow_button")
                                         ) {
                                             if (isFollowBusy) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(16.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = colors.textPrimary
-                                                )
+                                                com.example.ui.components.NothingMatrixLoader(sizeDp = 16.dp)
                                             } else {
                                                 Text(
                                                     text = "Following",
@@ -787,11 +782,7 @@ fun ContactProfileScreen(
                                                 .testTag("contact_profile_follow_button")
                                         ) {
                                             if (isFollowBusy) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(16.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = colors.onPrimary
-                                                )
+                                                com.example.ui.components.NothingMatrixLoader(sizeDp = 16.dp)
                                             } else {
                                                 Text(
                                                     text = if (isFollowedByThem) "Follow Back" else "Follow",
@@ -848,11 +839,7 @@ fun ContactProfileScreen(
                                                     .testTag("contact_profile_send_request_button")
                                             ) {
                                                 if (isConnectionBusy) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(16.dp),
-                                                        strokeWidth = 2.dp,
-                                                        color = colors.primary
-                                                    )
+                                                    com.example.ui.components.NothingMatrixLoader(sizeDp = 16.dp)
                                                 } else {
                                                     Icon(
                                                         imageVector = Icons.Rounded.PersonAdd,
@@ -1699,8 +1686,8 @@ fun ContactProfileScreen(
                 ) {
                     itemsIndexed(
                         items = flatSharedMedia,
-                        key = { index, triple -> "${triple.first.url}_$index" },
-                        contentType = { _, triple -> if (triple.first.isVideo) "shared_video" else "shared_image" }
+                        key = { index, (item, _, _) -> "${item.url.ifBlank { item.thumbnailUrl }}#$index" },
+                        contentType = { _, (item, _, _) -> if (item.isVideo) "shared_video" else "shared_image" }
                     ) { index, (item, _, _) ->
                         Box(
                             modifier = Modifier
@@ -1937,8 +1924,11 @@ fun ContactProfileScreen(
 
     if (showBlockConfirm) {
         AlertDialog(
-            onDismissRequest = { showBlockConfirm = false },
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            onDismissRequest = { showBlockConfirm = false },
             title = {
                 Text(
                     text = "Block $displayName?",

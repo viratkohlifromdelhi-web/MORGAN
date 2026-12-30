@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -98,17 +99,14 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -253,6 +251,7 @@ fun MagazineProfileScreen(
     var showChatThemes by remember { mutableStateOf(false) }
     var showGames by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
+    var showAppearanceStudio by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     var showFeedbackDetails by remember { mutableStateOf(false) }
     var showSystemTools by remember { mutableStateOf(false) }
@@ -641,11 +640,7 @@ fun MagazineProfileScreen(
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         if (isUploadingAvatar) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(11.dp),
-                                                strokeWidth = 2.dp,
-                                                color = colors.onPrimary
-                                            )
+                                            com.example.ui.components.NothingMatrixLoader(sizeDp = 12.dp)
                                         } else {
                                             Icon(
                                                 imageVector = Icons.Rounded.AddAPhoto,
@@ -929,10 +924,16 @@ fun MagazineProfileScreen(
                 }
             }
 
+            if (showAppearanceStudio) {
+                AppearanceStudioSheet(onDismiss = { showAppearanceStudio = false })
+            }
             if (showQuickBioDialog) {
                 AlertDialog(
                     onDismissRequest = { if (!isSavingQuickBio) showQuickBioDialog = false },
+                    shape = RoundedCornerShape(24.dp),
                     containerColor = colors.surface,
+                    titleContentColor = colors.textPrimary,
+                    textContentColor = colors.textSecondary,
                     title = {
                         Text(
                             text = "Edit Bio",
@@ -1067,15 +1068,22 @@ fun MagazineProfileScreen(
                             }
                         }
 
-                        LinearProgressIndicator(
-                            progress = { (setupFilledCount / 6f).coerceIn(0.08f, 1f) },
-                            color = colors.primary,
-                            trackColor = colors.surfaceElevated,
+                        val setupProgress = (setupFilledCount / 6f).coerceIn(0.08f, 1f)
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)
                                 .clip(CircleShape)
-                        )
+                                .background(colors.surfaceElevated)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(setupProgress)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(colors.primary)
+                            )
+                        }
                     }
                 }
             }
@@ -1090,6 +1098,64 @@ fun MagazineProfileScreen(
             if (showAppearance) {
                 // 5. Appearance Settings — strictly separated into Global App Theme & Chat Window Theme
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val studioPrefs = MorganTheme.appearanceStudio
+                    val studioTokens = com.example.ui.theme.nothingTokensFor(
+                        isDark = colors.isDark,
+                        accentMode = studioPrefs.accentMode
+                    )
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            showAppearanceStudio = true
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (colors.isNothing) studioTokens.surfaceCard else colors.surfaceElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (colors.isNothing) studioTokens.hairlineStrong else colors.primary.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_appearance_studio_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "APPEARANCE STUDIO",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontFamily = com.example.ui.theme.displayFontFamilyFor(studioPrefs.displayFontPreset),
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 1.sp
+                                    ),
+                                    color = if (colors.isNothing) studioTokens.inkPrimary else colors.textPrimary
+                                )
+                                Text(
+                                    text = "${studioPrefs.surfaceStyle.displayLabel} · ${studioPrefs.accentMode.displayLabel} · ${studioPrefs.bubbleStyle.displayLabel}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = com.example.ui.theme.GeistMonoFontFamily
+                                    ).withTabularDigits(),
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(studioTokens.signalAccent)
+                            )
+                        }
+                    }
                     SectionLabel("App Theme")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2393,10 +2459,7 @@ private fun ProfileLocationShareSection(
                         .testTag("profile_update_location_btn")
                 ) {
                     if (isLocating) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
+                        com.example.ui.components.NothingMatrixLoader(sizeDp = 16.dp)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Finding location...")
                     } else {

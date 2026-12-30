@@ -23,13 +23,20 @@ data class LocalLudoConfig(
     val maxPlayers: Int = 4,
     val humanSeat: Int = 2, // Default Yellow (bottom-right)
     val mode: LocalLudoMode = LocalLudoMode.SOLO_VS_BOTS,
-    val gameMode: LudoGameMode = LudoGameMode.CLASSIC
+    val gameMode: LudoGameMode = LudoGameMode.CLASSIC,
+    val rules: LudoRulesConfig = LudoRulesConfig.CLASSIC
 ) {
     fun normalized(): LocalLudoConfig {
         val clampedCount = maxPlayers.coerceIn(2, 6)
         val seats = LudoEngine.seatOrderForMaxPlayers(clampedCount)
         val validHumanSeat = if (humanSeat in seats) humanSeat else seats.last()
-        return copy(maxPlayers = clampedCount, humanSeat = validHumanSeat)
+        val normRules = rules.normalized(clampedCount)
+        return copy(
+            maxPlayers = clampedCount,
+            humanSeat = validHumanSeat,
+            gameMode = normRules.legacyGameMode,
+            rules = normRules
+        )
     }
 }
 
@@ -215,7 +222,7 @@ class LocalLudoController(
             diceValue = 0,
             consecutiveSixes = 0,
             turnStartedAt = now,
-            tokens = LudoGameState.initialTokenMap(seats, normalized.gameMode),
+            tokens = LudoGameState.initialTokenMap(seats, normalized.gameMode, rules = normalized.rules),
             lastAction = LudoLastAction(),
             finishOrder = emptyList(),
             winners = emptyList(),
@@ -244,8 +251,8 @@ class LocalLudoController(
                 seat = normalized.humanSeat,
                 text = when (normalized.mode) {
                     LocalLudoMode.FULL_SANDBOX -> "Full Sandbox ready — control all ${normalized.maxPlayers} seats & pick any dice 1–6!"
-                    LocalLudoMode.PASS_AND_PLAY -> "Pass & Play (${normalized.maxPlayers} players, ${if (normalized.gameMode == LudoGameMode.QUICK) "Quick" else "Classic"}) ready! Pass the phone each turn."
-                    LocalLudoMode.SOLO_VS_BOTS -> "Solo vs Smart Bots (${if (normalized.gameMode == LudoGameMode.QUICK) "Quick" else "Classic"}) ready! Roll to start."
+                    LocalLudoMode.PASS_AND_PLAY -> "Pass & Play (${normalized.maxPlayers}P • ${normalized.rules.summaryBadges().take(3).joinToString(" · ")}) ready!"
+                    LocalLudoMode.SOLO_VS_BOTS -> "Solo vs Bots (${normalized.rules.summaryBadges().take(3).joinToString(" · ")}) ready! Roll to start."
                 },
                 isQuickEmoji = false,
                 ts = now
@@ -262,7 +269,8 @@ class LocalLudoController(
                 status = LudoRoomStatus.PLAYING,
                 createdAt = now,
                 allowCustomDiceForAll = normalized.mode == LocalLudoMode.FULL_SANDBOX,
-                mode = normalized.gameMode
+                mode = normalized.gameMode,
+                rules = normalized.rules
             ),
             players = players,
             game = initialGame,
@@ -454,16 +462,20 @@ class LocalLudoController(
         }
 
         val isSix = state.isSixPlayerBoard
+        val rules = state.meta?.effectiveRules ?: cfg.rules
         val homeStep = LudoEngine.homeStep(isSix)
-        val seatTokens = game.tokensForSeat(seat)
+        val controlSeat = LudoEngine.effectiveControllableSeat(game.tokens, seat, game.finishOrder, rules, isSix)
+        val seatTokens = game.tokensForSeat(controlSeat)
         val pos = seatTokens.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
-        val valid = LudoEngine.computeMovableTokens(seatTokens, game.diceValue, isSix)
+        val valid = LudoEngine.getValidTokenIndices(game, seat, game.diceValue, isSix, rules)
         if (tokenIdx !in valid) {
             if (enableSound) FeedbackManager.playInvalidAction()
+            val exitHint = if (rules.exitOnOneOrSix) "Need 1 or 6 to unlock this piece" else "Need a 6 to unlock this piece"
             val reason = when {
-                pos == LudoEngine.BASE_STEP && game.diceValue != 6 -> "Need a 6 to unlock this piece"
+                pos == LudoEngine.BASE_STEP && !LudoEngine.isExitRoll(game.diceValue, rules.exitOnOneOrSix) -> exitHint
                 pos == homeStep -> "This piece is already Home!"
                 pos + game.diceValue > homeStep -> "Need exact ${homeStep - pos} to enter Home"
+                rules.safeBlocks == SafeBlockMode.BLOCKADE -> "Blocked by opponent shield wall!"
                 else -> "Piece #${tokenIdx + 1} can't move with ${game.diceValue}"
             }
             showBanner(reason, kind = LudoBannerKind.ERROR, durationMs = 2_200L)
@@ -499,7 +511,7 @@ class LocalLudoController(
             seat = cfg.humanSeat,
             activeSeats = state.activeSeats,
             nowMs = System.currentTimeMillis(),
-            tokensToWin = cfg.gameMode.tokensToWin,
+            tokensToWin = cfg.rules.tokensPerPlayer,
             isSixPlayer = state.isSixPlayerBoard
         ) ?: return
         applyMoveOutcome(outcome)
@@ -557,18 +569,15 @@ class LocalLudoController(
         }
         val state = _boardState.value
         val pityKey = state.playerBySeat(seat)?.uid ?: "seat_$seat"
-        val activeUids = state.activeSeats.map { s -> state.playerBySeat(s)?.uid ?: "seat_$s" }
-        val res = LudoDiceEngineRouter.rollDice(
-            game = game,
-            seat = seat,
-            uid = pityKey,
-            activeSeats = state.activeSeats,
-            activeUids = activeUids,
-            tokensToWin = cfg.gameMode.tokensToWin,
-            shieldedSeats = overrides.shieldedSeats,
-            isSixPlayer = state.isSixPlayerBoard
+        val rules = state.meta?.effectiveRules ?: cfg.rules
+        val forcedBlockedSix = if (rules.tripleSixRule == TripleSixRule.BANNED && game.consecutiveSixes >= 2) 6 else null
+        val (rolled, nextRng) = LudoDiceRng.rollForRules(
+            rngState = game.rngState,
+            key = pityKey,
+            rules = rules,
+            forcedBlockedFace = forcedBlockedSix
         )
-        return Triple(res.dice, res.nextRngState, res.flavorTag)
+        return Triple(rolled, nextRng, if (rolled == 6) "SIX" else "")
     }
 
     private fun commitRollImmediate(
@@ -580,6 +589,7 @@ class LocalLudoController(
     ) {
         val state = _boardState.value
         val isSix = state.isSixPlayerBoard
+        val rules = state.meta?.effectiveRules ?: _config.value.rules
         val now = System.currentTimeMillis()
         val outcome = LudoEngine.applyRoll(
             game = state.game,
@@ -588,7 +598,8 @@ class LocalLudoController(
             activeSeats = state.activeSeats,
             nowMs = now,
             ignoreTripleSixPenalty = ignoreTripleSix,
-            isSixPlayer = isSix
+            isSixPlayer = isSix,
+            rules = rules
         ) ?: return
 
         val seatToUid = state.activeSeats.associateWith { s -> state.playerBySeat(s)?.uid ?: "seat_$s" }
@@ -611,20 +622,29 @@ class LocalLudoController(
             seatToUid = seatToUid,
             isSixPlayer = isSix
         )
+        val nextRollId = state.game.lastRoll.rollId + 1L
         val nextLastRoll = LudoLastRoll(
-            rollId = state.game.lastRoll.rollId + 1L,
+            rollId = nextRollId,
             rollerUid = pityKey,
             value = dice,
             timestamp = now,
             isTripleSixBurn = outcome.wasTripleSix,
-            flavorTag = if (outcome.wasTripleSix) "" else flavorTag.ifBlank { if (dice == 6) "SIX" else "" }
+            flavorTag = if (outcome.wasTripleSix) "TRIPLE_SIX" else flavorTag.ifBlank { if (dice == 6) "SIX" else "" }
         )
+        val nextRollHistory = (state.game.rollHistory + LudoRollLogEntry(
+            rollId = nextRollId,
+            seat = seat,
+            uid = pityKey,
+            value = dice,
+            ts = now
+        )).takeLast(LudoRollLogEntry.MAX_HISTORY_SIZE)
         val nextGame = outcome.nextState.copy(
             lastRoll = nextLastRoll,
             rngState = updatedRng,
             matchStats = updatedStats,
             pity = state.game.pity + (pityKey to LudoMathEngine.nextPityCount(prevPity, dice)),
-            recentRolls = state.game.recentRolls + (pityKey to LudoMathEngine.nextRecentRolls(prevRecent, dice))
+            recentRolls = state.game.recentRolls + (pityKey to LudoMathEngine.nextRecentRolls(prevRecent, dice)),
+            rollHistory = nextRollHistory
         )
 
         _boardState.update {
@@ -639,25 +659,26 @@ class LocalLudoController(
         if (outcome.wasTripleSix) {
             val rollerName = state.playerBySeat(seat)?.let { it.displayName.ifBlank { it.handle } }
                 ?: LudoSeat.fromIndex(seat).label
-            showBanner("💀 $rollerName burned 3 SIXES!", kind = LudoBannerKind.ERROR, durationMs = 1_800L)
+            showBanner("3 SIXES! $rollerName forfeited turn", kind = LudoBannerKind.ERROR, durationMs = 1_400L)
             scheduleBotIfNeeded()
             return
         }
 
         if (outcome.validTokenIndices.isEmpty()) {
-            showBanner("No valid moves • Turn passed", kind = LudoBannerKind.EVENT, durationMs = 1_800L)
+            showBanner("No move", kind = LudoBannerKind.EVENT, durationMs = 950L)
             val turnKey = buildTurnActionKey(nextGame, seat)
-            val isBotTurn = _config.value.mode == LocalLudoMode.SOLO_VS_BOTS && seat != _config.value.humanSeat
             autoActionJob?.cancel()
             autoActionJob = scope.launch {
-                if (botDelayMs > 0L) delay(if (isBotTurn) 750L else 1_050L)
+                if (botDelayMs > 0L) delay(450L)
                 val latest = _boardState.value
                 if (latest.game.seq != nextGame.seq || lastHandledTurnActionKey == turnKey) return@launch
                 lastHandledTurnActionKey = turnKey
                 val skipped = LudoEngine.applySkipNoMoves(
                     game = latest.game,
                     activeSeats = latest.activeSeats,
-                    nowMs = System.currentTimeMillis()
+                    nowMs = System.currentTimeMillis(),
+                    isSixPlayer = latest.isSixPlayerBoard,
+                    rules = latest.meta?.effectiveRules ?: _config.value.rules
                 )
                 if (skipped != null) {
                     _boardState.update { it.copy(game = skipped) }
@@ -666,29 +687,12 @@ class LocalLudoController(
             }
             return
         }
-
-        val cfg = _config.value
-        if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat == cfg.humanSeat && outcome.validTokenIndices.size == 1) {
-            val onlyToken = outcome.validTokenIndices.first()
-            val turnKey = buildTurnActionKey(nextGame, seat)
-            autoActionJob?.cancel()
-            autoActionJob = scope.launch {
-                // Pause cleanly until dice landing (~440ms) + 140ms so player sees the rolled number clearly
-                if (botDelayMs > 0L) delay(LUDO_DICE_TUMBLE_TOTAL_MS + 140L)
-                val latest = _boardState.value
-                if (latest.game.seq == nextGame.seq &&
-                    latest.game.phase == LudoGamePhase.MOVE &&
-                    lastHandledTurnActionKey != turnKey
-                ) {
-                    onTokenTapped(onlyToken)
-                }
-            }
-        }
     }
 
     private fun performMove(seat: Int, tokenIdx: Int) {
         val state = _boardState.value
         val isSix = state.isSixPlayerBoard
+        val rules = state.meta?.effectiveRules ?: _config.value.rules
         val outcome = LudoEngine.applyMove(
             game = state.game,
             seat = seat,
@@ -696,8 +700,9 @@ class LocalLudoController(
             activeSeats = state.activeSeats,
             nowMs = System.currentTimeMillis(),
             shieldedSeats = _adminOverrides.value.shieldedSeats,
-            tokensToWin = _config.value.gameMode.tokensToWin,
-            isSixPlayer = isSix
+            tokensToWin = rules.tokensPerPlayer,
+            isSixPlayer = isSix,
+            rules = rules
         ) ?: return
 
         val moveAct = outcome.nextState.lastAction
@@ -830,7 +835,15 @@ class LocalLudoController(
             if (botDelayMs > 0L) delay(950L)
             val afterRoll = _boardState.value
             if (!_isActive.value || afterRoll.game.phase != LudoGamePhase.MOVE || afterRoll.game.turnSeat != seat) return@launch
-            if (LudoEngine.getValidTokenIndices(afterRoll.game, seat, afterRoll.game.diceValue, afterRoll.isSixPlayerBoard).isEmpty()) {
+            val rules = afterRoll.meta?.effectiveRules ?: cfg.rules
+            val validIndices = LudoEngine.getValidTokenIndices(
+                game = afterRoll.game,
+                seat = seat,
+                dice = afterRoll.game.diceValue,
+                isSixPlayer = afterRoll.isSixPlayerBoard,
+                rules = rules
+            )
+            if (validIndices.isEmpty()) {
                 return@launch
             }
 
@@ -840,10 +853,8 @@ class LocalLudoController(
                 dice = afterRoll.game.diceValue,
                 shieldedSeats = _adminOverrides.value.shieldedSeats,
                 isSixPlayer = afterRoll.isSixPlayerBoard
-            )
-            if (chosenIdx != null) {
-                performMove(seat = seat, tokenIdx = chosenIdx)
-            }
+            )?.takeIf { it in validIndices } ?: validIndices.first()
+            performMove(seat = seat, tokenIdx = chosenIdx)
         }
     }
 

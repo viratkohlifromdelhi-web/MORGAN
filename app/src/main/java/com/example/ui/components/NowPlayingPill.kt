@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Waves
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -84,6 +83,9 @@ import com.example.data.SoloMusicPlayer
 import com.example.data.SoloPlaybackState
 import com.example.data.VoiceCallManager
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.NothingDarkTokens
+import com.example.ui.theme.NothingPaletteTokens
+import com.example.ui.theme.nothingTokensFor
 
 /**
  * Extra bottom scroll clearance provided by [MorganWorkspaceScreen] whenever the floating
@@ -91,6 +93,38 @@ import com.example.ui.theme.MorganTheme
  * cleanly past the mini-player.
  */
 val LocalBottomMiniPlayerPadding = compositionLocalOf<Dp> { 0.dp }
+
+private val MidnightSheetBg = Color(0xFF0D1D27)
+private val MidnightActiveBg = Color(0xFF103335)
+private val MidnightPillBg = Color(0xFF0D1E29)
+private val MidnightAccent = Color(0xFF34D399)
+private val MidnightOnAccent = Color(0xFF042218)
+private val MidnightTextPrimary = Color(0xFFF4F9FB)
+private val MidnightTextSecondary = Color(0xFF93AEBE)
+private val MidnightDeckBg = Color(0xFF112633)
+
+private val EspressoSheetBg = Color(0xFF161210)
+private val EspressoActiveBg = Color(0xFF311B13)
+private val EspressoPillBg = Color(0xFF1E1815)
+private val EspressoAccent = Color(0xFFE85D2A)
+private val EspressoTextPrimary = Color(0xFFF7F0E8)
+private val EspressoTextSecondary = Color(0xFFB5A497)
+private val EspressoDeckBg = Color(0xFF211A16)
+
+private val VaultArtPalettes = listOf(
+    Triple(Color(0xFF10B981), Color(0xFF0F766E), Color(0xFF34D399)),
+    Triple(Color(0xFFE85D2A), Color(0xFFB45309), Color(0xFFFB923C)),
+    Triple(Color(0xFF6366F1), Color(0xFF7C3AED), Color(0xFF818CF8)),
+    Triple(Color(0xFF0EA5E9), Color(0xFF1D4ED8), Color(0xFF38BDF8)),
+    Triple(Color(0xFFEC4899), Color(0xFFBE185D), Color(0xFFF472B6))
+)
+
+private val FallbackArtPairs = listOf(
+    Color(0xFF0EA5E9) to Color(0xFF4F46E5),
+    Color(0xFFF97316) to Color(0xFFDC2626),
+    Color(0xFF10B981) to Color(0xFF0284C7),
+    Color(0xFF8B5CF6) to Color(0xFFEC4899)
+)
 
 data class RoomDjPalette(
     val sheetBg: Color,
@@ -107,80 +141,103 @@ data class RoomDjPalette(
     val deckBg: Color,
     val isDark: Boolean = true
 ) {
+    internal fun toNothingTokens(invertForAccentButton: Boolean = false): NothingPaletteTokens {
+        val base = nothingTokensFor(isDark)
+        return if (invertForAccentButton) {
+            base.copy(
+                nothingRed = onAccent,
+                dotMatrixActive = onAccent,
+                dotMatrixInactive = onAccent.copy(alpha = 0.28f),
+                hairlineStrong = onAccent.copy(alpha = 0.45f)
+            )
+        } else {
+            base.copy(
+                nothingRed = accent,
+                dotMatrixActive = accent,
+                dotMatrixInactive = borderSubtle.copy(alpha = 0.5f),
+                hairline = borderSubtle,
+                hairlineStrong = textSecondary.copy(alpha = 0.45f),
+                inkPrimary = textPrimary,
+                inkSecondary = textSecondary,
+                surfaceCard = cardBg,
+                surfaceElevated = deckBg
+            )
+        }
+    }
+
     companion object {
         fun midnightCarnival(): RoomDjPalette = RoomDjPalette(
-            sheetBg = Color(0xFF0D1D27),
+            sheetBg = MidnightSheetBg,
             cardBg = Color.White.copy(alpha = 0.055f),
             surfaceInput = Color.White.copy(alpha = 0.07f),
-            cardActiveBg = Color(0xFF103335),
-            pillBg = Color(0xFF0D1E29).copy(alpha = 0.96f),
-            accent = Color(0xFF34D399),
-            accentSoft = Color(0xFF34D399).copy(alpha = 0.16f),
-            onAccent = Color(0xFF042218),
-            textPrimary = Color(0xFFF4F9FB),
-            textSecondary = Color(0xFF93AEBE),
+            cardActiveBg = MidnightActiveBg,
+            pillBg = MidnightPillBg.copy(alpha = 0.96f),
+            accent = MidnightAccent,
+            accentSoft = MidnightAccent.copy(alpha = 0.16f),
+            onAccent = MidnightOnAccent,
+            textPrimary = MidnightTextPrimary,
+            textSecondary = MidnightTextSecondary,
             borderSubtle = Color.White.copy(alpha = 0.09f),
-            deckBg = Color(0xFF112633),
+            deckBg = MidnightDeckBg,
             isDark = true
         )
 
         fun espressoGame(): RoomDjPalette = RoomDjPalette(
-            sheetBg = Color(0xFF161210),
+            sheetBg = EspressoSheetBg,
             cardBg = Color.White.copy(alpha = 0.055f),
             surfaceInput = Color.White.copy(alpha = 0.075f),
-            cardActiveBg = Color(0xFF311B13),
-            pillBg = Color(0xFF1E1815).copy(alpha = 0.96f),
-            accent = Color(0xFFE85D2A),
-            accentSoft = Color(0xFFE85D2A).copy(alpha = 0.18f),
+            cardActiveBg = EspressoActiveBg,
+            pillBg = EspressoPillBg.copy(alpha = 0.96f),
+            accent = EspressoAccent,
+            accentSoft = EspressoAccent.copy(alpha = 0.18f),
             onAccent = Color.White,
-            textPrimary = Color(0xFFF7F0E8),
-            textSecondary = Color(0xFFB5A497),
+            textPrimary = EspressoTextPrimary,
+            textSecondary = EspressoTextSecondary,
             borderSubtle = Color.White.copy(alpha = 0.09f),
-            deckBg = Color(0xFF211A16),
+            deckBg = EspressoDeckBg,
             isDark = true
+        )
+
+        fun nothingOs(tokens: NothingPaletteTokens): RoomDjPalette = RoomDjPalette(
+            sheetBg = tokens.surfaceCard,
+            cardBg = tokens.surfaceElevated,
+            surfaceInput = if (tokens.isDark) tokens.bgBase else tokens.surfaceElevated,
+            cardActiveBg = tokens.nothingRedDim,
+            pillBg = tokens.surfaceGlass,
+            accent = tokens.nothingRed,
+            accentSoft = tokens.nothingRedDim,
+            onAccent = Color.White,
+            textPrimary = tokens.inkPrimary,
+            textSecondary = tokens.inkSecondary,
+            borderSubtle = tokens.hairline,
+            deckBg = tokens.surfaceElevated,
+            isDark = tokens.isDark
         )
 
         @Composable
         fun forCurrentTheme(isChatMidnight: Boolean): RoomDjPalette {
-            if (isChatMidnight) return midnightCarnival()
             val colors = MorganTheme.colors
             if (colors.isNothing) {
-                val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark)
-                return RoomDjPalette(
-                    sheetBg = tokens.bgBase,
-                    cardBg = tokens.surfaceCard,
-                    surfaceInput = tokens.surfaceElevated,
-                    cardActiveBg = tokens.nothingRedDim,
-                    pillBg = tokens.surfaceGlass,
-                    accent = tokens.nothingRed,
-                    accentSoft = tokens.nothingRedDim,
-                    onAccent = Color.White,
-                    textPrimary = tokens.inkPrimary,
-                    textSecondary = tokens.inkSecondary,
-                    borderSubtle = tokens.hairline,
-                    deckBg = tokens.surfaceCard,
-                    isDark = tokens.isDark
-                )
+                val studio = MorganTheme.appearanceStudio
+                val tokens = nothingTokensFor(colors.isDark, studio.accentMode)
+                return nothingOs(tokens)
             }
-            return if (colors.isDark) {
-                espressoGame()
-            } else {
-                RoomDjPalette(
-                    sheetBg = Color(0xFFF5EDE0),
-                    cardBg = Color(0xFFFFFFFF).copy(alpha = 0.78f),
-                    surfaceInput = Color(0xFF1A1412).copy(alpha = 0.06f),
-                    cardActiveBg = Color(0xFFFFEAE0),
-                    pillBg = Color(0xFFFFFFFF).copy(alpha = 0.97f),
-                    accent = Color(0xFFE85D2A),
-                    accentSoft = Color(0xFFE85D2A).copy(alpha = 0.14f),
-                    onAccent = Color.White,
-                    textPrimary = Color(0xFF1A1412),
-                    textSecondary = Color(0xFF6B5D54),
-                    borderSubtle = Color(0xFF1A1412).copy(alpha = 0.09f),
-                    deckBg = Color(0xFFFFFFFF),
-                    isDark = false
-                )
-            }
+            if (isChatMidnight) return midnightCarnival()
+            return RoomDjPalette(
+                sheetBg = colors.surface,
+                cardBg = colors.surfaceElevated,
+                surfaceInput = colors.surfaceSubtle,
+                cardActiveBg = colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
+                pillBg = colors.surface.copy(alpha = 0.97f),
+                accent = colors.primary,
+                accentSoft = colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.13f),
+                onAccent = colors.onPrimary,
+                textPrimary = colors.textPrimary,
+                textSecondary = colors.textSecondary,
+                borderSubtle = colors.hairline.copy(alpha = if (colors.isDark) 0.72f else 0.6f),
+                deckBg = colors.surfaceElevated,
+                isDark = colors.isDark
+            )
         }
     }
 }
@@ -205,14 +262,7 @@ fun resolveGenreArtStyle(
     val haystack = "$title $subtitle $tags".lowercase()
     return when {
         sourceType == DjSourceType.VAULT -> {
-            val palettes = listOf(
-                Triple(Color(0xFF10B981), Color(0xFF0F766E), Color(0xFF34D399)),
-                Triple(Color(0xFFE85D2A), Color(0xFFB45309), Color(0xFFFB923C)),
-                Triple(Color(0xFF6366F1), Color(0xFF7C3AED), Color(0xFF818CF8)),
-                Triple(Color(0xFF0EA5E9), Color(0xFF1D4ED8), Color(0xFF38BDF8)),
-                Triple(Color(0xFFEC4899), Color(0xFFBE185D), Color(0xFFF472B6))
-            )
-            val pick = palettes[(seedKey.hashCode() and 0x7FFFFFFF) % palettes.size]
+            val pick = VaultArtPalettes[(seedKey.hashCode() and 0x7FFFFFFF) % VaultArtPalettes.size]
             GenreArtStyle(
                 brush = Brush.linearGradient(listOf(pick.first, pick.second)),
                 icon = Icons.Rounded.Album,
@@ -220,43 +270,37 @@ fun resolveGenreArtStyle(
             )
         }
         haystack.contains("bollywood") || haystack.contains("hindi") || haystack.contains("filmi") -> GenreArtStyle(
-            brush = Brush.linearGradient(listOf(Color(0xFFE85D2A), Color(0xFFF59E0B))),
+            brush = Brush.linearGradient(listOf(VaultArtPalettes[1].first, Color(0xFFF59E0B))),
             icon = Icons.Rounded.MusicNote,
             badgeAccent = Color(0xFFFBBF24)
         )
         haystack.contains("lofi") || haystack.contains("lo-fi") || haystack.contains("study") || haystack.contains("jazz") -> GenreArtStyle(
-            brush = Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFF9333EA))),
+            brush = Brush.linearGradient(listOf(VaultArtPalettes[2].first, Color(0xFF9333EA))),
             icon = Icons.Rounded.Headphones,
             badgeAccent = Color(0xFFA78BFA)
         )
         haystack.contains("punjabi") || haystack.contains("bhangra") || haystack.contains("desi") -> GenreArtStyle(
-            brush = Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFFD97706))),
+            brush = Brush.linearGradient(listOf(VaultArtPalettes[0].first, Color(0xFFD97706))),
             icon = Icons.Rounded.GraphicEq,
-            badgeAccent = Color(0xFF34D399)
+            badgeAccent = VaultArtPalettes[0].third
         )
         haystack.contains("gaming") || haystack.contains("electronic") || haystack.contains("edm") || haystack.contains("synth") || haystack.contains("dubstep") -> GenreArtStyle(
-            brush = Brush.linearGradient(listOf(Color(0xFF06B6D4), Color(0xFF4F46E5))),
+            brush = Brush.linearGradient(listOf(Color(0xFF06B6D4), VaultArtPalettes[2].first)),
             icon = Icons.Rounded.SportsEsports,
             badgeAccent = Color(0xFF22D3EE)
         )
         haystack.contains("chill") || haystack.contains("ambient") || haystack.contains("acoustic") || haystack.contains("relax") -> GenreArtStyle(
-            brush = Brush.linearGradient(listOf(Color(0xFF14B8A6), Color(0xFF0284C7))),
+            brush = Brush.linearGradient(listOf(Color(0xFF14B8A6), VaultArtPalettes[3].first)),
             icon = Icons.Rounded.Waves,
             badgeAccent = Color(0xFF2DD4BF)
         )
         haystack.contains("hip") || haystack.contains("rap") || haystack.contains("pop") || haystack.contains("dance") -> GenreArtStyle(
-            brush = Brush.linearGradient(listOf(Color(0xFFEC4899), Color(0xFFF97316))),
+            brush = Brush.linearGradient(listOf(VaultArtPalettes[4].first, Color(0xFFF97316))),
             icon = Icons.Rounded.MusicNote,
-            badgeAccent = Color(0xFFF472B6)
+            badgeAccent = VaultArtPalettes[4].third
         )
         else -> {
-            val fallbacks = listOf(
-                Color(0xFF0EA5E9) to Color(0xFF4F46E5),
-                Color(0xFFF97316) to Color(0xFFDC2626),
-                Color(0xFF10B981) to Color(0xFF0284C7),
-                Color(0xFF8B5CF6) to Color(0xFFEC4899)
-            )
-            val pair = fallbacks[(seedKey.hashCode() and 0x7FFFFFFF) % fallbacks.size]
+            val pair = FallbackArtPairs[(seedKey.hashCode() and 0x7FFFFFFF) % FallbackArtPairs.size]
             GenreArtStyle(
                 brush = Brush.linearGradient(listOf(pair.first, pair.second)),
                 icon = if (sourceType == DjSourceType.RADIO) Icons.Rounded.Radio else Icons.Rounded.MusicNote,
@@ -283,25 +327,34 @@ fun DjTriggerButton(
     neutralIconTint: Color = Color.White,
     testTag: String = "room_dj_trigger_button"
 ) {
-    val pulseTransition = rememberInfiniteTransition(label = "dj_trigger_pulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "dj_pulse_scale"
-    )
-    val glowAlpha by pulseTransition.animateFloat(
-        initialValue = 0.28f,
-        targetValue = 0.80f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "dj_glow_alpha"
-    )
+    val pulseScale: Float
+    val glowAlpha: Float
+    if (isPlaying) {
+        val pulseTransition = rememberInfiniteTransition(label = "dj_trigger_pulse")
+        val s by pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.06f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "dj_pulse_scale"
+        )
+        val a by pulseTransition.animateFloat(
+            initialValue = 0.28f,
+            targetValue = 0.80f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "dj_glow_alpha"
+        )
+        pulseScale = s
+        glowAlpha = a
+    } else {
+        pulseScale = 1f
+        glowAlpha = 0.42f
+    }
 
     val shape = if (compactCircle) CircleShape else RoundedCornerShape(12.dp)
     val bgColor = when {
@@ -357,45 +410,44 @@ fun AnimatedEqualizerBars(
     barWidth: Dp = 3.dp,
     maxHeight: Dp = 16.dp
 ) {
-    val transition = rememberInfiniteTransition(label = "dj_eq_bars")
-    val bar1 by transition.animateFloat(
-        initialValue = 0.24f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(420, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq_1"
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 0.22f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(530, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq_2"
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.96f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(370, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq_3"
-    )
-    val bar4 by transition.animateFloat(
-        initialValue = 0.72f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(480, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq_4"
-    )
-
     val allFractions = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "dj_eq_bars")
+        val bar1 by transition.animateFloat(
+            initialValue = 0.24f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(420, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq_1"
+        )
+        val bar2 by transition.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 0.22f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(530, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq_2"
+        )
+        val bar3 by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.96f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(370, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq_3"
+        )
+        val bar4 by transition.animateFloat(
+            initialValue = 0.72f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(480, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq_4"
+        )
         listOf(bar1, bar2, bar3, bar4)
     } else {
         listOf(0.28f, 0.44f, 0.34f, 0.24f)
@@ -460,7 +512,7 @@ fun SpinningVinylDisc(
                 Brush.linearGradient(
                     colors = listOf(
                         accentColor.copy(alpha = 0.90f),
-                        Color(0xFF1A1E24),
+                        NothingDarkTokens.surfaceElevated,
                         accentColor.copy(alpha = 0.48f)
                     )
                 )
@@ -494,7 +546,7 @@ fun SpinningVinylDisc(
             modifier = Modifier
                 .size(size * 0.22f)
                 .clip(CircleShape)
-                .background(Color(0xFF0E1216))
+                .background(NothingDarkTokens.bgBase)
                 .border(0.8.dp, Color.White.copy(alpha = 0.35f), CircleShape)
         )
     }
@@ -581,10 +633,9 @@ fun GameMusicMicroPill(
             ) {
                 when {
                     isBuffering -> {
-                        CircularProgressIndicator(
-                            strokeWidth = 1.6.dp,
-                            color = palette.accent,
-                            modifier = Modifier.size(11.dp)
+                        NothingMatrixLoader(
+                            sizeDp = 12.dp,
+                            tokens = palette.toNothingTokens()
                         )
                     }
                     isPlaying -> {
@@ -755,7 +806,8 @@ fun NowPlayingPill(
                             text = subtitleText,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum"
                             ),
                             color = if (active.isBuffering) palette.accent else palette.textSecondary,
                             maxLines = 1,
@@ -768,10 +820,9 @@ fun NowPlayingPill(
 
                     when {
                         active.isBuffering -> {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = palette.accent,
-                                modifier = Modifier.size(16.dp)
+                            NothingMatrixLoader(
+                                sizeDp = 18.dp,
+                                tokens = palette.toNothingTokens()
                             )
                         }
                         active.isPlaying -> {
@@ -971,10 +1022,9 @@ fun SoloMiniPlayerBar(
                     modifier = Modifier.testTag("solo_mini_play_pause")
                 ) {
                     if (soloState.isBuffering) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = palette.accent,
-                            modifier = Modifier.size(16.dp)
+                        NothingMatrixLoader(
+                            sizeDp = 18.dp,
+                            tokens = palette.toNothingTokens()
                         )
                     } else {
                         Box(
@@ -1025,7 +1075,11 @@ private fun SoloMiniProgressSubtitle(
     }
     Text(
         text = text,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+            fontSize = 10.5.sp,
+            fontFeatureSettings = "tnum"
+        ),
         color = color,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis

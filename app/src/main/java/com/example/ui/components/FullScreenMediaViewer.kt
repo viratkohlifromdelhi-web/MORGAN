@@ -32,11 +32,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.example.ui.theme.NothingDarkTokens
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -115,7 +115,7 @@ fun FullScreenMediaViewer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0D0C0B))
+                .background(NothingDarkTokens.bgBase)
                 .testTag("fullscreen_media_viewer")
         ) {
             HorizontalPager(
@@ -216,16 +216,15 @@ fun FullScreenMediaViewer(
                         }
                     },
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.14f))
                         .testTag("media_viewer_save")
                 ) {
                     if (isSaving) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp)
+                        NothingMatrixLoader(
+                            sizeDp = 20.dp,
+                            tokens = NothingDarkTokens
                         )
                     } else {
                         Icon(

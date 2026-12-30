@@ -9,9 +9,9 @@ import com.example.ui.components.BuiltInHeaderTheme
 import com.example.ui.components.TabHeaderArtwork as UnifiedTabHeaderArtwork
 
 /**
- * Resolves a stored header mode string (or per-launch rotation index) onto ONLY the
- * 6 original built-in header themes restored from ARCANE-2.O and infine (zero `.jpeg`
- * `assets/headers/` folder loading).
+ * Resolves a stored header mode string (or per-launch rotation index) onto the
+ * 7 built-in header themes (Crescent Sky, Doomsday, Naruto, Dune, LOTR, Inception, Nothing OS)
+ * with zero `.jpeg` `assets/headers/` folder loading.
  */
 fun resolveBuiltInHeaderTheme(
     selectionMode: String,
@@ -32,6 +32,13 @@ fun resolveBuiltInHeaderTheme(
 /**
  * Shared edge-to-edge Tab Header Artwork delegating to [com.example.ui.components.TabHeaderArtwork].
  */
+@Deprecated(
+    message = "Use com.example.ui.components.TabHeaderArtwork directly.",
+    replaceWith = ReplaceWith(
+        "TabHeaderArtwork(tabOffset = tabOffset, bottomFadeColor = colors.canvas, selectedTabIndex = selectedTabIndex, height = height, extraFadeTail = extraFadeTail, isDarkSurface = colors.isDark, enableGyroParallax = false, alignDoomExtremeRight = alignDoomExtremeRight, modifier = modifier)",
+        "com.example.ui.components.TabHeaderArtwork"
+    )
+)
 @Composable
 fun TabHeaderArtwork(
     colors: MorganColors = MorganTheme.colors,

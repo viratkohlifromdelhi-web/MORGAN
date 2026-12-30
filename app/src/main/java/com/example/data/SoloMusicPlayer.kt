@@ -8,6 +8,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -33,6 +34,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
+
+/**
+ * Shared playback repeat mode used by both [SoloMusicPlayer] and [com.example.audio.VaultRecordingPlayer].
+ */
+enum class RepeatMode(val label: String) {
+    OFF("OFF"),
+    ALL("ALL"),
+    ONE("ONE")
+}
 
 /**
  * Shared 150 MB bounded Media3 SimpleCache (`cacheDir/music_cache`).
@@ -102,6 +113,11 @@ data class SoloPlaybackState(
     val volume: Int = 75,
     val localMuted: Boolean = false,
     val isRoomSynced: Boolean = false,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val playbackSpeed: Float = 1f,
+    val queue: List<DjTrack> = emptyList(),
+    val queueIndex: Int = -1,
     val errorMessage: String? = null,
     val toastMessage: String? = null
 ) {
@@ -251,6 +267,150 @@ object SoloMusicPlayer {
         ioScope.launch {
             SharedMusicRepository.incrementPlayCount(track.id)
         }
+    }
+
+    /**
+     * Plays a Community Vault track while populating the active Up Next queue so Next/Prev,
+     * Shuffle, and Repeat work immediately.
+     */
+    fun playVaultTrackFromQueue(context: Context, tracks: List<SharedTrack>, track: SharedTrack) {
+        val djQueue = tracks.map { it.toDjTrack() }
+        val idx = djQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        _state.update { it.copy(queue = djQueue, queueIndex = idx) }
+        playVaultTrack(context, track)
+    }
+
+    fun setQueue(tracks: List<DjTrack>, startIndex: Int = 0) {
+        val clampedIdx = if (tracks.isEmpty()) -1 else startIndex.coerceIn(0, tracks.lastIndex)
+        _state.update { it.copy(queue = tracks, queueIndex = clampedIdx) }
+    }
+
+    fun playTrackFromQueue(tracks: List<DjTrack>, track: DjTrack) {
+        val idx = tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        _state.update { it.copy(queue = tracks, queueIndex = idx) }
+        playTrack(track)
+    }
+
+    fun enqueueNext(track: DjTrack) {
+        _state.update { st ->
+            val current = st.queue.toMutableList()
+            current.removeAll { it.id == track.id }
+            val insertAt = if (st.queueIndex >= 0) (st.queueIndex + 1).coerceAtMost(current.size) else current.size
+            current.add(insertAt, track)
+            val newIdx = st.activeTrack?.id?.let { id -> current.indexOfFirst { it.id == id } } ?: st.queueIndex
+            st.copy(queue = current, queueIndex = newIdx, toastMessage = "Queued next: ${track.title}")
+        }
+    }
+
+    fun addToQueue(track: DjTrack) {
+        _state.update { st ->
+            if (st.queue.any { it.id == track.id }) return@update st
+            val next = st.queue + track
+            val newIdx = if (st.queueIndex >= 0) st.queueIndex else st.activeTrack?.id?.let { id -> next.indexOfFirst { it.id == id } } ?: -1
+            st.copy(queue = next, queueIndex = newIdx, toastMessage = "Added to queue")
+        }
+    }
+
+    fun removeFromQueue(trackId: String) {
+        _state.update { st ->
+            val next = st.queue.filterNot { it.id == trackId }
+            val newIdx = st.activeTrack?.id?.let { id -> next.indexOfFirst { it.id == id } } ?: -1
+            st.copy(queue = next, queueIndex = newIdx)
+        }
+    }
+
+    fun clearQueue() {
+        _state.update { st ->
+            val keep = st.activeTrack?.let { listOf(it) }.orEmpty()
+            st.copy(queue = keep, queueIndex = if (keep.isNotEmpty()) 0 else -1)
+        }
+    }
+
+    fun jumpToQueueIndex(index: Int): Boolean {
+        val q = _state.value.queue
+        if (index !in q.indices) return false
+        val target = q[index]
+        _state.update { it.copy(queueIndex = index) }
+        playTrack(target)
+        return true
+    }
+
+    fun toggleShuffle(): Boolean {
+        val next = !_state.value.shuffleEnabled
+        _state.update { it.copy(shuffleEnabled = next) }
+        return next
+    }
+
+    fun cycleRepeatMode(): RepeatMode {
+        val next = when (_state.value.repeatMode) {
+            RepeatMode.OFF -> RepeatMode.ALL
+            RepeatMode.ALL -> RepeatMode.ONE
+            RepeatMode.ONE -> RepeatMode.OFF
+        }
+        _state.update { it.copy(repeatMode = next) }
+        return next
+    }
+
+    fun setPlaybackSpeed(speed: Float): Float {
+        val clamped = speed.coerceIn(0.5f, 2f)
+        _state.update { it.copy(playbackSpeed = clamped) }
+        if (!activeIsRoomSynced) {
+            mainScope.launch {
+                runCatching { exoPlayer?.playbackParameters = PlaybackParameters(clamped) }
+            }
+        }
+        return clamped
+    }
+
+    fun cyclePlaybackSpeed(): Float {
+        val cur = _state.value.playbackSpeed
+        val next = when {
+            cur < 1.1f -> 1.25f
+            cur < 1.35f -> 1.5f
+            cur < 1.75f -> 2f
+            else -> 1f
+        }
+        return setPlaybackSpeed(next)
+    }
+
+    fun playNext(allowWrap: Boolean = true): Boolean {
+        val st = _state.value
+        val q = st.queue
+        if (q.isEmpty()) return false
+        val activeId = st.activeTrack?.id
+        val curIdx = if (st.queueIndex in q.indices) st.queueIndex else q.indexOfFirst { it.id == activeId }
+        val nextIdx = if (st.shuffleEnabled && q.size > 1) {
+            val candidates = q.indices.filter { it != curIdx }
+            candidates[Random.nextInt(candidates.size)]
+        } else {
+            val candidate = curIdx + 1
+            when {
+                curIdx < 0 -> 0
+                candidate < q.size -> candidate
+                allowWrap -> 0
+                else -> return false
+            }
+        }
+        val target = q[nextIdx]
+        _state.update { it.copy(queueIndex = nextIdx) }
+        playTrack(target)
+        return true
+    }
+
+    fun playPrevious(): Boolean {
+        val st = _state.value
+        val q = st.queue
+        if (q.isEmpty()) return false
+        if (_progress.value.positionMs > 3_000L && st.isSeekable) {
+            seekTo(0L)
+            return true
+        }
+        val activeId = st.activeTrack?.id
+        val curIdx = if (st.queueIndex in q.indices) st.queueIndex else q.indexOfFirst { it.id == activeId }
+        val prevIdx = if (curIdx <= 0) q.lastIndex else curIdx - 1
+        _state.update { it.copy(queueIndex = prevIdx) }
+        playTrack(q[prevIdx])
+        return true
     }
 
     /**
@@ -423,14 +583,22 @@ object SoloMusicPlayer {
             startPositionMs.coerceAtLeast(0L)
         }
 
+        val prevState = _state.value
+        val resolvedIdx = prevState.queue.indexOfFirst { it.id == track.id }
+            .takeIf { it >= 0 } ?: prevState.queueIndex
         _progress.value = SoloPlaybackProgress(positionMs = clampedStart, durationMs = initialDurationMs)
         _state.value = SoloPlaybackState(
             activeTrack = track,
             status = DjPlaybackStatus.BUFFERING,
             durationMs = initialDurationMs,
             volume = volumePercent.coerceIn(0, 100),
-            localMuted = _state.value.localMuted,
+            localMuted = prevState.localMuted,
             isRoomSynced = isRoomSynced,
+            shuffleEnabled = prevState.shuffleEnabled,
+            repeatMode = prevState.repeatMode,
+            playbackSpeed = prevState.playbackSpeed,
+            queue = prevState.queue,
+            queueIndex = resolvedIdx,
             errorMessage = null,
             toastMessage = null
         )
@@ -603,16 +771,53 @@ object SoloMusicPlayer {
         duckJob = null
         stopProgressTicker()
         _progress.value = SoloPlaybackProgress()
-        val currentVolume = _state.value.volume
-        val keepMuted = _state.value.localMuted
-        if (_state.value.activeTrack != null || _state.value.status != DjPlaybackStatus.IDLE) {
-            _state.value = SoloPlaybackState(volume = currentVolume, localMuted = keepMuted)
+        val prev = _state.value
+        if (prev.activeTrack != null || prev.status != DjPlaybackStatus.IDLE) {
+            _state.value = SoloPlaybackState(
+                volume = prev.volume,
+                localMuted = prev.localMuted,
+                shuffleEnabled = prev.shuffleEnabled,
+                repeatMode = prev.repeatMode,
+                playbackSpeed = prev.playbackSpeed,
+                queue = prev.queue,
+                queueIndex = prev.queueIndex
+            )
         }
         mainScope.launch {
             runCatching {
                 exoPlayer?.stop()
                 exoPlayer?.clearMediaItems()
             }
+        }
+    }
+
+    /**
+     * Releases the singleton ExoPlayer instance cleanly to reclaim audio decoder resources.
+     * Safe to invoke from any thread; subsequent playback calls lazily recreate the player.
+     */
+    fun release() {
+        playbackGeneration.incrementAndGet()
+        activeTrackRef = null
+        activeSourceUsed = ""
+        activeIsRoomSynced = false
+        onRoomStatusCallback = null
+        voiceDuckActive = false
+        duckMultiplier = 1.0f
+        duckJob?.cancel()
+        duckJob = null
+        stopProgressTicker()
+        _progress.value = SoloPlaybackProgress()
+        val currentVolume = _state.value.volume
+        val keepMuted = _state.value.localMuted
+        _state.value = SoloPlaybackState(volume = currentVolume, localMuted = keepMuted)
+        mainScope.launch {
+            runCatching {
+                exoPlayer?.removeListener(playerListener)
+                exoPlayer?.stop()
+                exoPlayer?.clearMediaItems()
+                exoPlayer?.release()
+            }
+            exoPlayer = null
         }
     }
 
@@ -664,6 +869,8 @@ object SoloMusicPlayer {
             player.stop()
             player.clearMediaItems()
             player.volume = effectiveVolumeScalar(volumePercent)
+            val effectiveSpeed = if (activeIsRoomSynced) 1f else _state.value.playbackSpeed.coerceIn(0.5f, 2f)
+            player.playbackParameters = PlaybackParameters(effectiveSpeed)
 
             val isHttp = mediaUri.scheme?.startsWith("http", ignoreCase = true) == true
             val useDiskCache = isHttp && !track.isRadio
@@ -758,12 +965,36 @@ object SoloMusicPlayer {
                     stopProgressTicker()
                     val wasRoom = activeIsRoomSynced
                     val cb = onRoomStatusCallback
+                    val prev = _state.value
+                    if (!wasRoom && !track.isRadio) {
+                        if (prev.repeatMode == RepeatMode.ONE) {
+                            runCatching {
+                                player.seekTo(0L)
+                                player.play()
+                            }
+                            _progress.update { it.copy(positionMs = 0L) }
+                            _state.update { it.copy(status = DjPlaybackStatus.PLAYING) }
+                            startProgressTicker(generation)
+                            return
+                        }
+                        if (prev.queue.size > 1 && playNext(allowWrap = prev.repeatMode == RepeatMode.ALL)) {
+                            return
+                        }
+                    }
                     activeTrackRef = null
                     activeIsRoomSynced = false
                     onRoomStatusCallback = null
                     _progress.value = SoloPlaybackProgress()
                     _state.update {
-                        SoloPlaybackState(volume = it.volume, localMuted = it.localMuted)
+                        SoloPlaybackState(
+                            volume = it.volume,
+                            localMuted = it.localMuted,
+                            shuffleEnabled = it.shuffleEnabled,
+                            repeatMode = it.repeatMode,
+                            playbackSpeed = it.playbackSpeed,
+                            queue = it.queue,
+                            queueIndex = it.queueIndex
+                        )
                     }
                     if (wasRoom) {
                         cb?.invoke(DjPlaybackStatus.IDLE, 0L, null)

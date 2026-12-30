@@ -40,14 +40,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.audio.RecordingSyncState
 import com.example.audio.VaultRecordingItem
 import com.example.audio.VaultRecordingPlayer
 import com.example.audio.VaultRecordingRepository
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.nothingTokensFor
 
 /**
- * Zero-reupload picker sheet letting users share cloud-backed Music Vault Game Recordings
+ * Zero-reupload picker sheet letting users share cloud-synced Music Vault Game Recordings
  * inside normal DM or Group chats. Local-only recordings stay strictly on device and are
  * excluded so private `file://` paths are never sent into chat servers.
  */
@@ -59,6 +63,7 @@ fun VaultRecordingPickerSheet(
 ) {
     val context = LocalContext.current
     val colors = MorganTheme.colors
+    val tokens = nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
     remember(context) {
         VaultRecordingRepository.init(context)
         true
@@ -66,9 +71,11 @@ fun VaultRecordingPickerSheet(
     val recFlow = remember { VaultRecordingRepository.observeRecordings() }
     val allRecordings by recFlow.collectAsStateWithLifecycle(initialValue = VaultRecordingRepository.getLastCached())
     val readyRecordings = remember(allRecordings) {
-        allRecordings.filter { !it.isLocal && it.audioUrl.startsWith("http", ignoreCase = true) }
+        allRecordings.filter { it.isShareableToCloud }
     }
-    val hasLocalOnly = remember(allRecordings) { allRecordings.any { it.isLocal } }
+    val hasLocalOnly = remember(allRecordings) {
+        allRecordings.any { !it.isShareableToCloud }
+    }
     val playback by VaultRecordingPlayer.state.collectAsStateWithLifecycle()
 
     ModalBottomSheet(
@@ -103,7 +110,7 @@ fun VaultRecordingPickerSheet(
                 )
             }
             Text(
-                text = "Local Music Vault recordings stay private on this device and are not uploaded.",
+                text = "Local-only recordings stay private on this device until backed up to cloud.",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textSecondary
             )
@@ -117,7 +124,7 @@ fun VaultRecordingPickerSheet(
                 ) {
                     Text(
                         text = if (hasLocalOnly) {
-                            "No cloud-shared Game Recordings available.\nYour saved recordings stay locally in Music Vault."
+                            "No cloud-synced Game Recordings available yet.\nYour local recordings stay safely inside Music Vault."
                         } else {
                             "No ready Game Recordings in the Vault yet."
                         },
@@ -133,10 +140,19 @@ fun VaultRecordingPickerSheet(
                         .heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(readyRecordings, key = { it.id }) { rec ->
+                    items(
+                        items = readyRecordings,
+                        key = { it.id },
+                        contentType = { "picker_recording_row" }
+                    ) { rec ->
                         val isActive = playback.activeRecordingId == rec.id
                         val isPlaying = isActive && playback.isPlaying
+                        val isBuffering = isActive && playback.isBuffering
                         val errorText = if (isActive) playback.error else null
+                        val syncLabel = when (rec.syncStateEnum) {
+                            RecordingSyncState.SYNCED -> "● SYNCED"
+                            else -> "☁ CLOUD"
+                        }
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.canvas,
@@ -145,14 +161,18 @@ fun VaultRecordingPickerSheet(
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { VaultRecordingPlayer.togglePlay(context, rec) }) {
-                                        Icon(
-                                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = if (isPlaying) "Pause preview" else "Play preview",
-                                            tint = colors.primary
-                                        )
+                                    IconButton(onClick = { VaultRecordingPlayer.togglePlay(context, rec, readyRecordings) }) {
+                                        if (isBuffering) {
+                                            NothingMatrixLoader(sizeDp = 18.dp, tokens = tokens)
+                                        } else {
+                                            Icon(
+                                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                contentDescription = if (isPlaying) "Pause preview" else "Play preview",
+                                                tint = colors.primary
+                                            )
+                                        }
                                     }
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
                                             text = rec.title,
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
@@ -161,8 +181,12 @@ fun VaultRecordingPickerSheet(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${rec.gameType} • ${rec.formattedDuration} • ${rec.formattedSize} • ${rec.qualityBadge}",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            text = "${rec.gameType} • ${rec.formattedDuration} • ${rec.formattedSize} • $syncLabel",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = GeistMonoFontFamily,
+                                                fontSize = 10.sp,
+                                                fontFeatureSettings = "tnum"
+                                            ),
                                             color = colors.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis

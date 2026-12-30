@@ -47,7 +47,6 @@ import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.RemoveModerator
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,8 +56,6 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -337,11 +334,7 @@ fun GroupInfoScreen(
                                             .background(Color.Black.copy(alpha = 0.48f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(28.dp),
-                                            strokeWidth = 2.5.dp,
-                                            color = Color.White
-                                        )
+                                        com.example.ui.components.NothingMatrixLoader(sizeDp = 28.dp)
                                     }
                                 } else if (canEditInfo) {
                                     Surface(
@@ -896,6 +889,7 @@ fun GroupInfoScreen(
         var descInput by remember(chat.groupDescription) { mutableStateOf(chat.groupDescription) }
         AlertDialog(
             onDismissRequest = { isEditInfoOpen = false },
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
             title = {
                 Text(
@@ -1104,9 +1098,14 @@ fun GroupInfoScreen(
     confirmRemoveMember?.let { target ->
         AlertDialog(
             onDismissRequest = { confirmRemoveMember = null },
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
             title = {
-                Text("Remove ${target.displayName}?", color = colors.textPrimary, fontWeight = FontWeight.Bold)
+                Text(
+                    "Remove ${target.displayName}?",
+                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = DisplayFontFamily, fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
             },
             text = {
                 Text(
@@ -1137,8 +1136,15 @@ fun GroupInfoScreen(
     if (confirmExitGroup) {
         AlertDialog(
             onDismissRequest = { confirmExitGroup = false },
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
-            title = { Text("Exit $groupTitle?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    "Exit $groupTitle?",
+                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = DisplayFontFamily, fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+            },
             text = {
                 val extraNote = if (chat.isGroupAdmin(currentUserId) && chat.adminIds.size <= 1 && chat.participantIds.size > 1) {
                     " Another member will automatically become group admin."
@@ -1173,8 +1179,15 @@ fun GroupInfoScreen(
     if (confirmDeleteGroup) {
         AlertDialog(
             onDismissRequest = { confirmDeleteGroup = false },
+            shape = RoundedCornerShape(24.dp),
             containerColor = colors.surface,
-            title = { Text("Delete $groupTitle?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    "Delete $groupTitle?",
+                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = DisplayFontFamily, fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+            },
             text = {
                 Text(
                     text = "This permanently closes the group for everyone and removes it from all chat lists.",
@@ -1269,18 +1282,15 @@ private fun GroupPermissionToggleRow(
                 color = colors.textSecondary
             )
         }
-        Switch(
+        com.example.ui.components.NothingToggleSwitch(
             checked = checked,
+            useRedAccent = colors.isNothing,
             onCheckedChange = { newValue ->
                 if (newValue != checked) {
                     if (newValue) FeedbackManager.playUiSelect() else FeedbackManager.playUiClose()
                 }
                 onCheckedChange(newValue)
             },
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onPrimary,
-                checkedTrackColor = colors.primary
-            ),
             modifier = Modifier.testTag(testTag)
         )
     }
@@ -1388,7 +1398,7 @@ private fun AddGroupMembersSheet(
                         .fillMaxWidth()
                         .heightIn(max = 340.dp)
                 ) {
-                    items(filtered, key = { "add_${it.uid.ifBlank { it.id }}" }) { user ->
+                    items(filtered, key = { "add_${it.uid.ifBlank { it.id }}" }, contentType = { "add_member_row" }) { user ->
                         val uid = user.uid.ifBlank { user.id }
                         val selected = uid in pickedIds
                         MemberSelectionRow(
