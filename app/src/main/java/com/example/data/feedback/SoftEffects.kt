@@ -13,6 +13,7 @@ import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.tanh
 import kotlin.random.Random
 
 /**
@@ -41,17 +42,17 @@ enum class SoftEffectId(
         resName = "sfx_ui_tap",
         fileName = "sfx_ui_tap.wav",
         seed = 4101,
-        totalMs = 48,
-        attackMs = 4,
-        decayMs = 11,
-        fadeMs = 12,
-        centerHz = 730.0,
-        bandwidthHz = 350.0,
-        lowPassHz = 1370.0,
+        totalMs = 24,
+        attackMs = 2,
+        decayMs = 5,
+        fadeMs = 5,
+        centerHz = 1480.0,
+        bandwidthHz = 950.0,
+        lowPassHz = 2650.0,
         peak = 0.26f,
         baseGain = 0.16f,
-        bodyHz = 465.0,
-        bodyMix = 0.22
+        bodyHz = 830.0,
+        bodyMix = 0.80
     ),
     LATCH(
         resName = "sfx_ui_latch",
@@ -87,18 +88,18 @@ enum class SoftEffectId(
         resName = "sfx_msg_sent",
         fileName = "sfx_msg_sent.wav",
         seed = 4104,
-        totalMs = 78,
-        attackMs = 6,
-        decayMs = 19,
-        fadeMs = 14,
-        centerHz = 1080.0,
-        bandwidthHz = 950.0,
-        lowPassHz = 2500.0,
+        totalMs = 118,
+        attackMs = 5,
+        decayMs = 28,
+        fadeMs = 20,
+        centerHz = 1350.0,
+        bandwidthHz = 900.0,
+        lowPassHz = 3200.0,
         peak = 0.34f,
         baseGain = 0.235f,
         hasPaperRamp = true,
-        bodyHz = 280.0,
-        bodyMix = 0.22
+        bodyHz = 587.33,
+        bodyMix = 0.92
     ),
     BRUSH(
         resName = "sfx_msg_received",
@@ -226,7 +227,157 @@ object SoftEffects {
         return v * v * (3.0 - 2.0 * v)
     }
 
-    fun generate(effect: SoftEffectId): FloatArray {
+    fun generate(effect: SoftEffectId): FloatArray = when (effect) {
+        SoftEffectId.FELT -> generateCeramicTick(effect)
+        SoftEffectId.PAPER -> generateSendLift(effect)
+        else -> generateFilteredContact(effect)
+    }
+
+    /**
+     * Subtle ultra-crisp ceramic/wood micro-tick (~24ms): warm damped resonant body +
+     * gentle ceramic overtone + tiny filtered contact transient, tuned for small phone speakers.
+     */
+    private fun generateCeramicTick(effect: SoftEffectId): FloatArray {
+        val n = effect.sampleCount
+        require(n >= 2) { "Sample count must be >= 2" }
+
+        val rng = Random(effect.seed)
+        val raw = DoubleArray(n)
+
+        val w = 2.0 * PI * effect.centerHz / SAMPLE_RATE.toDouble()
+        val q = effect.centerHz / effect.bandwidthHz
+        val alpha = sin(w) / (2.0 * q)
+        val a0 = 1.0 + alpha
+        val b0 = alpha / a0
+        val b2 = -alpha / a0
+        val a1 = (-2.0 * cos(w)) / a0
+        val a2 = (1.0 - alpha) / a0
+
+        var x1 = 0.0
+        var x2 = 0.0
+        var y1 = 0.0
+        var y2 = 0.0
+
+        val lpK = 1.0 - exp(-2.0 * PI * effect.lowPassHz / SAMPLE_RATE.toDouble())
+        var lpState = 0.0
+        var phi1 = 0.0
+        var phi2 = 0.0
+        var phi3 = 0.0
+        var maxAbs = 0.0
+
+        for (i in 0 until n) {
+            val t = i / 48.0
+            val remaining = (n - 1 - i) / 48.0
+
+            val x = 2.0 * rng.nextDouble() - 1.0
+            val bp = b0 * x + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1
+            x1 = x
+            y2 = y1
+            y1 = bp
+
+            val f1 = effect.bodyHz + 310.0 * exp(-t / 3.4)
+            val f2 = f1 * 2.12
+            val f3 = (effect.bodyHz * 0.5) + 90.0 * exp(-t / 4.2)
+            phi1 += 2.0 * PI * f1 / SAMPLE_RATE.toDouble()
+            phi2 += 2.0 * PI * f2 / SAMPLE_RATE.toDouble()
+            phi3 += 2.0 * PI * f3 / SAMPLE_RATE.toDouble()
+
+            val body = sin(phi1) * exp(-max(0.0, t - 1.0) / 5.4) +
+                0.30 * sin(phi2) * exp(-max(0.0, t - 0.6) / 3.0) +
+                0.22 * sin(phi3) * exp(-max(0.0, t - 1.0) / 4.2)
+            val transient = bp * exp(-t / 1.8) * 0.24
+            val env = smoothStep(t / 1.4) * smoothStep(remaining / 5.2)
+
+            lpState += lpK * (((body + transient) * env) - lpState)
+            val shaped = if (i == 0 || i == n - 1) 0.0 else lpState
+            check(shaped.isFinite()) { "Non-finite sample generated for ${effect.name} at $i" }
+            raw[i] = shaped
+            val a = abs(shaped)
+            if (a > maxAbs) maxAbs = a
+        }
+
+        return normalizeZeroAnchored(effect, raw, maxAbs)
+    }
+
+    /**
+     * Sleek airy ascending bubble-pop / soft silk marimba two-note lift (~118ms, D5 -> A5).
+     */
+    private fun generateSendLift(effect: SoftEffectId): FloatArray {
+        val n = effect.sampleCount
+        require(n >= 2) { "Sample count must be >= 2" }
+
+        val rng = Random(effect.seed)
+        val raw = DoubleArray(n)
+
+        val w = 2.0 * PI * effect.centerHz / SAMPLE_RATE.toDouble()
+        val q = effect.centerHz / effect.bandwidthHz
+        val alpha = sin(w) / (2.0 * q)
+        val a0 = 1.0 + alpha
+        val b0 = alpha / a0
+        val b2 = -alpha / a0
+        val a1 = (-2.0 * cos(w)) / a0
+        val a2 = (1.0 - alpha) / a0
+
+        var x1 = 0.0
+        var x2 = 0.0
+        var y1 = 0.0
+        var y2 = 0.0
+
+        val lpK = 1.0 - exp(-2.0 * PI * effect.lowPassHz / SAMPLE_RATE.toDouble())
+        var lpState = 0.0
+        var phi1 = 0.0
+        var phi1h = 0.0
+        var phi2 = 0.0
+        var phi2h = 0.0
+        var maxAbs = 0.0
+
+        for (i in 0 until n) {
+            val t = i / 48.0
+            val remaining = (n - 1 - i) / 48.0
+
+            val x = 2.0 * rng.nextDouble() - 1.0
+            val bp = b0 * x + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1
+            x1 = x
+            y2 = y1
+            y1 = bp
+
+            val f1 = 466.16 + (effect.bodyHz - 466.16) * (1.0 - exp(-t / 11.0))
+            phi1 += 2.0 * PI * f1 / SAMPLE_RATE.toDouble()
+            phi1h += 2.0 * PI * (f1 * 2.0) / SAMPLE_RATE.toDouble()
+            val env1 = smoothStep(t / 4.2) * exp(-max(0.0, t - 4.2) / 24.0)
+            val note1 = (sin(phi1) + 0.18 * sin(phi1h) * exp(-t / 12.0)) * env1 * 0.78
+
+            val t2 = t - 38.0
+            val note2: Double
+            val air: Double
+            if (t2 > 0.0) {
+                val f2 = 739.99 + (880.0 - 739.99) * (1.0 - exp(-t2 / 10.0))
+                phi2 += 2.0 * PI * f2 / SAMPLE_RATE.toDouble()
+                phi2h += 2.0 * PI * (f2 * 2.0) / SAMPLE_RATE.toDouble()
+                val env2 = smoothStep(t2 / 5.0) * exp(-max(0.0, t2 - 5.0) / 28.0)
+                note2 = (sin(phi2) + 0.14 * sin(phi2h) * exp(-t2 / 13.0)) * env2 * 0.96
+                air = bp * smoothStep(t2 / 4.0) * exp(-t2 / 9.0) * 0.08
+            } else {
+                note2 = 0.0
+                air = bp * smoothStep(t / 5.0) * exp(-t / 10.0) * 0.05
+            }
+
+            val tail = smoothStep(remaining / effect.fadeMs.toDouble())
+            val sample = tanh((note1 + note2 + air) * 1.08) * tail
+            lpState += lpK * (sample - lpState)
+            val shaped = if (i == 0 || i == n - 1) 0.0 else lpState
+            check(shaped.isFinite()) { "Non-finite sample generated for ${effect.name} at $i" }
+            raw[i] = shaped
+            val a = abs(shaped)
+            if (a > maxAbs) maxAbs = a
+        }
+
+        return normalizeZeroAnchored(effect, raw, maxAbs)
+    }
+
+    private fun generateFilteredContact(effect: SoftEffectId): FloatArray {
         val n = effect.sampleCount
         require(n >= 2) { "Sample count must be >= 2" }
 
@@ -295,6 +446,11 @@ object SoftEffects {
             if (a > maxAbs) maxAbs = a
         }
 
+        return normalizeZeroAnchored(effect, raw, maxAbs)
+    }
+
+    private fun normalizeZeroAnchored(effect: SoftEffectId, raw: DoubleArray, maxAbs: Double): FloatArray {
+        val n = raw.size
         check(maxAbs > 1e-9) { "Unexpected silence generated for ${effect.name}" }
         val scale = effect.peak.toDouble() / maxAbs
         val out = FloatArray(n)

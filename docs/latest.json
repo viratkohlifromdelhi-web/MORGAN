@@ -1,14 +1,32 @@
 {
-  "versionCode": 166,
-  "versionName": "2.37",
-  "fileName": "Morgan-v2.37-b166.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.37-166/Morgan-v2.37-b166.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.37-166/Morgan-v2.37-b166.apk",
+  "versionCode": 168,
+  "versionName": "2.39",
+  "fileName": "Morgan-v2.39-b168.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.39-168/Morgan-v2.39-b168.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.39-168/Morgan-v2.39-b168.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "fix(v2.37): gentle scroll, remove dice log/Your Turn/auto-moves, device-only audio recordings, typing flicker/slab, compact Music Vault & Nothing dark chat visibility",
-  "publishedAt": "2026-12-29T14:25:15Z",
-  "publishedAtIst": "29 Dec 2026, 07:55 PM IST",
+  "releaseNotes": "merge: v2.39 (Build 168) — Dynamic Arena, slow scroll fix, WhatsApp header actions, bare typing indicator, Link Previews & upgraded tap/send SFX",
+  "publishedAt": "2026-12-30T15:29:14Z",
+  "publishedAtIst": "30 Dec 2026, 08:59 PM IST",
   "history": [
+    {
+      "versionName": "2.39",
+      "versionCode": 168,
+      "fileName": "Morgan-v2.39-b168.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.39-168/Morgan-v2.39-b168.apk",
+      "timestampIso": "2026-12-30T15:29:14Z",
+      "timestampIst": "30 Dec 2026, 08:59 PM IST",
+      "summary": "merge: v2.39 (Build 168) — Dynamic Arena, slow scroll fix, WhatsApp header actions, bare typing indicator, Link Previews & upgraded tap/send SFX"
+    },
+    {
+      "versionName": "2.38",
+      "versionCode": 167,
+      "fileName": "Morgan-v2.38-b167.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.38-167/Morgan-v2.38-b167.apk",
+      "timestampIso": "2026-12-30T09:44:26Z",
+      "timestampIst": "30 Dec 2026, 03:14 PM IST",
+      "summary": "merge: integrate v2.37 (Build 166) with v2.38 overhaul, Tic Tac Toe, Glyph flicker fix, slab removals, and Media tab pagination"
+    },
     {
       "versionName": "2.37",
       "versionCode": 166,
@@ -260,24 +278,6 @@
       "timestampIso": "2026-12-16T07:54:25Z",
       "timestampIst": "16 Dec 2026, 01:24 PM IST",
       "summary": "feat(dj): improve audio stream resolution and cache eviction\n\nEnhance music playback reliability by adding playlist stream url detection, updating default volume levels, refining error recovery with improved disk cache eviction for Vault MP3s, and updating UI icon imports."
-    },
-    {
-      "versionName": "2.16",
-      "versionCode": 118,
-      "fileName": "Morgan-v2.16-b118.apk",
-      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-118/Morgan-v2.16-b118.apk",
-      "timestampIso": "2026-12-15T13:58:45Z",
-      "timestampIst": "15 Dec 2026, 07:28 PM IST",
-      "summary": "refactor(ui,build): optimize build configuration and polish UI components\n\n- Disable unused KSP plugin to speed up Kotlin compilation.\n- Scope Agora Maven repository content by group ID.\n- Refine WorldScreen chip styling and header backdrop alignment.\n- Bump app version to 2.16 (code 118)."
-    },
-    {
-      "versionName": "2.14",
-      "versionCode": 116,
-      "fileName": "Morgan-v2.14-b116.apk",
-      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.14-116/Morgan-v2.14-b116.apk",
-      "timestampIso": "2026-12-15T09:37:05Z",
-      "timestampIst": "15 Dec 2026, 03:07 PM IST",
-      "summary": "feat(audio): migrate solo player to ExoPlayer and improve stream resolution"
     }
   ]
 }

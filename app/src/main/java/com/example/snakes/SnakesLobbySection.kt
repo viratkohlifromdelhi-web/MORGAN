@@ -85,6 +85,7 @@ fun SnakesLobbySection(
     onSelectMaxPlayers: (Int) -> Unit,
     onSelectMode: (SnakesMode) -> Unit,
     onSelectGameMode: (com.example.ludo.SnakesGameMode) -> Unit = {},
+    onSelectRuleset: (com.example.ludo.ArenaRuleset) -> Unit = {},
     onSelectTheme: (SnakesBoardTheme) -> Unit,
     onJoinCodeChanged: (String) -> Unit,
     onCreateRoom: () -> Unit,
@@ -340,14 +341,106 @@ fun SnakesLobbySection(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = "Game Mode",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = morganDisplayFont(),
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = colors.textPrimary
-                    )
+                    val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
+                    val isDynamic = lobbyState.ruleset == com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Ruleset & Mode",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = morganDisplayFont(),
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isDynamic) tokens.nothingRed else tokens.surfaceElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isDynamic) tokens.nothingRed else tokens.hairlineStrong.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier.testTag("snakes_active_ruleset_badge")
+                        ) {
+                            Text(
+                                text = lobbyState.ruleset.shortLabel.uppercase(),
+                                style = androidx.compose.ui.text.TextStyle(
+                                    fontFamily = GeistMonoFontFamily,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.5.sp,
+                                    color = if (isDynamic) Color.White else tokens.inkPrimary,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.example.ludo.ArenaRuleset.entries.forEach { rMode ->
+                            val selected = lobbyState.ruleset == rMode
+                            val modeIsDynamic = rMode == com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onSelectRuleset(rMode)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = when {
+                                    selected && modeIsDynamic -> tokens.nothingRed
+                                    selected -> tokens.inkPrimary
+                                    else -> tokens.surfaceCard
+                                },
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = when {
+                                        selected && modeIsDynamic -> tokens.nothingRed
+                                        selected -> tokens.inkPrimary
+                                        else -> tokens.hairline
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("snakes_ruleset_${rMode.wire.lowercase()}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = rMode.label.uppercase(),
+                                        style = androidx.compose.ui.text.TextStyle(
+                                            fontFamily = GeistMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 0.5.sp,
+                                            color = if (selected) {
+                                                if (modeIsDynamic) Color.White else tokens.surfaceCard
+                                            } else tokens.inkPrimary,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = if (modeIsDynamic) "Start R1 • Cards • Bump" else "Need 1 • Pure 18-die",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) {
+                                            (if (modeIsDynamic) Color.White else tokens.surfaceCard).copy(alpha = 0.85f)
+                                        } else tokens.inkSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)

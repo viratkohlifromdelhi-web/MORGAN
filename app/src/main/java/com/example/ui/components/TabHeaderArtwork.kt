@@ -421,12 +421,12 @@ fun TabHeaderArtwork(
                         if (gestureMode == 0) {
                             val absDx = abs(totalDx)
                             val absDy = abs(totalDy)
-                            if (absDy >= touchSlop && absDy >= absDx) {
-                                // Yield immediately to parent vertical LazyColumn scroll (never consume!).
+                            if (absDy >= touchSlop * 0.5f && absDy >= absDx * 0.8f) {
+                                // Yield immediately to parent vertical scroll (never consume!).
                                 gestureMode = 2
                                 return@awaitEachGesture
                             }
-                            if (absDx > touchSlop && absDx > absDy * 1.35f) {
+                            if (absDx > touchSlop * 1.35f && absDy < touchSlop * 0.75f && absDx > absDy * 2.2f) {
                                 gestureMode = 1
                             }
                         }

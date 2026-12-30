@@ -578,13 +578,14 @@ fun AudioMessageBlock(
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                                 if (!change.pressed) break
+                                if (!scrubbing && change.isConsumed) return@awaitEachGesture
                                 if (!scrubbing) {
                                     totalDx += change.position.x - change.previousPosition.x
                                     totalDy += change.position.y - change.previousPosition.y
                                     val absDx = kotlin.math.abs(totalDx)
                                     val absDy = kotlin.math.abs(totalDy)
-                                    if (absDy >= touchSlop && absDy >= absDx) return@awaitEachGesture
-                                    if (absDx > touchSlop && absDx > absDy * 1.3f) {
+                                    if (absDy >= touchSlop * 0.5f && absDy >= absDx * 0.8f) return@awaitEachGesture
+                                    if (absDx > touchSlop * 1.35f && absDy < touchSlop * 0.75f && absDx > absDy * 2.2f) {
                                         scrubbing = true
                                         change.consume()
                                         val fraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)

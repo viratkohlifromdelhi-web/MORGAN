@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -207,11 +208,17 @@ internal fun LudoClassicArenaPanel(
     twoTapConfirm: Boolean = false,
     instantTapMove: Boolean = !twoTapConfirm,
     showColorblindShapes: Boolean = boardState.meta?.effectiveRules?.colorblindShapes ?: false,
+    onActivateReadyCard: () -> Unit = {},
+    onChooseTwinDie: (Int) -> Unit = {},
+    onApplyNudge: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = LudoBoardTheme.CLASSIC_ARENA
-    val tokensToWin = boardState.meta?.effectiveRules?.tokensPerPlayer ?: LudoEngine.TOKENS_PER_SEAT
-    val effectiveRules = boardState.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC
+    val activeRules = boardState.meta?.effectiveRules ?: LudoRulesConfig.DYNAMIC_ARENA
+    val effectiveRules = activeRules
+    val tokensToWin = activeRules.tokensPerPlayer
+    val colors = MorganTheme.colors
+    val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
     val orderedPlayers = remember(boardState.players) { boardState.players.values.sortedBy { it.seat } }
     val playersBySeat = remember(orderedPlayers) { orderedPlayers.associateBy { it.seat } }
     val activeSeats = remember(orderedPlayers) { orderedPlayers.filter { !it.isLeft }.map { it.seat } }
@@ -246,6 +253,40 @@ internal fun LudoClassicArenaPanel(
     val topExtraOpponents = remember(otherSeatedPlayers, primaryOpponentSeatIdx) {
         otherSeatedPlayers.filter { it.seat != primaryOpponentSeatIdx }
     }
+
+    val localUid = localPlayer?.uid.orEmpty()
+    val localCardWire = game.readyCard[localUid].orEmpty()
+    val localCard = LudoTacticalCard.fromWire(localCardWire)
+    val isLocalTurn = mySeat != null && game.turnSeat == mySeat && !isMatchFinished
+    val localInEndgame = mySeat != null && LudoEngine.isInEndgame(game.tokens, mySeat, isSixPlayer = false)
+    val localHasYardToken = mySeat != null && game.tokensForSeat(mySeat).any { it == LudoEngine.BASE_STEP }
+    val localNudgeArmed = isLocalTurn &&
+        game.phase == LudoGamePhase.MOVE &&
+        localCard == LudoTacticalCard.TACTICAL_NUDGE &&
+        !game.nudgeAppliedThisTurn &&
+        !localInEndgame &&
+        game.diceValue in 1..6
+    val canLocalNudgeMinus = remember(localNudgeArmed, game.diceValue, game.tokens, mySeat) {
+        if (!localNudgeArmed || mySeat == null) false
+        else game.tokensForSeat(mySeat).any { step ->
+            step >= LudoEngine.START_STEP &&
+                LudoDiceRng.validateTacticalNudgeTarget(step, game.diceValue, -1, LudoEngine.HOME_STEP) != null
+        }
+    }
+    val canLocalNudgePlus = remember(localNudgeArmed, game.diceValue, game.tokens, mySeat) {
+        if (!localNudgeArmed || mySeat == null) false
+        else game.tokensForSeat(mySeat).any { step ->
+            step >= LudoEngine.START_STEP &&
+                LudoDiceRng.validateTacticalNudgeTarget(step, game.diceValue, 1, LudoEngine.HOME_STEP) != null
+        }
+    }
+    val canActivateLocalCard = when (localCard) {
+        LudoTacticalCard.TWIN_DICE -> isLocalTurn && game.phase == LudoGamePhase.ROLL && game.pendingTwinDice.isEmpty() && !game.usedCardThisTurn && !localInEndgame
+        LudoTacticalCard.REVENGE_DEPLOY -> isLocalTurn && game.phase == LudoGamePhase.ROLL && localHasYardToken && !game.usedCardThisTurn && !localInEndgame
+        LudoTacticalCard.TACTICAL_NUDGE -> localNudgeArmed
+        null -> false
+    }
+    var selectedTwinIdx by remember(game.pendingTwinDice, game.seq) { mutableStateOf<Int?>(null) }
 
     var showEmojiPopover by remember { mutableStateOf(false) }
     var lastEmojiSentMs by remember { mutableLongStateOf(0L) }
@@ -311,6 +352,8 @@ internal fun LudoClassicArenaPanel(
                             tokensToWin = tokensToWin,
                             isActiveTurn = game.turnSeat == opp.seat && !isMatchFinished,
                             isInVoice = isInVoice,
+                            momentumPercent = game.momentum[opp.uid] ?: 0,
+                            hasReadyCard = !game.readyCard[opp.uid].isNullOrBlank(),
                             reactionBubble = reactionBubbles[opp.seat],
                             onBubbleTapped = onBubbleTapped,
                             canTapPlayer = !opp.isLeft && opp.uid != localPlayer?.uid,
@@ -384,6 +427,8 @@ internal fun LudoClassicArenaPanel(
                         isActiveTurn = game.turnSeat == localSeatIdx && !isMatchFinished,
                         isInVoice = isInVoice,
                         isVoiceMuted = isLocalVoiceMuted,
+                        momentumPercent = game.momentum[localUid] ?: 0,
+                        hasReadyCard = localCard != null,
                         reactionBubble = reactionBubbles[localSeatIdx],
                         showSpeechPill = true,
                         unreadChatCount = unreadChatCount,
@@ -399,12 +444,36 @@ internal fun LudoClassicArenaPanel(
                         alignEnd = false
                     )
 
-                    // Center: Reserved spacer between local and primary opponent avatars
-                    Spacer(
-                        modifier = Modifier
-                            .width(76.dp)
-                            .height(56.dp)
-                    )
+                    // Center: Tactical Card Action Pill when local player holds a ready card (fixed 56.dp height prevents board jump)
+                    if (localCard != null && !localInEndgame) {
+                        val pillText = when (localCard) {
+                            LudoTacticalCard.TWIN_DICE -> "🎲 ${localCard.shortPill}"
+                            LudoTacticalCard.TACTICAL_NUDGE -> localCard.shortPill
+                            LudoTacticalCard.REVENGE_DEPLOY -> "🚀 ${localCard.shortPill}"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(56.dp)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            TacticalCardActionPill(
+                                cardPillLabel = pillText,
+                                isEnabled = canActivateLocalCard,
+                                isNudgeArmed = localNudgeArmed,
+                                canNudgeMinus = canLocalNudgeMinus,
+                                canNudgePlus = canLocalNudgePlus,
+                                onActivateCard = onActivateReadyCard,
+                                onNudgeDelta = onApplyNudge
+                            )
+                        }
+                    } else {
+                        Spacer(
+                            modifier = Modifier
+                                .width(76.dp)
+                                .height(56.dp)
+                        )
+                    }
 
                     // Right: Primary Opponent Square Framed Avatar + floating reaction bubble + tap to open Voice/Player Sheet
                     ClassicArenaAvatarSlot(
@@ -413,6 +482,8 @@ internal fun LudoClassicArenaPanel(
                         isActiveTurn = game.turnSeat == primaryOpponentSeatIdx && !isMatchFinished,
                         isInVoice = isInVoice,
                         isVoiceMuted = false,
+                        momentumPercent = primaryOpponent?.let { game.momentum[it.uid] } ?: 0,
+                        hasReadyCard = primaryOpponent != null && !game.readyCard[primaryOpponent.uid].isNullOrBlank(),
                         reactionBubble = reactionBubbles[primaryOpponentSeatIdx],
                         showSpeechPill = false,
                         unreadChatCount = 0,
@@ -469,8 +540,8 @@ internal fun LudoClassicArenaPanel(
                             modifier = Modifier.weight(1f)
                         )
 
-                        // Center Spacer reserving width under the elevated Shared Dice Box
-                        Spacer(modifier = Modifier.width(82.dp))
+                        // Center Spacer reserving width under the elevated Shared Dice Box / TwinDiceWell
+                        Spacer(modifier = Modifier.width(if (isLocalTurn && game.pendingTwinDice.size == 2) 136.dp else 82.dp))
 
                         // Right Wing: Opponent Name + Trophy/Home Count + Pawn Badge + 5 Dots
                         ClassicArenaDockWing(
@@ -486,22 +557,45 @@ internal fun LudoClassicArenaPanel(
                     }
                 }
 
-                // Elevated Center Shared Dice Box (76.dp x 76.dp) protruding cleanly above dock rim
-                ClassicArenaCenterDiceTray(
-                    diceValue = displayedDiceFace,
-                    activeSeatPalette = activeDicePalette,
-                    canRoll = isMyRollPhase && !isMatchFinished && !boardState.isSubmitting,
-                    isRolling = isDiceTumbling,
-                    hasRolled = hasRolled,
-                    rollId = game.lastRoll.rollId,
-                    isLocalRollPending = isLocalRollPending,
-                    tumbleDurationMs = diceTumbleDurationMs,
-                    pauseIdleAnimations = isChatExpanded,
-                    onRollDice = onRollDice,
-                    modifier = Modifier
-                        .offset(y = (-6).dp)
-                        .size(76.dp)
-                )
+                // Elevated Center Shared Dice Box (or TwinDiceWell when pendingTwinDice.size == 2)
+                if (isLocalTurn && game.pendingTwinDice.size == 2 && mySeat != null) {
+                    val disabled = game.pendingTwinDice.indices.filter { idx ->
+                        val dieVal = game.pendingTwinDice[idx]
+                        game.tokensForSeat(mySeat).none { st ->
+                            st >= LudoEngine.START_STEP &&
+                                LudoDiceRng.canUseTwinDiceForFinish(st, dieVal, LudoEngine.HOME_STEP)
+                        } && game.tokensForSeat(mySeat).none { st -> st == LudoEngine.BASE_STEP && dieVal == 6 }
+                    }.toSet()
+                    TwinDiceWell(
+                        pendingTwinDice = game.pendingTwinDice,
+                        accentColor = activeDicePalette.primary,
+                        accentHighlight = activeDicePalette.highlight,
+                        accentDark = activeDicePalette.dark,
+                        selectedIndex = selectedTwinIdx,
+                        disabledIndices = disabled,
+                        onDieTapped = { idx, die ->
+                            selectedTwinIdx = idx
+                            onChooseTwinDie(die)
+                        },
+                        modifier = Modifier.offset(y = (-8).dp)
+                    )
+                } else {
+                    ClassicArenaCenterDiceTray(
+                        diceValue = displayedDiceFace,
+                        activeSeatPalette = activeDicePalette,
+                        canRoll = isMyRollPhase && !isMatchFinished && !boardState.isSubmitting,
+                        isRolling = isDiceTumbling,
+                        hasRolled = hasRolled,
+                        rollId = game.lastRoll.rollId,
+                        isLocalRollPending = isLocalRollPending,
+                        tumbleDurationMs = diceTumbleDurationMs,
+                        pauseIdleAnimations = isChatExpanded,
+                        onRollDice = onRollDice,
+                        modifier = Modifier
+                            .offset(y = (-6).dp)
+                            .size(76.dp)
+                    )
+                }
             }
         }
 
@@ -704,6 +798,8 @@ private fun ClassicArenaTopMiniCard(
     tokensToWin: Int,
     isActiveTurn: Boolean,
     isInVoice: Boolean,
+    momentumPercent: Int = 0,
+    hasReadyCard: Boolean = false,
     reactionBubble: LudoReactionBubble?,
     onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     canTapPlayer: Boolean = false,
@@ -733,7 +829,19 @@ private fun ClassicArenaTopMiniCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(modifier = Modifier.size(30.dp)) {
+                Box(modifier = Modifier.size(34.dp)) {
+                    if (!player.isLeft && (momentumPercent > 0 || hasReadyCard)) {
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            drawMomentumGaugeArc(
+                                momentumPercent = momentumPercent,
+                                hasReadyCard = hasReadyCard,
+                                accentColor = CHAMPAGNE_GOLD_ACTIVE,
+                                trackColor = Color.White.copy(alpha = 0.16f),
+                                readyGlowColor = Color(0xFFD71921),
+                                strokeWidthPx = 2.dp.toPx()
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(28.dp)
@@ -770,6 +878,16 @@ private fun ClassicArenaTopMiniCard(
                         leftBorderColor = Color.White.copy(alpha = 0.35f),
                         modifier = Modifier.size(28.dp).align(Alignment.Center)
                     )
+                    if (hasReadyCard && !player.isLeft) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFD71921))
+                                .border(1.dp, Color.White, CircleShape)
+                        )
+                    }
                     if (!player.isLeft) {
                         VoiceAvatarMuteBadge(
                             uid = player.uid,
@@ -1021,6 +1139,8 @@ private fun ClassicArenaAvatarSlot(
     isActiveTurn: Boolean,
     isInVoice: Boolean,
     isVoiceMuted: Boolean,
+    momentumPercent: Int = 0,
+    hasReadyCard: Boolean = false,
     reactionBubble: LudoReactionBubble?,
     showSpeechPill: Boolean,
     unreadChatCount: Int,
@@ -1061,12 +1181,25 @@ private fun ClassicArenaAvatarSlot(
                 )
             }
 
-            // 56.dp Square Framed Avatar with warm tonal gradient placeholder & leaf-isolated active turn / speaking border
+            // 56.dp Square Framed Avatar with warm tonal gradient placeholder, outer Momentum gauge arc, & leaf-isolated active turn / speaking border
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(56.dp)
                     .graphicsLayer { clip = false }
             ) {
+                if (player != null && !player.isLeft && (momentumPercent > 0 || hasReadyCard)) {
+                    Canvas(modifier = Modifier.requiredSize(64.dp)) {
+                        drawMomentumGaugeArc(
+                            momentumPercent = momentumPercent,
+                            hasReadyCard = hasReadyCard,
+                            accentColor = CHAMPAGNE_GOLD_ACTIVE,
+                            trackColor = Color.White.copy(alpha = 0.16f),
+                            readyGlowColor = Color(0xFFD71921),
+                            strokeWidthPx = 2.6.dp.toPx()
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1114,7 +1247,6 @@ private fun ClassicArenaAvatarSlot(
                                 .padding(2.dp)
                         )
                     }
-
                     if (isVoiceMuted) {
                         Box(
                             modifier = Modifier
@@ -1146,6 +1278,17 @@ private fun ClassicArenaAvatarSlot(
                     leftBorderColor = Color(0xFF64748B),
                     modifier = Modifier.matchParentSize()
                 )
+                if (hasReadyCard && player != null && !player.isLeft) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 3.dp, y = (-3).dp)
+                            .size(11.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFD71921))
+                            .border(1.2.dp, Color.White, CircleShape)
+                    )
+                }
             }
 
             // Place the clickable white `•••` speech pill cleanly beside the left avatar (zero border overlap)

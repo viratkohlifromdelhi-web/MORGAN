@@ -261,7 +261,7 @@ fun ChatListPane(
         }
     }
     LaunchedEffect(selectedFilterIndex, reducedMotion) {
-        if (filterPagerState.currentPage != selectedFilterIndex || filterPagerState.isScrollInProgress) {
+        if (filterPagerState.currentPage != selectedFilterIndex) {
             if (reducedMotion) filterPagerState.scrollToPage(selectedFilterIndex)
             else filterPagerState.animateScrollToPage(
                 page = selectedFilterIndex,

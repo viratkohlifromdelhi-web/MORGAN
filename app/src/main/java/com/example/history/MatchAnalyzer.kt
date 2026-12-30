@@ -112,10 +112,15 @@ object MatchAnalyzer {
         resultReason: String,
         events: List<MatchReplayEvent>,
         configLabel: String = "",
-        savedByUid: String = ""
+        savedByUid: String = "",
+        ruleset: String = "",
+        cutsMadeOverride: Map<String, Int> = emptyMap(),
+        bountyCutsByUid: Map<String, Int> = emptyMap(),
+        powersUsedByUid: Map<String, Int> = emptyMap(),
+        biggestComebackByUid: Map<String, Int> = emptyMap()
     ): MatchHistoryRecord {
         val rolls = events.filter { it.diceValue in 1..6 }.map { it.diceValue }
-        val captures = events.count { it.type == "CAPTURE" || it.type == "CUT" }
+        val eventCaptures = events.count { it.type == "CAPTURE" || it.type == "CUT" || it.type == "BOUNTY_CUT" }
         val overshoots = events.count { it.type == "OVERSHOOT" }
         val yardReleases = events.count { it.type == "RELEASE" || it.type == "YARD_EXIT" }
         val safeLandings = events.count { it.type == "SAFE_LANDING" }
@@ -123,45 +128,86 @@ object MatchAnalyzer {
         val hist = computeDiceHistogram(rolls, overshoots = overshoots)
 
         val playerCutCounts = mutableMapOf<String, Int>()
+        val playerBountyCounts = mutableMapOf<String, Int>()
+        val playerPowerCounts = mutableMapOf<String, Int>()
         val playerSixCounts = mutableMapOf<String, Int>()
         val playerRollCounts = mutableMapOf<String, Int>()
+        val playerRollsList = mutableMapOf<String, MutableList<Int>>()
         events.forEach { ev ->
             if (ev.diceValue in 1..6) {
                 playerRollCounts[ev.actorUid] = (playerRollCounts[ev.actorUid] ?: 0) + 1
+                playerRollsList.getOrPut(ev.actorUid) { mutableListOf() }.add(ev.diceValue)
                 if (ev.diceValue == 6) {
                     playerSixCounts[ev.actorUid] = (playerSixCounts[ev.actorUid] ?: 0) + 1
                 }
             }
-            if (ev.type == "CAPTURE" || ev.type == "CUT") {
+            if (ev.type == "CAPTURE" || ev.type == "CUT" || ev.type == "BOUNTY_CUT") {
                 playerCutCounts[ev.actorUid] = (playerCutCounts[ev.actorUid] ?: 0) + 1
             }
+            if (ev.type == "BOUNTY_CUT") {
+                playerBountyCounts[ev.actorUid] = (playerBountyCounts[ev.actorUid] ?: 0) + 1
+            }
+            if (ev.type == "POWER_CARD" || ev.type == "TWIN_DICE" || ev.type == "TACTICAL_NUDGE" || ev.type == "REVENGE_DEPLOY") {
+                playerPowerCounts[ev.actorUid] = (playerPowerCounts[ev.actorUid] ?: 0) + 1
+            }
+        }
+
+        val effectiveCuts = if (cutsMadeOverride.isNotEmpty()) cutsMadeOverride else playerCutCounts
+        val effectiveBounty = if (bountyCutsByUid.isNotEmpty()) bountyCutsByUid else playerBountyCounts
+        val effectivePowers = if (powersUsedByUid.isNotEmpty()) powersUsedByUid else playerPowerCounts
+        val captures = maxOf(eventCaptures, effectiveCuts.values.sum())
+        val totalBountyCuts = effectiveBounty.values.sum()
+        val totalPowersUsed = effectivePowers.values.sum()
+        val playerHistograms = players.associate { p ->
+            val pRolls = playerRollsList[p.uid].orEmpty()
+            p.uid to computeDiceHistogram(pRolls)
         }
 
         val enrichedPlayers = players.map { p ->
             val pRolls = (playerRollCounts[p.uid] ?: 0).toLong()
             val pSixes = (playerSixCounts[p.uid] ?: 0).toLong()
-            val pCuts = (playerCutCounts[p.uid] ?: 0).toLong()
+            val pCuts = effectiveCuts[p.uid] ?: 0
+            val pBounty = effectiveBounty[p.uid] ?: 0
+            val pPowers = effectivePowers[p.uid] ?: 0
+            val pComeback = biggestComebackByUid[p.uid] ?: 0
             p.copy(
                 isWinner = p.uid == winnerUid,
+                cutsMade = pCuts,
+                bountyCuts = pBounty,
+                powersUsed = pPowers,
+                biggestComebackTiles = pComeback,
+                diceHistogram = playerHistograms[p.uid] ?: DiceHistogramStats(),
                 stats = p.stats + mapOf(
                     "rolls" to pRolls,
                     "sixes" to pSixes,
-                    "captures" to pCuts
+                    "captures" to pCuts.toLong(),
+                    "bountyCuts" to pBounty.toLong(),
+                    "powersUsed" to pPowers.toLong(),
+                    "biggestComebackTiles" to pComeback.toLong()
                 )
             )
         }
         val winnerName = enrichedPlayers.firstOrNull { it.uid == winnerUid }?.labelName.orEmpty()
         val sixPct = if (hist.totalRolls > 0) ((hist.sixes * 100.0) / hist.totalRolls).roundToInt() else 0
         val avgDecisionMs = computeAverageStepMs(events)
+        val topCutter = effectiveCuts.maxByOrNull { it.value }?.takeIf { it.value > 0 }
+        val topCutterName = topCutter?.let { tc -> enrichedPlayers.firstOrNull { it.uid == tc.key }?.labelName }.orEmpty()
+        val topComeback = biggestComebackByUid.maxByOrNull { it.value }?.takeIf { it.value > 0 }
+        val topComebackName = topComeback?.let { cb -> enrichedPlayers.firstOrNull { it.uid == cb.key }?.labelName }.orEmpty()
 
         val insights = buildList {
             if (hist.totalRolls > 0) {
                 add("${hist.totalRolls} dice rolls logged with ${hist.sixes} sixes ($sixPct% vs 17% expected).")
             }
-            if (captures > 0) {
-                val topCutter = playerCutCounts.maxByOrNull { it.value }
-                val topName = enrichedPlayers.firstOrNull { it.uid == topCutter?.key }?.labelName ?: "Player"
-                add("$captures token captures recorded — led by $topName (${topCutter?.value ?: 0}).")
+            if (captures > 0 && topCutter != null) {
+                val bountySuffix = if (totalBountyCuts > 0) " ($totalBountyCuts bounty)" else ""
+                add("$captures token captures recorded$bountySuffix — Cut MVP: $topCutterName (${topCutter.value}).")
+            }
+            if (topComeback != null) {
+                add("Biggest Comeback: $topComebackName rallied from ${topComeback.value} tiles behind.")
+            }
+            if (totalPowersUsed > 0) {
+                add("$totalPowersUsed tactical Momentum card${if (totalPowersUsed == 1) "" else "s"} activated.")
             }
             if (hist.doubleSixes > 0) {
                 add("${hist.doubleSixes} back-to-back six streaks added momentum swings.")
@@ -177,8 +223,16 @@ object MatchAnalyzer {
         val highlights = listOfNotNull(
             MatchHighlight("rolls", "Total Rolls", "${hist.totalRolls}", "Across all turns", "sky"),
             MatchHighlight("sixes", "Sixes Rolled", "${hist.sixes}", "$sixPct% rate", "gold"),
-            MatchHighlight("cuts", "Captures", "$captures", "$yardReleases yard exits", "crimson"),
-            if (avgDecisionMs > 0L) {
+            if (topCutter != null) {
+                MatchHighlight("cut_mvp", "Cut MVP", topCutterName.ifBlank { "Player" }, "${topCutter.value} cuts${if (totalBountyCuts > 0) " • $totalBountyCuts bounty" else ""}", "crimson")
+            } else {
+                MatchHighlight("cuts", "Captures", "$captures", "$yardReleases yard exits", "crimson")
+            },
+            if (topComeback != null) {
+                MatchHighlight("comeback", "Biggest Comeback", "+${topComeback.value} sq", topComebackName.ifBlank { "Player" }, "gold")
+            } else if (totalPowersUsed > 0) {
+                MatchHighlight("powers", "Powers Used", "$totalPowersUsed", "Tactical cards", "emerald")
+            } else if (avgDecisionMs > 0L) {
                 MatchHighlight("pace", "Avg Pace", "${"%.1f".format(avgDecisionMs / 1000.0)}s", "Per action", "emerald")
             } else null
         )
@@ -209,6 +263,10 @@ object MatchAnalyzer {
                 "sixes" to hist.sixes.toLong(),
                 "doubleSixes" to hist.doubleSixes.toLong(),
                 "captures" to captures.toLong(),
+                "cutsMade" to captures.toLong(),
+                "bountyCuts" to totalBountyCuts.toLong(),
+                "powersUsed" to totalPowersUsed.toLong(),
+                "biggestComebackTiles" to (topComeback?.value ?: 0).toLong(),
                 "yardReleases" to yardReleases.toLong(),
                 "safeLandings" to safeLandings.toLong(),
                 "homeFinishes" to homeFinishes.toLong(),
@@ -217,7 +275,13 @@ object MatchAnalyzer {
             ),
             diceHistogram = hist,
             configLabel = configLabel,
-            savedByUid = savedByUid
+            savedByUid = savedByUid,
+            ruleset = ruleset,
+            cutsMade = effectiveCuts,
+            bountyCuts = effectiveBounty,
+            powersUsed = effectivePowers,
+            biggestComebackTiles = biggestComebackByUid,
+            playerDiceHistograms = playerHistograms
         )
     }
 
@@ -232,19 +296,82 @@ object MatchAnalyzer {
         resultReason: String,
         events: List<MatchReplayEvent>,
         configLabel: String = "",
-        savedByUid: String = ""
+        savedByUid: String = "",
+        ruleset: String = "",
+        snakesBlockedByUid: Map<String, Int> = emptyMap(),
+        powersUsedByUid: Map<String, Int> = emptyMap(),
+        bumpsMadeByUid: Map<String, Int> = emptyMap(),
+        biggestComebackByUid: Map<String, Int> = emptyMap()
     ): MatchHistoryRecord {
         val rolls = events.filter { it.diceValue in 1..6 }.map { it.diceValue }
         val ladders = events.filter { it.type == "LADDER" }
         val snakes = events.filter { it.type == "SNAKE" }
+        val eventBlocked = events.count { it.type == "SHIELD_BLOCK" }
+        val eventBumps = mutableMapOf<String, Int>()
+        val eventPowers = mutableMapOf<String, Int>()
+        val playerRollsList = mutableMapOf<String, MutableList<Int>>()
+        val playerSixCounts = mutableMapOf<String, Int>()
+        events.forEach { ev ->
+            if (ev.diceValue in 1..6) {
+                playerRollsList.getOrPut(ev.actorUid) { mutableListOf() }.add(ev.diceValue)
+                if (ev.diceValue == 6) {
+                    playerSixCounts[ev.actorUid] = (playerSixCounts[ev.actorUid] ?: 0) + 1
+                }
+            }
+            if (ev.type == "BUMP") {
+                eventBumps[ev.actorUid] = (eventBumps[ev.actorUid] ?: 0) + 1
+            }
+            if (ev.type == "POWER_CARD" || ev.type == "TWIN_DICE" || ev.type == "STEP_NUDGE") {
+                eventPowers[ev.actorUid] = (eventPowers[ev.actorUid] ?: 0) + 1
+            }
+        }
+        val effectiveBumps = if (bumpsMadeByUid.isNotEmpty()) bumpsMadeByUid else eventBumps
+        val effectivePowers = if (powersUsedByUid.isNotEmpty()) powersUsedByUid else eventPowers
+        val totalBlocked = maxOf(eventBlocked, snakesBlockedByUid.values.sum())
+        val totalPowers = effectivePowers.values.sum()
+        val totalBumps = effectiveBumps.values.sum()
+
         val overshoots = events.count { it.type == "OVERSHOOT" }
         val squaresGained = ladders.sumOf { (it.toPos - it.fromPos).coerceAtLeast(0) }
         val squaresLost = snakes.sumOf { (it.fromPos - it.toPos).coerceAtLeast(0) }
         val biggestClimb = ladders.maxOfOrNull { (it.toPos - it.fromPos).coerceAtLeast(0) } ?: 0
         val biggestDrop = snakes.maxOfOrNull { (it.fromPos - it.toPos).coerceAtLeast(0) } ?: 0
         val hist = computeDiceHistogram(rolls, overshoots = overshoots)
+        val playerHistograms = players.associate { p ->
+            p.uid to computeDiceHistogram(playerRollsList[p.uid].orEmpty())
+        }
 
-        val winnerName = players.firstOrNull { it.uid == winnerUid }?.labelName.orEmpty()
+        val enrichedPlayers = players.map { p ->
+            val pRolls = (playerRollsList[p.uid]?.size ?: 0).toLong()
+            val pSixes = (playerSixCounts[p.uid] ?: 0).toLong()
+            val pBumps = effectiveBumps[p.uid] ?: 0
+            val pPowers = effectivePowers[p.uid] ?: 0
+            val pBlocked = snakesBlockedByUid[p.uid] ?: 0
+            val pComeback = biggestComebackByUid[p.uid] ?: 0
+            p.copy(
+                isWinner = p.uid == winnerUid,
+                cutsMade = pBumps,
+                powersUsed = pPowers,
+                snakesBlocked = pBlocked,
+                biggestComebackTiles = pComeback,
+                diceHistogram = playerHistograms[p.uid] ?: DiceHistogramStats(),
+                stats = p.stats + mapOf(
+                    "rolls" to pRolls,
+                    "sixes" to pSixes,
+                    "bumps" to pBumps.toLong(),
+                    "powersUsed" to pPowers.toLong(),
+                    "snakesBlocked" to pBlocked.toLong(),
+                    "biggestComebackTiles" to pComeback.toLong()
+                )
+            )
+        }
+
+        val winnerName = enrichedPlayers.firstOrNull { it.uid == winnerUid }?.labelName.orEmpty()
+        val topComeback = biggestComebackByUid.maxByOrNull { it.value }?.takeIf { it.value > 0 }
+        val topComebackName = topComeback?.let { cb -> enrichedPlayers.firstOrNull { it.uid == cb.key }?.labelName }.orEmpty()
+        val topBumper = effectiveBumps.maxByOrNull { it.value }?.takeIf { it.value > 0 }
+        val topBumperName = topBumper?.let { tb -> enrichedPlayers.firstOrNull { it.uid == tb.key }?.labelName }.orEmpty()
+
         val insights = buildList {
             if (hist.totalRolls > 0) {
                 add("${hist.totalRolls} rolls logged (${hist.sixes} sixes, ${"%+.1f".format(hist.luckDeltaPct)}% vs average).")
@@ -253,21 +380,39 @@ object MatchAnalyzer {
                 add("${ladders.size} ladders climbed (+$squaresGained tiles, best jump +$biggestClimb).")
             }
             if (snakes.isNotEmpty()) {
-                add("${snakes.size} snake bites (-$squaresLost tiles, steepest drop -$biggestDrop).")
+                val shieldSuffix = if (totalBlocked > 0) " ($totalBlocked blocked by shields)" else ""
+                add("${snakes.size} snake bites (-$squaresLost tiles, steepest drop -$biggestDrop)$shieldSuffix.")
+            }
+            if (topComeback != null) {
+                add("Biggest Comeback: $topComebackName rallied from ${topComeback.value} squares behind.")
+            }
+            if (totalBumps > 0 && topBumper != null) {
+                add("$totalBumps rival bumps — led by $topBumperName (${topBumper.value}).")
+            }
+            if (totalPowers > 0) {
+                add("$totalPowers tactical Momentum card${if (totalPowers == 1) "" else "s"} used.")
             }
             if (overshoots > 0) {
-                add("$overshoots overshoots past tile 100 extended the endgame.")
+                add("$overshoots finish overshoots extended the endgame.")
             }
             if (isEmpty()) {
                 add("Match completed cleanly in ${formatDurationMs(endedAtMs - startedAtMs)}.")
             }
         }.take(5)
 
-        val highlights = listOf(
+        val highlights = listOfNotNull(
             MatchHighlight("ladders", "Ladders", "${ladders.size}", "+$squaresGained tiles", "emerald"),
-            MatchHighlight("snakes", "Snakes", "${snakes.size}", "-$squaresLost tiles", "crimson"),
-            MatchHighlight("best_climb", "Best Climb", "+$biggestClimb", "Max jump", "gold"),
-            MatchHighlight("rolls", "Total Rolls", "${hist.totalRolls}", "${hist.sixes} sixes", "sky")
+            MatchHighlight("snakes", "Snakes", "${snakes.size}", if (totalBlocked > 0) "$totalBlocked blocked" else "-$squaresLost tiles", "crimson"),
+            if (topComeback != null) {
+                MatchHighlight("comeback", "Biggest Comeback", "+${topComeback.value} sq", topComebackName.ifBlank { "Player" }, "gold")
+            } else {
+                MatchHighlight("best_climb", "Best Climb", "+$biggestClimb", "Max jump", "gold")
+            },
+            if (topBumper != null) {
+                MatchHighlight("cut_mvp", "Bump MVP", topBumperName.ifBlank { "Player" }, "${topBumper.value} bumps", "sky")
+            } else {
+                MatchHighlight("rolls", "Total Rolls", "${hist.totalRolls}", "${hist.sixes} sixes", "sky")
+            }
         )
 
         return MatchHistoryRecord(
@@ -279,8 +424,8 @@ object MatchAnalyzer {
             startedAtMs = startedAtMs,
             endedAtMs = endedAtMs,
             durationMs = (endedAtMs - startedAtMs).coerceAtLeast(0L),
-            participantUids = players.map { it.uid }.filter { it.isNotBlank() }.distinct(),
-            players = players.sortedBy { it.rank },
+            participantUids = enrichedPlayers.map { it.uid }.filter { it.isNotBlank() }.distinct(),
+            players = enrichedPlayers.sortedBy { it.rank },
             winnerUid = winnerUid,
             winnerUids = listOfNotNull(winnerUid.takeIf { it.isNotBlank() }),
             winnerName = winnerName,
@@ -296,14 +441,24 @@ object MatchAnalyzer {
                 "laddersClimbed" to ladders.size.toLong(),
                 "squaresGained" to squaresGained.toLong(),
                 "snakesBitten" to snakes.size.toLong(),
+                "snakesBlocked" to totalBlocked.toLong(),
                 "squaresLost" to squaresLost.toLong(),
                 "biggestClimb" to biggestClimb.toLong(),
                 "biggestDrop" to biggestDrop.toLong(),
+                "bumpsMade" to totalBumps.toLong(),
+                "powersUsed" to totalPowers.toLong(),
+                "biggestComebackTiles" to (topComeback?.value ?: 0).toLong(),
                 "overshoots" to overshoots.toLong()
             ),
             diceHistogram = hist,
             configLabel = configLabel,
-            savedByUid = savedByUid
+            savedByUid = savedByUid,
+            ruleset = ruleset,
+            cutsMade = effectiveBumps,
+            powersUsed = effectivePowers,
+            snakesBlocked = snakesBlockedByUid,
+            biggestComebackTiles = biggestComebackByUid,
+            playerDiceHistograms = playerHistograms
         )
     }
 

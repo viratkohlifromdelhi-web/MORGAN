@@ -45,16 +45,70 @@ data class SnakesRollResolution(
     val finishOrder: List<String>,
     val statusText: String,
     val grantedExtraTurn: Boolean,
-    val updatedShields: Map<String, Int> = emptyMap()
+    val updatedShields: Map<String, Int> = emptyMap(),
+    val updatedMomentum: Map<String, Int> = emptyMap(),
+    val updatedReadyCard: Map<String, String> = emptyMap(),
+    val updatedSnakesBlocked: Map<String, Int> = emptyMap(),
+    val updatedBumpsMade: Map<String, Int> = emptyMap(),
+    val updatedBiggestComeback: Map<String, Int> = emptyMap(),
+    val nextLadderBonusUsedThisTurn: Boolean = false,
+    val triggeredWildcard: String = "",
+    val dramaBanner: String = "",
+    val turnDurationMs: Long = 13_000L
 )
 
 /**
  * Pure, deterministic Snakes & Ladders turn-resolution engine supporting
+ * [com.example.ludo.ArenaRuleset.DYNAMIC_ARENA] (default), [com.example.ludo.ArenaRuleset.PURE_CLASSIC],
  * [SnakesMode.CLASSIC], [SnakesMode.RIVAL_CHAOS], and [com.example.ludo.SnakesGameMode] presets.
  */
 object SnakesRulesEngine {
     val SNAKES: Map<Int, Int> get() = SnakesBoardPresets.SNAKES
     val LADDERS: Map<Int, Int> get() = SnakesBoardPresets.LADDERS
+
+    private fun safeBumpLanding(rawPos: Int, preset: SnakesBoardPreset, targetSquare: Int): Int {
+        var sq = rawPos.coerceIn(1, (targetSquare - 1).coerceAtLeast(1))
+        var guard = 0
+        while (sq > 1 && preset.snakes.containsKey(sq) && guard < 12) {
+            sq--
+            guard++
+        }
+        return sq
+    }
+
+    private fun selectSnakesCard(roomSeed: Long, turnNum: Int, seat: Int): com.example.ludo.SnakesTacticalCard {
+        val pool = com.example.ludo.SnakesTacticalCard.entries
+        var z = roomSeed xor ((turnNum.toLong() + seat * 37L) * -0x61c8864680b583ebL)
+        z = (z xor (z ushr 30)) * -0x40a7b892e31b1a47L
+        z = (z xor (z ushr 27)) * -0x6b2fb644ecceee15L
+        z = z xor (z ushr 31)
+        return pool[Math.floorMod(z, pool.size.toLong()).toInt()]
+    }
+
+    private fun applySnakesMomentumAndCard(
+        momentum: MutableMap<String, Int>,
+        readyCard: MutableMap<String, String>,
+        uid: String,
+        gain: Int,
+        currentPos: Int,
+        targetSquare: Int,
+        roomSeed: Long,
+        turnNum: Int,
+        seat: Int
+    ): com.example.ludo.SnakesTacticalCard? {
+        if (gain <= 0 || uid.isBlank() || !SnakesDiceRng.canApplyCardAt(currentPos, targetSquare)) return null
+        val updated = com.example.ludo.applyMomentumGain(momentum[uid] ?: 0, gain)
+        val hasCard = !readyCard[uid].isNullOrBlank()
+        return if (updated >= com.example.ludo.ArenaBalanceConstants.MOMENTUM_CARD_THRESHOLD && !hasCard) {
+            val card = selectSnakesCard(roomSeed, turnNum, seat)
+            momentum[uid] = 0
+            readyCard[uid] = card.wire
+            card
+        } else {
+            momentum[uid] = updated
+            null
+        }
+    }
 
     fun resolveRoll(
         room: SnakesRoom,
@@ -65,17 +119,34 @@ object SnakesRulesEngine {
     ): SnakesRollResolution {
         val roller = room.players[rollerUid]
         val rollerName = roller?.bestName ?: "Player"
+        val rollerSeat = roller?.seat ?: 0
         val ordered = room.activePlayers.ifEmpty { room.orderedPlayers.filter { !it.isLeft && !it.removedByHost } }
         val targetSquare = preset.targetSquare.coerceAtLeast(1)
+        val isDynamic = room.meta.ruleset == com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
+        val dynamicTurnMs = SnakesLaddersDiceEngine.computeDynamicTurnMs(ordered.size)
+        val roomSeed = room.game.roomSeed.takeIf { it != 0L } ?: room.meta.roomSeed
+        val specialTilesRaw = room.game.specialTiles.ifEmpty { room.meta.specialTiles }
+        val specialTiles = if (isDynamic) specialTilesRaw else emptyMap()
+        val endgameLockPos = (targetSquare - com.example.ludo.ArenaBalanceConstants.SNAKES_ENDGAME_LOCK_OFFSET).coerceAtLeast(1)
+
         val currentPositions = room.positions.toMutableMap()
         val currentShields = room.shields.toMutableMap()
-        val fromPos = (currentPositions[rollerUid] ?: 0).coerceIn(0, targetSquare)
-        val consecutiveOnes = room.game.consecutiveSixes.coerceAtLeast(0)
-        val turnStartPos = if (consecutiveOnes == 0) fromPos else room.game.turnStartPos.coerceIn(0, targetSquare)
-        val rollId = "${nowMs}_${UUID.randomUUID().toString().take(6)}"
+        val currentMomentum = room.game.momentum.toMutableMap()
+        val currentReadyCard = room.game.readyCard.toMutableMap()
+        val currentSnakesBlocked = room.game.snakesBlocked.toMutableMap()
+        val currentBumpsMade = room.game.bumpsMade.toMutableMap()
+        val currentComebacks = room.game.biggestComebackTiles.toMutableMap()
 
-        // 1. Home Unlock Rule: while at Start (pos == 0), ONLY rolling 1 unlocks onto Sq 1 (+ extra roll).
-        if (fromPos == 0) {
+        val fromPos = (currentPositions[rollerUid] ?: 0).coerceIn(0, targetSquare)
+        val consecutiveSixes = room.game.consecutiveSixes.coerceAtLeast(0)
+        val turnStartPos = if (consecutiveSixes == 0) fromPos else room.game.turnStartPos.coerceIn(0, targetSquare)
+        val rollId = "${nowMs}_${UUID.randomUUID().toString().take(6)}"
+        val preLeaderPos = ordered.filter { it.uid != rollerUid }.maxOfOrNull { currentPositions[it.uid] ?: 0 } ?: 0
+        val wasTrailing = fromPos < preLeaderPos
+        val preDeficit = (preLeaderPos - fromPos).coerceAtLeast(0)
+
+        // 1. Home Unlock Rule: PURE_CLASSIC preserves LOCKED_NEED_ONE; DYNAMIC_ARENA starts moving immediately from Roll 1!
+        if (fromPos == 0 && !isDynamic) {
             if (diceValue != 1) {
                 val nextUid = nextPlayerUid(ordered, rollerUid)
                 val nextStart = currentPositions[nextUid] ?: 0
@@ -101,7 +172,13 @@ object SnakesRulesEngine {
                     finishOrder = room.game.finishOrder,
                     statusText = "$rollerName rolled $diceValue • Need 1 to unlock!",
                     grantedExtraTurn = false,
-                    updatedShields = currentShields
+                    updatedShields = currentShields,
+                    updatedMomentum = currentMomentum,
+                    updatedReadyCard = currentReadyCard,
+                    updatedSnakesBlocked = currentSnakesBlocked,
+                    updatedBumpsMade = currentBumpsMade,
+                    updatedBiggestComeback = currentComebacks,
+                    turnDurationMs = dynamicTurnMs
                 )
             } else {
                 currentPositions[rollerUid] = 1
@@ -127,13 +204,19 @@ object SnakesRulesEngine {
                     finishOrder = room.game.finishOrder,
                     statusText = "$rollerName rolled 1! Unlocked onto Sq 1 • Roll again!",
                     grantedExtraTurn = true,
-                    updatedShields = currentShields
+                    updatedShields = currentShields,
+                    updatedMomentum = currentMomentum,
+                    updatedReadyCard = currentReadyCard,
+                    updatedSnakesBlocked = currentSnakesBlocked,
+                    updatedBumpsMade = currentBumpsMade,
+                    updatedBiggestComeback = currentComebacks,
+                    turnDurationMs = dynamicTurnMs
                 )
             }
         }
 
-        // 2. Triple-1 burn rule (rolling 1 three times in a row burns the 3rd roll and restores turnStartPos)
-        if (diceValue == 1 && consecutiveOnes + 1 >= 3) {
+        // 2. PURE_CLASSIC Triple-1 burn rule
+        if (!isDynamic && diceValue == 1 && consecutiveSixes + 1 >= 3) {
             currentPositions[rollerUid] = turnStartPos
             val nextUid = nextPlayerUid(ordered, rollerUid)
             val nextStart = currentPositions[nextUid] ?: 0
@@ -160,7 +243,13 @@ object SnakesRulesEngine {
                 finishOrder = room.game.finishOrder,
                 statusText = "$rollerName rolled 3 ONES! Turn burned • Back to $destLabel",
                 grantedExtraTurn = false,
-                updatedShields = currentShields
+                updatedShields = currentShields,
+                updatedMomentum = currentMomentum,
+                updatedReadyCard = currentReadyCard,
+                updatedSnakesBlocked = currentSnakesBlocked,
+                updatedBumpsMade = currentBumpsMade,
+                updatedBiggestComeback = currentComebacks,
+                turnDurationMs = dynamicTurnMs
             )
         }
 
@@ -172,10 +261,14 @@ object SnakesRulesEngine {
         var shieldBlockedSnake = false
         var shieldPickedUp = false
         var boostedForward = false
+        var specialExtraRoll = false
+        var triggeredWildcardWire = ""
+        var drama = ""
+        var snakeDropAmount = 0
 
         if (tentative > targetSquare) {
-            if (room.meta.mode == SnakesMode.CLASSIC) {
-                // Classic exact-target rule: overshoot stays put
+            if (!isDynamic && room.meta.mode == SnakesMode.CLASSIC) {
+                // PURE_CLASSIC exact-target rule: overshoot stays put
                 val nextUid = nextPlayerUid(ordered, rollerUid)
                 val nextStart = currentPositions[nextUid] ?: 0
                 val lastRoll = SnakesLastRoll(
@@ -200,10 +293,17 @@ object SnakesRulesEngine {
                     finishOrder = room.game.finishOrder,
                     statusText = "$rollerName needs exact ${targetSquare - fromPos} to crown $targetSquare",
                     grantedExtraTurn = false,
-                    updatedShields = currentShields
+                    updatedShields = currentShields,
+                    updatedMomentum = currentMomentum,
+                    updatedReadyCard = currentReadyCard,
+                    updatedSnakesBlocked = currentSnakesBlocked,
+                    updatedBumpsMade = currentBumpsMade,
+                    updatedBiggestComeback = currentComebacks,
+                    dramaBanner = if (targetSquare - fromPos == 1) "NEED EXACT 1!" else "",
+                    turnDurationMs = dynamicTurnMs
                 )
             } else {
-                // Rival Chaos bounce-back off target finish square
+                // DYNAMIC_ARENA / Rival Chaos bounce-back off target finish square
                 bouncedOffFinish = true
                 walkEndPos = (targetSquare - (tentative - targetSquare)).coerceIn(1, targetSquare - 1)
                 val snakeTail = preset.snakes[walkEndPos]
@@ -211,13 +311,21 @@ object SnakesRulesEngine {
                 when {
                     snakeTail != null -> {
                         val heldShield = (currentShields[rollerUid] ?: 0) > 0
-                        if (heldShield) {
-                            currentShields[rollerUid] = (currentShields[rollerUid] ?: 1) - 1
+                        val cardShield = isDynamic && currentReadyCard[rollerUid] == com.example.ludo.SnakesTacticalCard.SNAKE_SHIELD.wire
+                        if (heldShield || cardShield) {
+                            if (heldShield) {
+                                currentShields[rollerUid] = (currentShields[rollerUid] ?: 1) - 1
+                            } else {
+                                currentReadyCard.remove(rollerUid)
+                            }
+                            currentSnakesBlocked[rollerUid] = (currentSnakesBlocked[rollerUid] ?: 0) + 1
                             finalPos = walkEndPos
                             eventType = SnakesEventType.SHIELD_BLOCK
                             shieldBlockedSnake = true
+                            drama = "SNAKE BLOCKED! 🛡️"
                         } else {
                             finalPos = snakeTail
+                            snakeDropAmount = (walkEndPos - snakeTail).coerceAtLeast(0)
                             eventType = SnakesEventType.SNAKE
                         }
                     }
@@ -228,6 +336,7 @@ object SnakesRulesEngine {
                     else -> {
                         finalPos = walkEndPos
                         eventType = SnakesEventType.BOUNCE
+                        drama = "BOUNCE BACK! ↩️"
                     }
                 }
             }
@@ -235,6 +344,7 @@ object SnakesRulesEngine {
             walkEndPos = tentative
             val ladderTop = preset.ladders[walkEndPos]
             val snakeTail = preset.snakes[walkEndPos]
+            val specialTile = specialTiles[walkEndPos]?.let { com.example.ludo.SnakesSpecialTileType.fromWire(it) }
             when {
                 ladderTop != null -> {
                     finalPos = ladderTop
@@ -242,14 +352,86 @@ object SnakesRulesEngine {
                 }
                 snakeTail != null -> {
                     val heldShield = (currentShields[rollerUid] ?: 0) > 0
-                    if (heldShield) {
-                        currentShields[rollerUid] = (currentShields[rollerUid] ?: 1) - 1
+                    val cardShield = isDynamic && currentReadyCard[rollerUid] == com.example.ludo.SnakesTacticalCard.SNAKE_SHIELD.wire
+                    if (heldShield || cardShield) {
+                        if (heldShield) {
+                            currentShields[rollerUid] = (currentShields[rollerUid] ?: 1) - 1
+                        } else {
+                            currentReadyCard.remove(rollerUid)
+                        }
+                        currentSnakesBlocked[rollerUid] = (currentSnakesBlocked[rollerUid] ?: 0) + 1
                         finalPos = walkEndPos
                         eventType = SnakesEventType.SHIELD_BLOCK
                         shieldBlockedSnake = true
+                        drama = "SNAKE BLOCKED! 🛡️"
                     } else {
                         finalPos = snakeTail
+                        snakeDropAmount = (walkEndPos - snakeTail).coerceAtLeast(0)
                         eventType = SnakesEventType.SNAKE
+                    }
+                }
+                specialTile == com.example.ludo.SnakesSpecialTileType.SPRINT_3 -> {
+                    val jumped = (walkEndPos + 3).coerceAtMost(endgameLockPos - 1).coerceAtLeast(walkEndPos)
+                    finalPos = preset.ladders[jumped] ?: preset.snakes[jumped] ?: jumped
+                    eventType = SnakesEventType.SPRINT_3
+                    boostedForward = true
+                    drama = "SPRINT +3! ⚡"
+                }
+                specialTile == com.example.ludo.SnakesSpecialTileType.FREE_SHIELD -> {
+                    finalPos = walkEndPos
+                    currentShields[rollerUid] = ((currentShields[rollerUid] ?: 0) + 1).coerceAtMost(2)
+                    eventType = SnakesEventType.SHIELD_PICKUP
+                    shieldPickedUp = true
+                    drama = "SHIELD UP! 🛡️"
+                }
+                specialTile == com.example.ludo.SnakesSpecialTileType.EXTRA_ROLL -> {
+                    finalPos = walkEndPos
+                    eventType = SnakesEventType.EXTRA_ROLL
+                    specialExtraRoll = true
+                    drama = "EXTRA ROLL! 🎲"
+                }
+                specialTile == com.example.ludo.SnakesSpecialTileType.WILDCARD -> {
+                    eventType = SnakesEventType.WILDCARD
+                    val aheadRival = ordered
+                        .filter { it.uid != rollerUid && (currentPositions[it.uid] ?: 0) in (walkEndPos + 1) until endgameLockPos }
+                        .minByOrNull { currentPositions[it.uid] ?: Int.MAX_VALUE }
+                    val outcome = SnakesDiceRng.rollWildcardOutcome(
+                        roomSeed = roomSeed,
+                        moveSeq = room.game.turnNumber + 1,
+                        actorBehindLeader = aheadRival != null,
+                        leaderPos = aheadRival?.let { currentPositions[it.uid] ?: 0 } ?: 0,
+                        targetSquare = targetSquare
+                    )
+                    triggeredWildcardWire = outcome.wire
+                    drama = outcome.shortBanner
+                    finalPos = when (outcome) {
+                        com.example.ludo.SnakesWildcardOutcome.SWAP_NEAREST_AHEAD -> {
+                            if (aheadRival != null) {
+                                val rivalPos = currentPositions[aheadRival.uid] ?: walkEndPos
+                                currentPositions[aheadRival.uid] = walkEndPos
+                                rivalPos
+                            } else {
+                                (walkEndPos + 5).coerceAtMost(endgameLockPos - 1)
+                            }
+                        }
+                        com.example.ludo.SnakesWildcardOutcome.ROCKET_5 -> {
+                            (walkEndPos + 5).coerceAtMost(endgameLockPos - 1).coerceAtLeast(walkEndPos)
+                        }
+                        com.example.ludo.SnakesWildcardOutcome.SHIELD_UP -> {
+                            currentShields[rollerUid] = ((currentShields[rollerUid] ?: 0) + 1).coerceAtMost(2)
+                            walkEndPos
+                        }
+                        com.example.ludo.SnakesWildcardOutcome.ALL_BACK_2 -> {
+                            ordered.forEach { rival ->
+                                if (rival.uid != rollerUid) {
+                                    val rPos = currentPositions[rival.uid] ?: 0
+                                    if (rPos > 1 && rPos < targetSquare) {
+                                        currentPositions[rival.uid] = safeBumpLanding(rPos - 2, preset, targetSquare)
+                                    }
+                                }
+                            }
+                            walkEndPos
+                        }
                     }
                 }
                 walkEndPos in preset.boostTiles -> {
@@ -272,26 +454,78 @@ object SnakesRulesEngine {
 
         currentPositions[rollerUid] = finalPos
 
-        // Rival Chaos Tile Bump: landing on another player's tile nudges them back 2 tiles
+        // Rival Bump: DYNAMIC_ARENA bumps -4 (safely off snake heads) + bonus roll; Rival Chaos bumps -2
         var bumpedVictimUid = ""
         var bumpedToPos = 0
         var bumpedVictimName = ""
-        if (room.meta.mode == SnakesMode.RIVAL_CHAOS && finalPos in 2 until targetSquare) {
+        if ((isDynamic || room.meta.mode == SnakesMode.RIVAL_CHAOS) && finalPos in 2 until targetSquare) {
             val victim = ordered.firstOrNull { p ->
                 p.uid != rollerUid && (currentPositions[p.uid] ?: 0) == finalPos
             }
             if (victim != null) {
-                val rawNudge = (finalPos - 2).coerceAtLeast(1)
-                val resolvedNudge = preset.ladders[rawNudge]?.takeIf { it < targetSquare }
-                    ?: preset.snakes[rawNudge]
-                    ?: rawNudge
+                val bumpPenalty = if (isDynamic) com.example.ludo.ArenaBalanceConstants.SNAKES_BUMP_PENALTY else 2
+                val rawNudge = (finalPos - bumpPenalty).coerceAtLeast(1)
+                val resolvedNudge = if (isDynamic) {
+                    safeBumpLanding(rawNudge, preset, targetSquare)
+                } else {
+                    preset.ladders[rawNudge]?.takeIf { it < targetSquare }
+                        ?: preset.snakes[rawNudge]
+                        ?: rawNudge
+                }
                 currentPositions[victim.uid] = resolvedNudge
                 bumpedVictimUid = victim.uid
                 bumpedToPos = resolvedNudge
                 bumpedVictimName = victim.bestName
+                currentBumpsMade[rollerUid] = (currentBumpsMade[rollerUid] ?: 0) + 1
                 if (eventType == SnakesEventType.NORMAL) {
                     eventType = SnakesEventType.BUMP
                 }
+                if (isDynamic) {
+                    drama = "BUMPED! 💥"
+                    applySnakesMomentumAndCard(
+                        momentum = currentMomentum,
+                        readyCard = currentReadyCard,
+                        uid = victim.uid,
+                        gain = com.example.ludo.momentumGainSnakes(
+                            wasBumpedByEnemy = true,
+                            inEndgame = !SnakesDiceRng.canApplyCardAt(resolvedNudge, targetSquare)
+                        ),
+                        currentPos = resolvedNudge,
+                        targetSquare = targetSquare,
+                        roomSeed = roomSeed,
+                        turnNum = room.game.turnNumber + 1,
+                        seat = victim.seat
+                    )
+                }
+            }
+        }
+
+        // Comeback peak tracking
+        if (wasTrailing && preDeficit >= 15 && (finalPos >= targetSquare || finalPos > preLeaderPos)) {
+            currentComebacks[rollerUid] = maxOf(currentComebacks[rollerUid] ?: 0, preDeficit)
+        }
+
+        // Momentum fuel for roller (snake drop, trailing, low roll)
+        if (isDynamic && finalPos < targetSquare) {
+            val rollerGain = com.example.ludo.momentumGainSnakes(
+                snakeDropTiles = snakeDropAmount,
+                rolledLow = diceValue in 1..2,
+                isTrailing = wasTrailing,
+                inEndgame = !SnakesDiceRng.canApplyCardAt(finalPos, targetSquare)
+            )
+            val dealt = applySnakesMomentumAndCard(
+                momentum = currentMomentum,
+                readyCard = currentReadyCard,
+                uid = rollerUid,
+                gain = rollerGain,
+                currentPos = finalPos,
+                targetSquare = targetSquare,
+                roomSeed = roomSeed,
+                turnNum = room.game.turnNumber + 1,
+                seat = rollerSeat
+            )
+            if (dealt != null && drama.isBlank()) {
+                drama = "COMEBACK SURGE ⚡"
             }
         }
 
@@ -328,37 +562,75 @@ object SnakesRulesEngine {
                 finishOrder = finalRankings,
                 statusText = "$rollerName reached Crown $targetSquare and won!",
                 grantedExtraTurn = false,
-                updatedShields = currentShields
+                updatedShields = currentShields,
+                updatedMomentum = currentMomentum,
+                updatedReadyCard = currentReadyCard,
+                updatedSnakesBlocked = currentSnakesBlocked,
+                updatedBumpsMade = currentBumpsMade,
+                updatedBiggestComeback = currentComebacks,
+                triggeredWildcard = triggeredWildcardWire,
+                dramaBanner = "WINNER! 🏆",
+                turnDurationMs = dynamicTurnMs
             )
         }
 
-        // Bonus roll ONLY on rolling 1 (and ladder climb in Rival Chaos) — NEVER on rolling 6!
-        val extraRollForOne = diceValue == 1
-        val extraRollForLadder = room.meta.mode == SnakesMode.RIVAL_CHAOS && eventType == SnakesEventType.LADDER
-        val grantedExtraTurn = extraRollForOne || extraRollForLadder
+        // Extra-turn rules:
+        // - DYNAMIC_ARENA: rolling 6 (max 2 consecutive sixes), Bump, Special EXTRA_ROLL, or Golden Ladder (1x/turn outside endgame lock)!
+        // - PURE_CLASSIC: rolling 1 (or Rival Chaos ladder).
+        val canGoldenLadder = isDynamic &&
+            eventType == SnakesEventType.LADDER &&
+            !room.game.ladderBonusUsedThisTurn &&
+            SnakesDiceRng.canApplyCardAt(finalPos, targetSquare)
+        val extraRollForSix = isDynamic && diceValue == 6 && consecutiveSixes < 2
+        val extraRollForBump = isDynamic && bumpedVictimUid.isNotBlank()
+        val extraRollForOne = !isDynamic && diceValue == 1
+        val extraRollForLadderClassic = !isDynamic && room.meta.mode == SnakesMode.RIVAL_CHAOS && eventType == SnakesEventType.LADDER
+        val grantedExtraTurn = extraRollForSix || extraRollForBump || specialExtraRoll || canGoldenLadder || extraRollForOne || extraRollForLadderClassic
+
+        if (canGoldenLadder && drama.isBlank()) {
+            drama = "GOLDEN CLIMB! ✨"
+        } else if (extraRollForSix && consecutiveSixes == 1 && drama.isBlank()) {
+            drama = "DOUBLE 6! 🔥"
+        } else if (targetSquare - finalPos == 1 && drama.isBlank()) {
+            drama = "NEED EXACT 1!"
+        }
 
         val nextUid = if (grantedExtraTurn) rollerUid else nextPlayerUid(ordered, rollerUid)
-        val nextOnes = if (extraRollForOne) consecutiveOnes + 1 else 0
-        val nextStart = if (extraRollForOne) turnStartPos else (currentPositions[nextUid] ?: 0)
+        val nextStreak = when {
+            isDynamic && extraRollForSix -> (consecutiveSixes + 1).coerceAtMost(2)
+            isDynamic && grantedExtraTurn -> consecutiveSixes
+            !isDynamic && extraRollForOne -> consecutiveSixes + 1
+            else -> 0
+        }
+        val nextStart = if (grantedExtraTurn) turnStartPos else (currentPositions[nextUid] ?: 0)
+        val nextLadderBonusUsed = if (grantedExtraTurn) {
+            room.game.ladderBonusUsedThisTurn || canGoldenLadder
+        } else {
+            false
+        }
 
         val statusText = when {
             shieldBlockedSnake ->
                 "🛡 Shield saved $rollerName from snake at Sq $walkEndPos!"
             shieldPickedUp ->
-                "🛡 $rollerName gained a 1× Snake Shield at Sq $finalPos!"
+                "🛡 $rollerName gained a Snake Shield at Sq $finalPos!"
+            eventType == SnakesEventType.WILDCARD ->
+                "❓ Wildcard: ${drama.ifBlank { "Twist!" }}"
+            eventType == SnakesEventType.SPRINT_3 ->
+                "⚡ Sprint +3! $rollerName zoomed $walkEndPos → $finalPos!"
             boostedForward ->
                 "⚡ +2 Boost! $rollerName zoomed $walkEndPos → $finalPos!"
+            eventType == SnakesEventType.EXTRA_ROLL ->
+                "🎲 Extra Roll tile! $rollerName rolls again!"
             eventType == SnakesEventType.LADDER && grantedExtraTurn ->
                 "$rollerName climbed $walkEndPos → $finalPos! Bonus roll!"
             eventType == SnakesEventType.LADDER ->
                 "$rollerName climbed ladder $walkEndPos → $finalPos!"
             eventType == SnakesEventType.SNAKE && bouncedOffFinish ->
                 "$rollerName bounced to $walkEndPos & slid down to $finalPos!"
-            eventType == SnakesEventType.SNAKE && extraRollForOne ->
-                "Ouch! $rollerName slid $walkEndPos → $finalPos • Bonus 1 roll!"
             eventType == SnakesEventType.SNAKE ->
                 "Ouch! $rollerName slid $walkEndPos → $finalPos"
-            eventType == SnakesEventType.BUMP && extraRollForOne ->
+            eventType == SnakesEventType.BUMP && grantedExtraTurn ->
                 "$rollerName bumped $bumpedVictimName to Sq $bumpedToPos • Roll again!"
             eventType == SnakesEventType.BUMP ->
                 "$rollerName bumped $bumpedVictimName back to Sq $bumpedToPos!"
@@ -366,6 +638,8 @@ object SnakesRulesEngine {
                 "$rollerName bounced off $targetSquare back to Sq $finalPos"
             bumpedVictimUid.isNotBlank() ->
                 "$rollerName hit Sq $finalPos & bumped $bumpedVictimName to $bumpedToPos!"
+            extraRollForSix ->
+                "$rollerName rolled 6 → Sq $finalPos • Bonus roll!"
             extraRollForOne ->
                 "$rollerName rolled 1 → Sq $finalPos • Roll again!"
             else ->
@@ -376,7 +650,7 @@ object SnakesRulesEngine {
             lastRoll = lastRoll,
             updatedPositions = currentPositions,
             nextTurnUid = nextUid,
-            nextConsecutiveSixes = nextOnes,
+            nextConsecutiveSixes = nextStreak,
             nextTurnStartPos = nextStart,
             nextPhase = SnakesGamePhase.ROLLING,
             nextStatus = SnakesRoomStatus.PLAYING,
@@ -384,7 +658,16 @@ object SnakesRulesEngine {
             finishOrder = room.game.finishOrder,
             statusText = statusText,
             grantedExtraTurn = grantedExtraTurn,
-            updatedShields = currentShields
+            updatedShields = currentShields,
+            updatedMomentum = currentMomentum,
+            updatedReadyCard = currentReadyCard,
+            updatedSnakesBlocked = currentSnakesBlocked,
+            updatedBumpsMade = currentBumpsMade,
+            updatedBiggestComeback = currentComebacks,
+            nextLadderBonusUsedThisTurn = nextLadderBonusUsed,
+            triggeredWildcard = triggeredWildcardWire,
+            dramaBanner = drama,
+            turnDurationMs = dynamicTurnMs
         )
     }
 
@@ -469,15 +752,25 @@ class SnakesRepository(
         maxPlayers: Int,
         mode: SnakesMode,
         theme: SnakesBoardTheme,
-        gameMode: com.example.ludo.SnakesGameMode = com.example.ludo.SnakesGameMode.CLASSIC_100
+        gameMode: com.example.ludo.SnakesGameMode = com.example.ludo.SnakesGameMode.CLASSIC_100,
+        ruleset: com.example.ludo.ArenaRuleset = com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
     ): Result<String> {
         return try {
             val db = requireRtdb()
             val roomCode = generateRoomCode()
             val nowMs = System.currentTimeMillis()
             val safeName = displayName.trim().ifBlank { username.trim().removePrefix("@").ifBlank { "Player" } }
-
             val clampedMax = maxPlayers.coerceIn(2, 6)
+            val roomSeed = codeRng.nextLong().let { if (it == 0L) 1L else it }
+            val preset = SnakesBoardPresets.forGameMode(theme, gameMode)
+            val specialTilesWire = if (ruleset == com.example.ludo.ArenaRuleset.DYNAMIC_ARENA) {
+                SnakesDiceRng.generateSpecialTiles(roomSeed, preset.targetSquare, preset.ladders, preset.snakes)
+                    .entries.associate { (sq, type) -> sq.toString() to type.wire }
+            } else {
+                emptyMap()
+            }
+            val dynamicTurnMs = SnakesLaddersDiceEngine.computeDynamicTurnMs(clampedMax)
+
             val payload = mapOf(
                 "meta" to mapOf(
                     "roomCode" to roomCode,
@@ -486,6 +779,9 @@ class SnakesRepository(
                     "mode" to mode.wire,
                     "gameMode" to gameMode.wire,
                     "boardTheme" to theme.wire,
+                    "ruleset" to ruleset.wire,
+                    "roomSeed" to roomSeed,
+                    "specialTiles" to specialTilesWire,
                     "status" to SnakesRoomStatus.WAITING.wire,
                     "createdAt" to nowMs,
                     "lastActivityAt" to nowMs,
@@ -521,7 +817,10 @@ class SnakesRepository(
                     "finishOrder" to emptyList<String>(),
                     "statusText" to "Waiting for players in #$roomCode…",
                     "turnStartedAt" to nowMs,
-                    "turnNumber" to 0
+                    "turnNumber" to 0,
+                    "roomSeed" to roomSeed,
+                    "specialTiles" to specialTilesWire,
+                    "turnDurationMs" to dynamicTurnMs
                 )
             )
 
@@ -534,9 +833,10 @@ class SnakesRepository(
                 action = "SNAKES_ROOM_CREATED",
                 actorUid = hostUid,
                 actorUsername = username,
-                summary = "Created Snakes & Ladders room #$roomCode (${mode.label}, ${theme.label})",
+                summary = "Created Snakes & Ladders room #$roomCode (${ruleset.label}, ${theme.label})",
                 details = mapOf(
                     "mode" to mode.wire,
+                    "ruleset" to ruleset.wire,
                     "boardTheme" to theme.wire,
                     "maxPlayers" to clampedMax
                 ),
@@ -548,6 +848,20 @@ class SnakesRepository(
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    suspend fun updateRoomRuleset(
+        roomCode: String,
+        ruleset: com.example.ludo.ArenaRuleset
+    ): Result<Unit> = runCatching {
+        val db = requireRtdb()
+        db.getReference(NODE_SNAKES_ROOMS).child(roomCode)
+            .updateChildren(
+                mapOf(
+                    "meta/ruleset" to ruleset.wire,
+                    "meta/lastActivityAt" to System.currentTimeMillis()
+                )
+            ).await()
     }
 
     suspend fun joinRoom(
@@ -649,10 +963,23 @@ class SnakesRepository(
                 randomIndexPicker = { size -> codeRng.nextInt(size) }
             ) ?: ordered.first()
             val resetPositions = ordered.associate { it.uid to 0 }
-            val updates = mapOf<String, Any>(
+            val roomSeed = codeRng.nextLong().let { if (it == 0L) 1L else it }
+            val preset = SnakesBoardPresets.forGameMode(room.meta.boardTheme, room.meta.gameMode)
+            val isDynamic = room.meta.ruleset == com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
+            val specialTilesWire = if (isDynamic) {
+                SnakesDiceRng.generateSpecialTiles(roomSeed, preset.targetSquare, preset.ladders, preset.snakes)
+                    .entries.associate { (sq, type) -> sq.toString() to type.wire }
+            } else {
+                emptyMap()
+            }
+            val dynamicTurnMs = SnakesLaddersDiceEngine.computeDynamicTurnMs(ordered.size)
+            val updates = mapOf<String, Any?>(
                 "meta/status" to SnakesRoomStatus.PLAYING.wire,
                 "meta/lastActivityAt" to nowMs,
+                "meta/roomSeed" to roomSeed,
+                "meta/specialTiles" to specialTilesWire,
                 "positions" to resetPositions,
+                "shields" to emptyMap<String, Int>(),
                 "game" to mapOf(
                     "turnUid" to firstPlayer.uid,
                     "phase" to SnakesGamePhase.ROLLING.wire,
@@ -661,9 +988,12 @@ class SnakesRepository(
                     "turnStartPos" to 0,
                     "winnerUid" to "",
                     "finishOrder" to emptyList<String>(),
-                    "statusText" to "${firstPlayer.bestName}'s turn — roll 1 to unlock!",
+                    "statusText" to if (isDynamic) "${firstPlayer.bestName} opens!" else "${firstPlayer.bestName}'s turn — roll 1 to unlock!",
                     "turnStartedAt" to nowMs,
                     "turnNumber" to 0,
+                    "roomSeed" to roomSeed,
+                    "specialTiles" to specialTilesWire,
+                    "turnDurationMs" to dynamicTurnMs,
                     "lastRoll" to null
                 )
             )
@@ -675,10 +1005,11 @@ class SnakesRepository(
                 action = "SNAKES_MATCH_STARTED",
                 actorUid = actorUid,
                 actorUsername = actorUsername,
-                summary = "Started Snakes & Ladders #$roomCode with ${ordered.size} players",
+                summary = "Started Snakes & Ladders #$roomCode with ${ordered.size} players (${room.meta.ruleset.label})",
                 details = mapOf(
                     "playerCount" to ordered.size,
                     "mode" to room.meta.mode.wire,
+                    "ruleset" to room.meta.ruleset.wire,
                     "boardTheme" to room.meta.boardTheme.wire
                 ),
                 roomCode = roomCode
@@ -940,7 +1271,8 @@ class SnakesRepository(
         rollerUid: String,
         rollerUsername: String,
         diceValue: Int,
-        preset: SnakesBoardPreset
+        preset: SnakesBoardPreset,
+        updatedBag: SnakesDiceBag? = null
     ): Result<SnakesRollResolution> {
         return try {
             val db = requireRtdb()
@@ -991,6 +1323,13 @@ class SnakesRepository(
                     "bumpedToPos" to res.lastRoll.bumpedToPos,
                     "timestamp" to res.lastRoll.timestamp
                 )
+                val nextRollHistory = (liveRoom.game.rollHistory + com.example.ludo.LudoRollLogEntry(
+                    rollId = nextTurnNumber.toLong(),
+                    seat = liveRoller.seat,
+                    uid = rollerUid,
+                    value = diceValue,
+                    ts = nowMs
+                )).takeLast(com.example.ludo.LudoRollLogEntry.MAX_HISTORY_SIZE)
                 val updates = linkedMapOf<String, Any?>(
                     "meta/lastActivityAt" to nowMs,
                     "meta/status" to res.nextStatus.wire,
@@ -1006,8 +1345,31 @@ class SnakesRepository(
                     "game/statusText" to res.statusText,
                     "game/turnStartedAt" to nowMs,
                     "game/turnNumber" to nextTurnNumber,
-                    "game/lastRoll" to lastRollMap
+                    "game/lastRoll" to lastRollMap,
+                    "game/momentum" to res.updatedMomentum,
+                    "game/readyCard" to res.updatedReadyCard,
+                    "game/pendingTwinDice" to emptyList<Int>(),
+                    "game/pendingWildcard" to res.triggeredWildcard,
+                    "game/ladderBonusUsedThisTurn" to res.nextLadderBonusUsedThisTurn,
+                    "game/snakesBlocked" to res.updatedSnakesBlocked,
+                    "game/bumpsMade" to res.updatedBumpsMade,
+                    "game/biggestComebackTiles" to res.updatedBiggestComeback,
+                    "game/turnDurationMs" to res.turnDurationMs,
+                    "game/nudgeAppliedThisTurn" to false,
+                    "game/nudgeBaseDice" to diceValue,
+                    "game/rollHistory" to nextRollHistory.map { it.toRtdbMap() }
                 )
+                if (res.dramaBanner.isNotBlank()) {
+                    updates["game/dramaBanner"] = res.dramaBanner
+                    updates["game/dramaBannerSeq"] = liveRoom.game.dramaBannerSeq + 1L
+                }
+                if (updatedBag != null) {
+                    updates["game/diceBags/$rollerUid"] = mapOf(
+                        "remaining" to updatedBag.remaining,
+                        "recentRolls" to updatedBag.recentRolls
+                    )
+                    updates["game/recentRollsByUid/$rollerUid"] = updatedBag.recentRolls
+                }
                 data.applyPathUpdates(updates)
                 committedResolution = res
                 committedTurnNumber = nextTurnNumber
@@ -1061,8 +1423,205 @@ class SnakesRepository(
         }
     }
 
+    suspend fun activateTwinDice(roomCode: String, actorUid: String): Result<List<Int>?> {
+        return try {
+            val db = requireRtdb()
+            var offered: List<Int>? = null
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+                val live = parseRoomFromMutableData(data, roomCode)
+                if (live.meta.status != SnakesRoomStatus.PLAYING ||
+                    live.game.phase != SnakesGamePhase.ROLLING ||
+                    live.game.turnUid != actorUid ||
+                    live.meta.ruleset != com.example.ludo.ArenaRuleset.DYNAMIC_ARENA
+                ) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Not eligible for Twin Dice.", retryable = false)
+                }
+                val targetSq = live.meta.gameMode.targetSquare
+                val pos = live.positionOf(actorUid)
+                if (!SnakesDiceRng.canApplyCardAt(pos, targetSq) ||
+                    live.game.readyCard[actorUid] != com.example.ludo.SnakesTacticalCard.TWIN_DICE.wire ||
+                    live.game.pendingTwinDice.isNotEmpty()
+                ) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Twin Dice unavailable.", retryable = false)
+                }
+                val currentBag = live.game.diceBags[actorUid] ?: SnakesDiceBag()
+                val forcedBlockedSix = if (live.game.consecutiveSixes >= 2) 6 else null
+                val (pair, nextBag) = SnakesDiceRng.drawTwinDicePair(currentBag, forcedBlockedFace = forcedBlockedSix)
+                val pairList = listOf(pair.first, pair.second)
+                val nextPowers = (live.game.powersUsed[actorUid] ?: 0) + 1
+                data.applyPathUpdates(
+                    mapOf(
+                        "game/pendingTwinDice" to pairList,
+                        "game/readyCard/$actorUid" to null,
+                        "game/powersUsed/$actorUid" to nextPowers,
+                        "game/diceBags/$actorUid/remaining" to nextBag.remaining,
+                        "game/dramaBanner" to "TWIN DICE! 🎲",
+                        "game/dramaBannerSeq" to (live.game.dramaBannerSeq + 1L)
+                    )
+                )
+                offered = pairList
+                RoomTxOutcome.Applied
+            }
+            Result.success(offered)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun chooseTwinDie(
+        room: SnakesRoom,
+        actorUid: String,
+        actorUsername: String,
+        chosenDie: Int
+    ): Result<SnakesRollResolution> {
+        val currentBag = room.game.diceBags[actorUid] ?: SnakesDiceBag()
+        val updatedRecent = (currentBag.recentRolls + chosenDie).takeLast(SnakesDiceRng.RECENT_HISTORY_LIMIT)
+        val nextBag = currentBag.copy(recentRolls = updatedRecent)
+        if (chosenDie !in room.game.pendingTwinDice) {
+            return Result.failure(IllegalArgumentException("Chosen die not in pending Twin Dice."))
+        }
+        val targetSq = room.meta.gameMode.targetSquare
+        if (!SnakesDiceRng.canApplyCardAt(room.positionOf(actorUid), targetSq)) {
+            return Result.failure(IllegalStateException("Twin Dice locked inside endgame zone."))
+        }
+        val preset = SnakesBoardPresets.forGameMode(room.meta.boardTheme, room.meta.gameMode)
+        return commitRoll(room, actorUid, actorUsername, chosenDie, preset, updatedBag = nextBag)
+    }
+
+    suspend fun applyStepNudge(
+        roomCode: String,
+        actorUid: String,
+        delta: Int
+    ): Result<Int?> {
+        return try {
+            val db = requireRtdb()
+            var adjustedPos: Int? = null
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+                val live = parseRoomFromMutableData(data, roomCode)
+                if (live.meta.status != SnakesRoomStatus.PLAYING ||
+                    live.meta.ruleset != com.example.ludo.ArenaRuleset.DYNAMIC_ARENA ||
+                    live.game.lastRoll?.rollerUid != actorUid ||
+                    live.game.nudgeAppliedThisTurn ||
+                    live.game.readyCard[actorUid] != com.example.ludo.SnakesTacticalCard.STEP_NUDGE.wire
+                ) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Step Nudge unavailable.", retryable = false)
+                }
+                val last = live.game.lastRoll ?: return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("No roll to nudge.", retryable = false)
+                val targetSq = live.meta.gameMode.targetSquare
+                val adjustedDie = SnakesDiceRng.validateStepNudge(last.fromPos, last.value, delta, targetSq)
+                    ?: return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Step Nudge blocked in endgame.", retryable = false)
+                val preset = SnakesBoardPresets.forGameMode(live.meta.boardTheme, live.meta.gameMode)
+                val rawPos = (last.fromPos + adjustedDie).coerceIn(1, targetSq - 1)
+                val finalPos = preset.ladders[rawPos] ?: preset.snakes[rawPos] ?: rawPos
+                val nextPowers = (live.game.powersUsed[actorUid] ?: 0) + 1
+                data.applyPathUpdates(
+                    mapOf(
+                        "positions/$actorUid" to finalPos,
+                        "game/diceValue" to adjustedDie,
+                        "game/lastRoll/value" to adjustedDie,
+                        "game/lastRoll/walkEndPos" to rawPos,
+                        "game/lastRoll/finalPos" to finalPos,
+                        "game/nudgeAppliedThisTurn" to true,
+                        "game/readyCard/$actorUid" to null,
+                        "game/powersUsed/$actorUid" to nextPowers,
+                        "game/dramaBanner" to (if (delta > 0) "NUDGE +1! ⚡" else "NUDGE -1! ⚡"),
+                        "game/dramaBannerSeq" to (live.game.dramaBannerSeq + 1L)
+                    )
+                )
+                adjustedPos = finalPos
+                RoomTxOutcome.Applied
+            }
+            Result.success(adjustedPos)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun parseSpecialTilesFromAny(raw: Any?): Map<Int, String> {
+        val out = LinkedHashMap<Int, String>()
+        if (raw is Map<*, *>) {
+            raw.forEach { (k, v) ->
+                val sq = k?.toString()?.toIntOrNull() ?: return@forEach
+                val wire = v?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                out[sq] = wire
+            }
+        }
+        return out
+    }
+
+    private fun parseUidIntMapFromAny(raw: Any?): Map<String, Int> {
+        val out = LinkedHashMap<String, Int>()
+        if (raw is Map<*, *>) {
+            raw.forEach { (k, v) ->
+                val uid = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                val n = (v as? Number)?.toInt() ?: v?.toString()?.toIntOrNull() ?: return@forEach
+                out[uid] = n.coerceAtLeast(0)
+            }
+        }
+        return out
+    }
+
+    private fun parseUidStringMapFromAny(raw: Any?): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        if (raw is Map<*, *>) {
+            raw.forEach { (k, v) ->
+                val uid = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                val s = v?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                out[uid] = s
+            }
+        }
+        return out
+    }
+
+    private fun parseIntListFromAny(raw: Any?): List<Int> = when (raw) {
+        is List<*> -> raw.mapNotNull { (it as? Number)?.toInt() }
+        is Map<*, *> -> raw.entries
+            .sortedBy { it.key?.toString()?.toIntOrNull() ?: Int.MAX_VALUE }
+            .mapNotNull { (it.value as? Number)?.toInt() }
+        else -> emptyList()
+    }
+
+    private fun parseDiceBagsFromAny(raw: Any?): Map<String, SnakesDiceBag> {
+        val out = LinkedHashMap<String, SnakesDiceBag>()
+        if (raw is Map<*, *>) {
+            raw.forEach { (k, v) ->
+                val uid = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                val map = v as? Map<*, *> ?: return@forEach
+                val rem = parseIntListFromAny(map["remaining"]).filter { it in 1..6 }
+                val rec = parseIntListFromAny(map["recentRolls"]).filter { it in 1..6 }.takeLast(SnakesDiceRng.RECENT_HISTORY_LIMIT)
+                out[uid] = SnakesDiceBag(remaining = rem, recentRolls = rec)
+            }
+        }
+        return out
+    }
+
+    private fun parseRecentRollsMapFromAny(raw: Any?): Map<String, List<Int>> {
+        val out = LinkedHashMap<String, List<Int>>()
+        if (raw is Map<*, *>) {
+            raw.forEach { (k, v) ->
+                val uid = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                out[uid] = parseIntListFromAny(v).filter { it in 1..6 }.takeLast(SnakesDiceRng.RECENT_HISTORY_LIMIT)
+            }
+        }
+        return out
+    }
+
+    private fun parseRollHistoryFromAny(raw: Any?): List<com.example.ludo.LudoRollLogEntry> = when (raw) {
+        is List<*> -> raw.mapNotNull { com.example.ludo.LudoRollLogEntry.fromRtdbMap(it as? Map<*, *>) }
+        is Map<*, *> -> raw.entries
+            .sortedBy { it.key?.toString()?.toIntOrNull() ?: Int.MAX_VALUE }
+            .mapNotNull { com.example.ludo.LudoRollLogEntry.fromRtdbMap(it.value as? Map<*, *>) }
+        else -> emptyList()
+    }.takeLast(com.example.ludo.LudoRollLogEntry.MAX_HISTORY_SIZE)
+
     private fun parseRoomFromMutableData(snap: MutableData, fallbackCode: String): SnakesRoom {
         val metaSnap = snap.child("meta")
+        val roomSeedMeta = (metaSnap.child("roomSeed").value as? Number)?.toLong() ?: 0L
+        val specialTilesMeta = parseSpecialTilesFromAny(metaSnap.child("specialTiles").value)
         val meta = SnakesRoomMeta(
             roomCode = (metaSnap.child("roomCode").value as? String)?.trim()?.ifBlank { fallbackCode } ?: fallbackCode,
             hostUid = (metaSnap.child("hostUid").value as? String)?.trim().orEmpty(),
@@ -1075,7 +1634,10 @@ class SnakesRepository(
             lastActivityAt = (metaSnap.child("lastActivityAt").value as? Number)?.toLong() ?: 0L,
             closedAt = (metaSnap.child("closedAt").value as? Number)?.toLong() ?: 0L,
             closedReason = (metaSnap.child("closedReason").value as? String)?.trim().orEmpty(),
-            isSoloBot = metaSnap.child("isSoloBot").value as? Boolean ?: false
+            isSoloBot = metaSnap.child("isSoloBot").value as? Boolean ?: false,
+            ruleset = com.example.ludo.ArenaRuleset.fromWire(metaSnap.child("ruleset").value as? String),
+            roomSeed = roomSeedMeta,
+            specialTiles = specialTilesMeta
         )
 
         val connected = LinkedHashSet<String>()
@@ -1132,6 +1694,22 @@ class SnakesRepository(
             .mapNotNull { it.value as? String }
             .filter { it.isNotBlank() }
 
+        val gameLastRollSnap = gameSnap.child("lastRoll")
+        val gameLastRoll = if (gameLastRollSnap.value != null) {
+            SnakesLastRoll(
+                rollId = (gameLastRollSnap.child("rollId").value as? String)?.trim().orEmpty(),
+                rollerUid = (gameLastRollSnap.child("rollerUid").value as? String)?.trim().orEmpty(),
+                value = (gameLastRollSnap.child("value").value as? Number)?.toInt() ?: 0,
+                fromPos = (gameLastRollSnap.child("fromPos").value as? Number)?.toInt() ?: 0,
+                walkEndPos = (gameLastRollSnap.child("walkEndPos").value as? Number)?.toInt() ?: 0,
+                finalPos = (gameLastRollSnap.child("finalPos").value as? Number)?.toInt() ?: 0,
+                eventType = SnakesEventType.fromWire(gameLastRollSnap.child("eventType").value as? String),
+                bumpedVictimUid = (gameLastRollSnap.child("bumpedVictimUid").value as? String)?.trim().orEmpty(),
+                bumpedToPos = (gameLastRollSnap.child("bumpedToPos").value as? Number)?.toInt() ?: 0,
+                timestamp = (gameLastRollSnap.child("timestamp").value as? Number)?.toLong() ?: 0L
+            )
+        } else null
+
         val game = SnakesGameState(
             turnUid = (gameSnap.child("turnUid").value as? String)?.trim().orEmpty(),
             phase = SnakesGamePhase.fromWire(gameSnap.child("phase").value as? String),
@@ -1142,7 +1720,28 @@ class SnakesRepository(
             finishOrder = finishOrder,
             statusText = (gameSnap.child("statusText").value as? String)?.trim().orEmpty(),
             turnStartedAt = (gameSnap.child("turnStartedAt").value as? Number)?.toLong() ?: 0L,
-            turnNumber = (gameSnap.child("turnNumber").value as? Number)?.toInt() ?: 0
+            turnNumber = (gameSnap.child("turnNumber").value as? Number)?.toInt() ?: 0,
+            lastRoll = gameLastRoll,
+            roomSeed = (gameSnap.child("roomSeed").value as? Number)?.toLong() ?: roomSeedMeta,
+            specialTiles = parseSpecialTilesFromAny(gameSnap.child("specialTiles").value).ifEmpty { specialTilesMeta },
+            momentum = parseUidIntMapFromAny(gameSnap.child("momentum").value),
+            readyCard = parseUidStringMapFromAny(gameSnap.child("readyCard").value),
+            pendingTwinDice = parseIntListFromAny(gameSnap.child("pendingTwinDice").value).filter { it in 1..6 }.take(2),
+            pendingWildcard = (gameSnap.child("pendingWildcard").value as? String).orEmpty(),
+            ladderBonusUsedThisTurn = gameSnap.child("ladderBonusUsedThisTurn").value as? Boolean ?: false,
+            diceBags = parseDiceBagsFromAny(gameSnap.child("diceBags").value),
+            recentRollsByUid = parseRecentRollsMapFromAny(gameSnap.child("recentRollsByUid").value),
+            rollHistory = parseRollHistoryFromAny(gameSnap.child("rollHistory").value),
+            snakesBlocked = parseUidIntMapFromAny(gameSnap.child("snakesBlocked").value),
+            powersUsed = parseUidIntMapFromAny(gameSnap.child("powersUsed").value),
+            bumpsMade = parseUidIntMapFromAny(gameSnap.child("bumpsMade").value),
+            biggestComebackTiles = parseUidIntMapFromAny(gameSnap.child("biggestComebackTiles").value),
+            dramaBanner = (gameSnap.child("dramaBanner").value as? String).orEmpty(),
+            dramaBannerSeq = (gameSnap.child("dramaBannerSeq").value as? Number)?.toLong() ?: 0L,
+            turnDurationMs = (gameSnap.child("turnDurationMs").value as? Number)?.toLong()
+                ?: SnakesLaddersDiceEngine.computeDynamicTurnMs(players.count { !it.value.isLeft }.coerceAtLeast(2)),
+            nudgeAppliedThisTurn = gameSnap.child("nudgeAppliedThisTurn").value as? Boolean ?: false,
+            nudgeBaseDice = (gameSnap.child("nudgeBaseDice").value as? Number)?.toInt() ?: 0
         )
 
         return SnakesRoom(
@@ -1438,6 +2037,8 @@ class SnakesRepository(
 
     fun parseRoom(snap: DataSnapshot, fallbackCode: String): SnakesRoom {
         val metaSnap = snap.child("meta")
+        val roomSeedMeta = (metaSnap.child("roomSeed").value as? Number)?.toLong() ?: 0L
+        val specialTilesMeta = parseSpecialTilesFromAny(metaSnap.child("specialTiles").value)
         val meta = SnakesRoomMeta(
             roomCode = (metaSnap.child("roomCode").value as? String)?.trim()?.ifBlank { fallbackCode } ?: fallbackCode,
             hostUid = (metaSnap.child("hostUid").value as? String)?.trim().orEmpty(),
@@ -1453,7 +2054,10 @@ class SnakesRepository(
             isSoloBot = metaSnap.child("isSoloBot").value as? Boolean ?: false,
             hasCustomSeatOrder = metaSnap.child("hasCustomSeatOrder").value as? Boolean ?: false,
             firstTurnMode = (metaSnap.child("firstTurnMode").value as? String)?.trim().orEmpty().ifBlank { FirstTurnMode.RANDOM.wire },
-            lastSeatChange = RoomSeatChangeEvent.fromSnapshot(metaSnap.child("lastSeatChange"))
+            lastSeatChange = RoomSeatChangeEvent.fromSnapshot(metaSnap.child("lastSeatChange")),
+            ruleset = com.example.ludo.ArenaRuleset.fromWire(metaSnap.child("ruleset").value as? String),
+            roomSeed = roomSeedMeta,
+            specialTiles = specialTilesMeta
         )
 
         val connected = LinkedHashSet<String>()
@@ -1545,7 +2149,27 @@ class SnakesRepository(
             statusText = (gameSnap.child("statusText").value as? String)?.trim().orEmpty(),
             turnStartedAt = (gameSnap.child("turnStartedAt").value as? Number)?.toLong() ?: 0L,
             turnNumber = (gameSnap.child("turnNumber").value as? Number)?.toInt() ?: 0,
-            lastRoll = lastRoll
+            lastRoll = lastRoll,
+            roomSeed = (gameSnap.child("roomSeed").value as? Number)?.toLong() ?: roomSeedMeta,
+            specialTiles = parseSpecialTilesFromAny(gameSnap.child("specialTiles").value).ifEmpty { specialTilesMeta },
+            momentum = parseUidIntMapFromAny(gameSnap.child("momentum").value),
+            readyCard = parseUidStringMapFromAny(gameSnap.child("readyCard").value),
+            pendingTwinDice = parseIntListFromAny(gameSnap.child("pendingTwinDice").value).filter { it in 1..6 }.take(2),
+            pendingWildcard = (gameSnap.child("pendingWildcard").value as? String).orEmpty(),
+            ladderBonusUsedThisTurn = gameSnap.child("ladderBonusUsedThisTurn").value as? Boolean ?: false,
+            diceBags = parseDiceBagsFromAny(gameSnap.child("diceBags").value),
+            recentRollsByUid = parseRecentRollsMapFromAny(gameSnap.child("recentRollsByUid").value),
+            rollHistory = parseRollHistoryFromAny(gameSnap.child("rollHistory").value),
+            snakesBlocked = parseUidIntMapFromAny(gameSnap.child("snakesBlocked").value),
+            powersUsed = parseUidIntMapFromAny(gameSnap.child("powersUsed").value),
+            bumpsMade = parseUidIntMapFromAny(gameSnap.child("bumpsMade").value),
+            biggestComebackTiles = parseUidIntMapFromAny(gameSnap.child("biggestComebackTiles").value),
+            dramaBanner = (gameSnap.child("dramaBanner").value as? String).orEmpty(),
+            dramaBannerSeq = (gameSnap.child("dramaBannerSeq").value as? Number)?.toLong() ?: 0L,
+            turnDurationMs = (gameSnap.child("turnDurationMs").value as? Number)?.toLong()
+                ?: SnakesLaddersDiceEngine.computeDynamicTurnMs(players.count { !it.value.isLeft }.coerceAtLeast(2)),
+            nudgeAppliedThisTurn = gameSnap.child("nudgeAppliedThisTurn").value as? Boolean ?: false,
+            nudgeBaseDice = (gameSnap.child("nudgeBaseDice").value as? Number)?.toInt() ?: 0
         )
 
         val reactions = LinkedHashMap<String, SnakesReaction>()

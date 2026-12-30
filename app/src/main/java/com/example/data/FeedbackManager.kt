@@ -574,7 +574,12 @@ object FeedbackManager {
                 }
             } else {
                 val nowMs = acceptedAtNanos / 1_000_000L
-                val slotAvailable = claimLogicalSlot(event.kind.boardSlot, decision.soundEffect.totalMs.toLong(), nowMs)
+                val slotAvailable = claimLogicalSlot(
+                    isBoardSlot = event.kind.boardSlot,
+                    durationMs = decision.soundEffect.totalMs.toLong(),
+                    nowMs = nowMs,
+                    allowPreemptRoutine = event.kind == FeedbackEventKind.MSG_LOCAL_SEND
+                )
                 if (!slotAvailable) {
                     if (suppression == SuppressionReason.NONE) {
                         suppression = SuppressionReason.POOL_SLOT_SATURATED
@@ -644,11 +649,17 @@ object FeedbackManager {
         supportedPrimitives = supportedPrimitives
     )
 
-    private fun claimLogicalSlot(isBoardSlot: Boolean, durationMs: Long, nowMs: Long): Boolean =
+    private fun claimLogicalSlot(
+        isBoardSlot: Boolean,
+        durationMs: Long,
+        nowMs: Long,
+        allowPreemptRoutine: Boolean = false
+    ): Boolean =
         synchronized(policyLock) {
             if (!isBoardSlot) {
-                if (nowMs < activeRoutineSlotUntilMs) return@synchronized false
-                activeRoutineSlotUntilMs = nowMs + durationMs.coerceAtMost(90L)
+                if (!allowPreemptRoutine && nowMs < activeRoutineSlotUntilMs) return@synchronized false
+                val nextUntil = nowMs + durationMs.coerceAtMost(90L)
+                activeRoutineSlotUntilMs = if (nextUntil > activeRoutineSlotUntilMs) nextUntil else activeRoutineSlotUntilMs
                 true
             } else {
                 for (i in activeBoardSlotUntilMs.indices) {

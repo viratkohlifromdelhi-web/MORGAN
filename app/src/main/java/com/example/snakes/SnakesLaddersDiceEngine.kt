@@ -473,7 +473,10 @@ object SnakesLaddersDiceEngine {
                 SnakesEventType.BUMP,
                 SnakesEventType.BOOST,
                 SnakesEventType.SHIELD_PICKUP,
-                SnakesEventType.SHIELD_BLOCK -> {
+                SnakesEventType.SHIELD_BLOCK,
+                SnakesEventType.SPRINT_3,
+                SnakesEventType.EXTRA_ROLL,
+                SnakesEventType.WILDCARD -> {
                     tracker.quietGlobalTurns = 0
                     tracker.overshootStreakByUid[rollerUid] = 0
                     tracker.lockedAtZeroStreakByUid[rollerUid] = 0
@@ -506,6 +509,9 @@ object SnakesLaddersDiceEngine {
             }
         }
     }
+
+    fun computeDynamicTurnMs(activeCount: Int): Long =
+        com.example.ludo.turnDurationMsForPlayers(activeCount, isSnakes = true)
 
     private fun buildSubsetMultipliers(
         targetFaces: Set<Int>,
