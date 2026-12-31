@@ -45,7 +45,7 @@ object LudoEngine {
     const val SIX_HOME_LANE_END_STEP = 81
     const val SIX_HOME_STEP = 82
     const val TOKENS_PER_SEAT = 4
-    const val TURN_DURATION_MS = 25_000L
+    const val TURN_DURATION_MS = 60_000L
     const val TURN_DURATION_SECONDS = (TURN_DURATION_MS / 1000L).toInt()
     const val OFFLINE_GRACE_MS = 5_000L
 
@@ -299,12 +299,14 @@ object LudoEngine {
         seatRotationDeg: Int,
         stackOffsetX: Float = 0f,
         stackOffsetY: Float = 0f
-    ): Pair<Float, Float> {
-        val cell = boardSizePx / 15f
-        val rotationSteps = (seatRotationDeg / 90).mod(4)
-        val (tu, tv) = transformBoardPoint(colF, rowF, rotationSteps)
-        return (tu * cell + stackOffsetX) to (tv * cell + stackOffsetY)
-    }
+    ): Pair<Float, Float> = LudoBoardGeometry.logicalPointToScreen(
+        u = colF,
+        v = rowF,
+        boardSizePx = boardSizePx,
+        rotationSteps = (seatRotationDeg / 90).mod(4),
+        stackOffsetX = stackOffsetX,
+        stackOffsetY = stackOffsetY
+    )
 
     /**
      * Single-source-of-truth transform from integer 15x15 tile coordinates `(col, row)` in `0..14`
@@ -328,20 +330,19 @@ object LudoEngine {
 
     /**
      * Inverse of [boardTileToScreenCenter]: converts screen pixel `(x, y)` back to canonical
-     * `(col, row)` tile coordinates in `0..14`.
+     * `(col, row)` tile coordinates in `0..14` using the exact shortened-yard geometry.
      */
     fun screenCenterToBoardTile(
         x: Float,
         y: Float,
         boardSizePx: Float,
         seatRotationDeg: Int
-    ): Pair<Int, Int> {
-        if (boardSizePx <= 0f) return 0 to 0
-        val cell = boardSizePx / 15f
-        val rotationSteps = (seatRotationDeg / 90).mod(4)
-        val (cu, cv) = inverseTransformBoardPoint(x / cell, y / cell, rotationSteps)
-        return floor(cu).toInt().coerceIn(0, 14) to floor(cv).toInt().coerceIn(0, 14)
-    }
+    ): Pair<Int, Int> = LudoBoardGeometry.screenToBoardTile(
+        x = x,
+        y = y,
+        boardSizePx = boardSizePx,
+        rotationSteps = (seatRotationDeg / 90).mod(4)
+    )
 
     /**
      * Single-source-of-truth fan-out pixel offset for stacked tokens sharing one 15x15 tile.
@@ -901,10 +902,7 @@ object LudoEngine {
                 capturable?.first == leaderSeat
             val isSafe = toStep >= laneStart || (gIdx != null && isSafeGlobalTile(gIdx, isSixPlayer))
             val isHome = toStep == goal
-            val isHotTile = rules.hotTilesEnabled &&
-                rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
-                game.hotTileGlobalIdx >= 0 &&
-                gIdx == game.hotTileGlobalIdx
+            val isHotTile = false
             val isHunted = toStep in START_STEP..lastOuter &&
                 !isSafe &&
                 isTokenInDanger(
@@ -1249,17 +1247,36 @@ object LudoEngine {
         seat: Int,
         roomSeed: Long,
         seq: Long,
-        wasJustCut: Boolean = false
+        wasJustCut: Boolean = false,
+        allowTwinDice: Boolean = false
     ): LudoTacticalCard {
         val hasYardToken = tokens[seat].orEmpty().any { it == BASE_STEP }
-        val pool = if (hasYardToken) {
-            if (wasJustCut) {
-                listOf(LudoTacticalCard.REVENGE_DEPLOY, LudoTacticalCard.REVENGE_DEPLOY, LudoTacticalCard.TWIN_DICE, LudoTacticalCard.TACTICAL_NUDGE)
-            } else {
-                listOf(LudoTacticalCard.TWIN_DICE, LudoTacticalCard.TACTICAL_NUDGE, LudoTacticalCard.REVENGE_DEPLOY)
-            }
-        } else {
-            listOf(LudoTacticalCard.TWIN_DICE, LudoTacticalCard.TACTICAL_NUDGE)
+        val pool = when {
+            allowTwinDice && hasYardToken && wasJustCut -> listOf(
+                LudoTacticalCard.REVENGE_DEPLOY,
+                LudoTacticalCard.REVENGE_DEPLOY,
+                LudoTacticalCard.TWIN_DICE,
+                LudoTacticalCard.TACTICAL_NUDGE
+            )
+            allowTwinDice && hasYardToken -> listOf(
+                LudoTacticalCard.TWIN_DICE,
+                LudoTacticalCard.TACTICAL_NUDGE,
+                LudoTacticalCard.REVENGE_DEPLOY
+            )
+            allowTwinDice -> listOf(
+                LudoTacticalCard.TWIN_DICE,
+                LudoTacticalCard.TACTICAL_NUDGE
+            )
+            hasYardToken && wasJustCut -> listOf(
+                LudoTacticalCard.REVENGE_DEPLOY,
+                LudoTacticalCard.REVENGE_DEPLOY,
+                LudoTacticalCard.TACTICAL_NUDGE
+            )
+            hasYardToken -> listOf(
+                LudoTacticalCard.TACTICAL_NUDGE,
+                LudoTacticalCard.REVENGE_DEPLOY
+            )
+            else -> listOf(LudoTacticalCard.TACTICAL_NUDGE)
         }
         val mixed = mixSeed(roomSeed, seq + seat * 31L)
         val idx = Math.floorMod(mixed, pool.size.toLong()).toInt()
@@ -1275,7 +1292,8 @@ object LudoEngine {
 
     /**
      * Adds [gain] to [uid]'s Momentum meter (clamped `0..100`) and automatically deals a ready
-     * tactical card when reaching `100` outside endgame.
+     * tactical card when reaching `100` outside endgame. [LudoTacticalCard.TWIN_DICE] is dealt
+     * strictly when [LudoRulesConfig.isTwinsEnabled] is true (Alpha Ludo -> Twins).
      */
     fun applyMomentumAndCard(
         game: LudoGameState,
@@ -1287,6 +1305,7 @@ object LudoEngine {
         wasJustCut: Boolean = false
     ): Pair<LudoGameState, LudoTacticalCard?> {
         if (gain <= 0 || uid.isBlank() ||
+            rules.mode != LudoMode.ALPHA ||
             rules.ruleset != ArenaRuleset.DYNAMIC_ARENA ||
             !rules.momentumCardsEnabled ||
             isInEndgame(game.tokens, seat, isSixPlayer)
@@ -1302,7 +1321,8 @@ object LudoEngine {
                 seat = seat,
                 roomSeed = game.roomSeed,
                 seq = maxOf(game.seq, game.actionSeq),
-                wasJustCut = wasJustCut
+                wasJustCut = wasJustCut,
+                allowTwinDice = rules.isTwinsEnabled
             )
             game.copy(
                 momentum = game.momentum + (uid to 0),
@@ -1347,19 +1367,15 @@ object LudoEngine {
 
         val landedGlobal = toGlobalOuterIndex(action.seat, action.toStep, isSixPlayer)
         val fromGlobal = toGlobalOuterIndex(action.seat, action.fromStep, isSixPlayer)
-        val hitHotTile = dynamicEnabled &&
-            rules.hotTilesEnabled &&
-            preGame.hotTileGlobalIdx >= 0 &&
-            landedGlobal == preGame.hotTileGlobalIdx
+        val hitHotTile = false
 
-        // Re-check turn continuation if Bounty Cut or Hot Tile grants a bonus roll!
-        val grantsArenaBonus = !outcome.matchFinished &&
-            (isBountyCut || (hitHotTile && !moverInEndgame))
+        // Re-check turn continuation if Bounty Cut grants a bonus roll!
+        val grantsArenaBonus = !outcome.matchFinished && isBountyCut
         var state = outcome.nextState.copy(
             roomSeed = preGame.roomSeed,
             roundNumber = preGame.roundNumber,
-            hotTileGlobalIdx = if (hitHotTile) -1 else preGame.hotTileGlobalIdx,
-            hotTileExpiresRound = if (hitHotTile) preGame.hotTileExpiresRound else preGame.hotTileExpiresRound,
+            hotTileGlobalIdx = -1,
+            hotTileExpiresRound = 0,
             turnSeat = if (grantsArenaBonus) moverSeat else outcome.nextState.turnSeat,
             consecutiveSixes = if (grantsArenaBonus && action.dice == 6) preGame.consecutiveSixes else outcome.nextState.consecutiveSixes
         )
@@ -1472,39 +1488,23 @@ object LudoEngine {
                 isBountyCut -> "BOUNTY CUT! 🎯"
                 outcome.captured && newCutStreak >= 3 -> "UNSTOPPABLE! 🔥"
                 outcome.captured && newCutStreak == 2 -> "DOUBLE CUT! 🔥"
-                hitHotTile -> "HOT TILE! +1"
                 moverCard != null && isTrailing -> "COMEBACK SURGE ⚡"
                 victimCard != null -> "COMEBACK SURGE ⚡"
                 else -> ""
             }
         }
 
-        // Round rotation & Sudden Heat Hot Tile spawn every 6 full rounds
+        // Round rotation (Hot Tile +1 spawning removed completely)
         val turnAdvanced = !outcome.matchFinished && state.turnSeat != moverSeat
         if (turnAdvanced) {
             val wrappedRound = state.turnSeat <= moverSeat
             if (wrappedRound) {
                 val nextRound = preGame.roundNumber + 1
-                state = state.copy(roundNumber = nextRound)
-                if (dynamicEnabled &&
-                    rules.hotTilesEnabled &&
-                    nextRound >= ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS &&
-                    nextRound % ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS == 0
-                ) {
-                    val spawned = LudoDiceRng.pickHotTileGlobalIdx(
-                        roomSeed = preGame.roomSeed,
-                        roundNumber = nextRound,
-                        isSixPlayer = isSixPlayer,
-                        safeGlobalIndices = safeGlobalIndices(isSixPlayer)
-                    )
-                    state = state.copy(
-                        hotTileGlobalIdx = spawned,
-                        hotTileExpiresRound = nextRound + ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS
-                    )
-                    if (drama.isBlank()) drama = "HOT TILE! +1"
-                } else if (state.hotTileGlobalIdx >= 0 && nextRound >= state.hotTileExpiresRound) {
-                    state = state.copy(hotTileGlobalIdx = -1)
-                }
+                state = state.copy(
+                    roundNumber = nextRound,
+                    hotTileGlobalIdx = -1,
+                    hotTileExpiresRound = 0
+                )
             }
         }
 

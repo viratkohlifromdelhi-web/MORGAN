@@ -216,6 +216,7 @@ fun LudoLobbyScreen(
     var showSnakesInviteSheet by remember { mutableStateOf(false) }
     var editingLudoPlayerUid by remember { mutableStateOf<String?>(null) }
     var editingSnakesPlayerUid by remember { mutableStateOf<String?>(null) }
+    var showLudoModeRulesSheet by remember { mutableStateOf(false) }
 
     val authUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid?.takeIf { it.isNotBlank() }
     val effectiveUid = authUid ?: currentUserId
@@ -231,20 +232,22 @@ fun LudoLobbyScreen(
 
     if (isInWaitingRoom && activeMeta != null) {
         val roomCode = activeMeta.roomCode
-        val seatSlots = LudoEngine.seatOrderForMaxPlayers(activeMeta.maxPlayers)
-        val activeOrderedLudo = boardState.players.values.filter { !it.isLeft }.sortedBy { it.seat }
-        val ludoSeats = activeOrderedLudo.mapIndexed { idx, occ ->
-            val seat = LudoSeat.fromIndex(occ.seat)
-            com.example.games.WaitingRoomSeat(
-                uid = occ.uid,
-                displayName = occ.displayName.ifBlank { occ.handle },
-                avatarUrl = occ.photoUrl,
-                teamColor = seat.color,
-                isHost = occ.uid == activeMeta.hostUid,
-                badgeText = seat.label,
-                seatPositionLabel = "#${idx + 1}",
-                colorLabel = seat.label,
-                seatIndex = occ.seat
+        val safeMaxPlayers = activeMeta.maxPlayers.coerceIn(2, 6)
+        val seatSlots = LudoEngine.seatOrderForMaxPlayers(safeMaxPlayers)
+        val activeOrderedLudo = remember(boardState.players, activeMeta.hostUid, safeMaxPlayers) {
+            normalizeLudoWaitingRoomPlayers(
+                rawPlayers = boardState.players.values,
+                hostUid = activeMeta.hostUid,
+                maxPlayers = safeMaxPlayers
+            )
+        }
+        val ludoWaitingSlots = remember(activeOrderedLudo, activeMeta.hostUid, effectiveUid, safeMaxPlayers, seatSlots) {
+            buildLudoWaitingRoomSlots(
+                rawPlayers = activeOrderedLudo,
+                hostUid = activeMeta.hostUid,
+                currentUserId = effectiveUid,
+                maxPlayers = safeMaxPlayers,
+                seatOrder = seatSlots
             )
         }
         val seatInitialsMap = remember(activeOrderedLudo) {
@@ -275,45 +278,43 @@ fun LudoLobbyScreen(
                 )
             }
         }
-        com.example.games.GameWaitingRoomView(
-            gameTitle = "🎲 Ludo Waiting Room",
-            configPill = "$modeLabel • ${activeMeta.maxPlayers}P",
-            houseRuleBadges = activeMeta.effectiveRules.summaryBadges(),
+        LudoWaitingRoomLayout(
             roomCode = roomCode,
+            modeLabel = modeLabel,
+            maxPlayers = safeMaxPlayers,
+            houseRuleBadges = activeMeta.effectiveRules.summaryBadges(),
+            rivalryBadgeText = rivalryBadgeText,
             voiceChannelId = com.example.data.VoiceCallManager.ludoChannelId(roomCode),
             currentUserId = effectiveUid,
             currentUserName = myDisplayName,
             hostUid = activeMeta.hostUid,
             hostName = hostPlayer?.displayName?.ifBlank { hostPlayer.handle } ?: "Host",
-            maxPlayers = activeMeta.maxPlayers,
-            seats = ludoSeats,
+            slots = ludoWaitingSlots,
+            seatInitials = seatInitialsMap,
             messages = waitingMessages,
-            autoStartsOnFull = false,
+            lastSeatChange = activeMeta.lastSeatChange,
+            firstTurnMode = activeMeta.firstTurnModeEnum,
+            onToggleFirstTurnMode = onLudoToggleFirstTurnMode,
             onBack = onBack,
             onInviteFriends = { showInviteSheet = true },
             onSendMessage = onLudoSendWaitingChat,
             onStartMatch = onStartMatch,
             onLeaveRoom = onLeaveRoom,
             onCopyCodeFeedback = onCopyCodeFeedback,
-            rivalryBadgeText = rivalryBadgeText,
-            enableInteractiveRoster = true,
-            swapHintHost = "Tap player to assign color · ⇄ swaps",
-            swapHintGuest = "Host assigns colors & corners",
-            lastSeatChange = activeMeta.lastSeatChange,
-            firstTurnMode = activeMeta.firstTurnModeEnum,
-            onToggleFirstTurnMode = onLudoToggleFirstTurnMode,
             onTapPlayerSeat = { editingLudoPlayerUid = it.uid },
             onSwapPlayers = onLudoSwapPlayers,
             onRemovePlayer = onLudoRemovePlayer,
-            rosterPreviewContent = {
-                com.example.games.LudoMiniCornerPreview(
-                    maxPlayers = activeMeta.maxPlayers,
-                    seatInitials = seatInitialsMap,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
+            modeBadgeText = activeMeta.effectiveRules.modeBadgeText,
+            onOpenModeRules = { showLudoModeRulesSheet = true },
             modifier = modifier
         )
+
+        if (showLudoModeRulesSheet) {
+            LudoModeRulesSheet(
+                activeRules = activeMeta.effectiveRules,
+                onDismiss = { showLudoModeRulesSheet = false }
+            )
+        }
 
         val ludoEditingTarget = editingLudoPlayerUid?.let { uid ->
             boardState.players[uid]?.takeIf { !it.isLeft }

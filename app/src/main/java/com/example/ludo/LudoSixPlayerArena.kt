@@ -103,9 +103,11 @@ internal fun LudoSixPlayerArenaContent(
     val roomKey = remember(boardState.activeRoomCode, game.matchId) {
         "${boardState.activeRoomCode.orEmpty()}_${game.matchId}"
     }
-    val effectiveRules = boardState.meta?.effectiveRules ?: LudoRulesConfig.DYNAMIC_ARENA
+    val effectiveRules = boardState.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC
     val localUid = boardState.playerBySeat(anchorSeat)?.uid.orEmpty()
-    val localCard = LudoTacticalCard.fromWire(game.readyCard[localUid])
+    val rawLocalCard = LudoTacticalCard.fromWire(game.readyCard[localUid])
+    val localCard = rawLocalCard?.takeIf { it != LudoTacticalCard.TWIN_DICE || effectiveRules.isTwinsEnabled }
+    val showTwinDiceWell = effectiveRules.isTwinsEnabled && mySeat != null && game.turnSeat == mySeat && !isMatchFinished && game.pendingTwinDice.size == 2
     val isLocalTurn = mySeat != null && game.turnSeat == mySeat && !isMatchFinished
     val localInEndgame = mySeat != null && LudoEngine.isInEndgame(game.tokens, mySeat, isSixPlayer = true)
     val localHasYard = mySeat != null && game.tokensForSeat(mySeat).any { it == LudoEngine.BASE_STEP }
@@ -273,8 +275,8 @@ internal fun LudoSixPlayerArenaContent(
             )
         }
 
-        // Tactical Card Action Pill & TwinDiceWell (only visible when ready or choosing twin die)
-        if ((localCard != null && !localInEndgame) || (isLocalTurn && game.pendingTwinDice.size == 2)) {
+        // Tactical Card Action Pill & TwinDiceWell (TwinDiceWell strictly restricted to Alpha -> Twins)
+        if ((localCard != null && !localInEndgame) || showTwinDiceWell) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -283,7 +285,7 @@ internal fun LudoSixPlayerArenaContent(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isLocalTurn && game.pendingTwinDice.size == 2 && mySeat != null) {
+                if (showTwinDiceWell && mySeat != null) {
                     val disabled = game.pendingTwinDice.indices.filter { idx ->
                         val dieVal = game.pendingTwinDice[idx]
                         game.tokensForSeat(mySeat).none { st ->

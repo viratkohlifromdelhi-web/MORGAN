@@ -214,7 +214,7 @@ internal fun LudoClassicArenaPanel(
     modifier: Modifier = Modifier
 ) {
     val theme = LudoBoardTheme.CLASSIC_ARENA
-    val activeRules = boardState.meta?.effectiveRules ?: LudoRulesConfig.DYNAMIC_ARENA
+    val activeRules = boardState.meta?.effectiveRules ?: LudoRulesConfig.CLASSIC
     val effectiveRules = activeRules
     val tokensToWin = activeRules.tokensPerPlayer
     val colors = MorganTheme.colors
@@ -229,8 +229,17 @@ internal fun LudoClassicArenaPanel(
     val roomKey = remember(boardState.activeRoomCode, game.matchId) {
         "${boardState.activeRoomCode.orEmpty()}_${game.matchId}"
     }
-    val latestTimerFraction by rememberUpdatedState(boardState.turnRemainingFraction)
-    val timerFractionProvider = remember { { latestTimerFraction } }
+    val activeTurnDurationMs = if (game.turnDurationMs > 0L) game.turnDurationMs else LudoEngine.TURN_DURATION_MS
+    val effectiveTurnTimerKey = boardState.turnTimerKey.ifBlank {
+        LudoTurnTimerMath.buildTurnKey(game.matchId, game.turnSeat, game.phase, game.turnStartedAt, game.seq)
+    }
+    val liveTurnTimer = rememberLudoLiveTurnTimer(
+        turnKey = effectiveTurnTimerKey,
+        initialRemainingMs = boardState.turnRemainingMs,
+        durationMs = activeTurnDurationMs,
+        isActive = !isMatchFinished && boardState.meta?.status == LudoRoomStatus.PLAYING
+    )
+    val timerFractionProvider = remember(liveTurnTimer) { { liveTurnTimer.progressState.value } }
 
     val localSeatIdx = LudoEngine.visualCornerToCanonicalSeat(0, mySeatCorner)
     val topRightSeatIdx = LudoEngine.visualCornerToCanonicalSeat(2, mySeatCorner)
@@ -256,7 +265,9 @@ internal fun LudoClassicArenaPanel(
 
     val localUid = localPlayer?.uid.orEmpty()
     val localCardWire = game.readyCard[localUid].orEmpty()
-    val localCard = LudoTacticalCard.fromWire(localCardWire)
+    val rawLocalCard = LudoTacticalCard.fromWire(localCardWire)
+    val localCard = rawLocalCard?.takeIf { it != LudoTacticalCard.TWIN_DICE || effectiveRules.isTwinsEnabled }
+    val showTwinDiceWell = effectiveRules.isTwinsEnabled && mySeat != null && game.turnSeat == mySeat && !isMatchFinished && game.pendingTwinDice.size == 2
     val isLocalTurn = mySeat != null && game.turnSeat == mySeat && !isMatchFinished
     val localInEndgame = mySeat != null && LudoEngine.isInEndgame(game.tokens, mySeat, isSixPlayer = false)
     val localHasYardToken = mySeat != null && game.tokensForSeat(mySeat).any { it == LudoEngine.BASE_STEP }
@@ -369,7 +380,7 @@ internal fun LudoClassicArenaPanel(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 3.dp, vertical = 2.dp)
+                    .padding(horizontal = 2.dp, vertical = 2.dp)
                     .ludoBoardAuditLogger("classic_board"),
                 contentAlignment = Alignment.Center
             ) {
@@ -541,7 +552,7 @@ internal fun LudoClassicArenaPanel(
                         )
 
                         // Center Spacer reserving width under the elevated Shared Dice Box / TwinDiceWell
-                        Spacer(modifier = Modifier.width(if (isLocalTurn && game.pendingTwinDice.size == 2) 136.dp else 82.dp))
+                        Spacer(modifier = Modifier.width(if (showTwinDiceWell) 136.dp else 82.dp))
 
                         // Right Wing: Opponent Name + Trophy/Home Count + Pawn Badge + 5 Dots
                         ClassicArenaDockWing(
@@ -557,8 +568,8 @@ internal fun LudoClassicArenaPanel(
                     }
                 }
 
-                // Elevated Center Shared Dice Box (or TwinDiceWell when pendingTwinDice.size == 2)
-                if (isLocalTurn && game.pendingTwinDice.size == 2 && mySeat != null) {
+                // Elevated Center Shared Dice Box (or TwinDiceWell strictly when Alpha -> Twins is active)
+                if (showTwinDiceWell && mySeat != null) {
                     val disabled = game.pendingTwinDice.indices.filter { idx ->
                         val dieVal = game.pendingTwinDice[idx]
                         game.tokensForSeat(mySeat).none { st ->
@@ -1391,8 +1402,10 @@ private fun ClassicDockTimerDots(
 ) {
     val active = isActiveTurn && hasLivePlayer
     Canvas(modifier = Modifier.size(width = 35.dp, height = 6.dp)) {
+        val frac = progressProvider().coerceIn(0f, 1f)
+        val isLowTime = active && frac <= LudoTurnTimerMath.LOW_TIME_WARNING_FRACTION
         val filledDots = if (active) {
-            (progressProvider() * 5f).toInt().coerceIn(1, 5)
+            (frac * 5f).toInt().coerceIn(1, 5)
         } else {
             0
         }
@@ -1403,6 +1416,7 @@ private fun ClassicDockTimerDots(
             val lit = idx < filledDots
             val cx = r + idx * step
             val fill = when {
+                isLowTime && lit -> Color(0xFFD71921)
                 active && lit -> Color(0xFF4ADE80)
                 lit -> Color(0xFF22C55E).copy(alpha = 0.72f)
                 else -> Color(0xFF1E3A5F)

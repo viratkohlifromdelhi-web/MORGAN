@@ -33,7 +33,7 @@ import kotlin.random.Random
 data class LudoLobbyUiState(
     val selectedMaxPlayers: Int = 4,
     val selectedMode: LudoGameMode = LudoGameMode.CLASSIC,
-    val selectedRules: LudoRulesConfig = LudoRulesConfig.DYNAMIC_ARENA,
+    val selectedRules: LudoRulesConfig = LudoRulesConfig.CLASSIC,
     val allowCustomDiceForAll: Boolean = false,
     val joinCodeInput: String = "",
     val isBusy: Boolean = false,
@@ -63,6 +63,8 @@ data class LudoBoardUiState(
     val optimisticDiceFace: Int = 1,
     val turnRemainingFraction: Float = 1f,
     val turnRemainingSeconds: Int = LudoEngine.TURN_DURATION_SECONDS,
+    val turnRemainingMs: Long = LudoEngine.TURN_DURATION_MS,
+    val turnTimerKey: String = "",
     val bannerMessage: String? = null,
     val bannerKind: LudoBannerKind = LudoBannerKind.EVENT,
     val debugBanner: String? = null,
@@ -443,6 +445,38 @@ class LudoViewModel(
         }
     }
 
+    fun selectLudoMode(mode: LudoMode) {
+        _lobbyState.update {
+            val nextRules = when (mode) {
+                LudoMode.CLASSICAL -> it.selectedRules.pureClassic().normalized(it.selectedMaxPlayers)
+                LudoMode.ALPHA -> {
+                    val sub = it.selectedRules.alphaSubtype ?: LudoAlphaSubtype.DYNAMIC_ARENA
+                    LudoRulesConfig.alphaWithSubtype(sub, it.selectedMaxPlayers)
+                        .copy(colorblindShapes = it.selectedRules.colorblindShapes)
+                }
+            }
+            it.copy(
+                selectedRules = nextRules,
+                selectedMode = nextRules.legacyGameMode,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun selectAlphaSubtype(subtype: LudoAlphaSubtype) {
+        _lobbyState.update {
+            val nextMax = if (subtype == LudoAlphaSubtype.TEAM_2V2) 4 else it.selectedMaxPlayers
+            val nextRules = LudoRulesConfig.alphaWithSubtype(subtype, nextMax)
+                .copy(colorblindShapes = it.selectedRules.colorblindShapes)
+            it.copy(
+                selectedMaxPlayers = nextMax,
+                selectedRules = nextRules,
+                selectedMode = nextRules.legacyGameMode,
+                errorMessage = null
+            )
+        }
+    }
+
     fun updateWaitingRoomRules(rules: LudoRulesConfig) {
         val state = _boardState.value
         val code = state.activeRoomCode ?: return
@@ -488,6 +522,7 @@ class LudoViewModel(
         val snap = currentSnapshotForCommit()
         when (card) {
             LudoTacticalCard.TWIN_DICE -> {
+                if (!rules.isTwinsEnabled) return
                 if (game.phase != LudoGamePhase.ROLL || game.usedCardThisTurn || game.pendingTwinDice.isNotEmpty()) return
                 setSubmittingLocked(locked = true)
                 viewModelScope.launch {
@@ -544,6 +579,8 @@ class LudoViewModel(
         val code = state.activeRoomCode ?: return
         val activeUid = effectiveUserId()
         val myPlayer = state.playerByUid(activeUid) ?: return
+        val rules = state.meta?.effectiveRules ?: return
+        if (!rules.isTwinsEnabled) return
         if (state.game.phase != LudoGamePhase.ROLL || state.game.turnSeat != myPlayer.seat) return
         if (die !in state.game.pendingTwinDice) return
         val snap = currentSnapshotForCommit()
@@ -2020,10 +2057,10 @@ class LudoViewModel(
                 }
         }
 
-        // 4. Server-synced turn timer + offline >5s watchdog
+        // 4. Server-synced turn timer + offline >5s watchdog (only updates StateFlow when whole second changes)
         timerJob = viewModelScope.launch {
             while (isActive) {
-                delay(250L)
+                delay(500L)
                 tickTurnTimer(code)
             }
         }
@@ -2584,11 +2621,13 @@ class LudoViewModel(
         }
         val effectiveDurationSec = ((effectiveDurationMs + 999L) / 1000L).toInt().coerceAtLeast(1)
         if (meta.status != LudoRoomStatus.PLAYING || game.phase == LudoGamePhase.FINISHED) {
-            if (state.turnRemainingFraction != 1f) {
+            if (state.turnRemainingFraction != 1f || state.turnTimerKey.isNotEmpty()) {
                 _boardState.update {
                     it.copy(
                         turnRemainingFraction = 1f,
-                        turnRemainingSeconds = effectiveDurationSec
+                        turnRemainingSeconds = effectiveDurationSec,
+                        turnRemainingMs = effectiveDurationMs,
+                        turnTimerKey = ""
                     )
                 }
             }
@@ -2609,27 +2648,41 @@ class LudoViewModel(
         } else {
             startedAt + effectiveDurationMs
         }
-        val remainingMs = (effectiveExpiresAt - nowServerMs).coerceAtLeast(0L)
-        val turnKey = "${game.matchId}_${game.turnSeat}_${game.turnStartedAt}"
-        val rawSeconds = ((remainingMs + 999L) / 1000L).toInt().coerceIn(0, effectiveDurationSec)
-        val seconds = if (lastTimerTurnKey == turnKey) {
+        val remainingMs = LudoTurnTimerMath.computeAuthoritativeRemainingMs(
+            turnExpiresAt = game.turnExpiresAt,
+            turnStartedAt = startedAt,
+            turnDurationMs = effectiveDurationMs,
+            serverNowMs = nowServerMs
+        )
+        val turnKey = LudoTurnTimerMath.buildTurnKey(
+            matchId = game.matchId,
+            turnSeat = game.turnSeat,
+            phase = game.phase,
+            turnStartedAt = game.turnStartedAt,
+            seq = actionSeq
+        )
+        val rawSeconds = kotlin.math.ceil(remainingMs.toDouble() / 1000.0).toInt().coerceIn(0, effectiveDurationSec)
+        val isNewTurnKey = lastTimerTurnKey != turnKey
+        val seconds = if (!isNewTurnKey) {
             minOf(rawSeconds, lastShownTurnSeconds)
         } else {
             lastTimerTurnKey = turnKey
             rawSeconds
         }
+        val secondsChanged = isNewTurnKey || seconds != lastShownTurnSeconds
         lastShownTurnSeconds = seconds
-        val fraction = if (lastTimerTurnKey == turnKey) {
-            minOf(
-                (remainingMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f),
-                (seconds.toFloat() / effectiveDurationSec.toFloat()).coerceIn(0f, 1f)
-            )
-        } else {
-            (remainingMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
-        }
+        val fraction = (remainingMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
 
-        _boardState.update {
-            it.copy(turnRemainingFraction = fraction, turnRemainingSeconds = seconds)
+        // Emit state only when displayed whole second or turn key changes (leaf draw-phase timer handles smooth 60fps sweep)
+        if (secondsChanged || state.turnRemainingSeconds != seconds || state.turnTimerKey != turnKey) {
+            _boardState.update {
+                it.copy(
+                    turnRemainingFraction = fraction,
+                    turnRemainingSeconds = seconds,
+                    turnRemainingMs = remainingMs,
+                    turnTimerKey = turnKey
+                )
+            }
         }
 
         // Removed ("LEFT") players are NEVER driven by timeout AI; offline non-left players are handled rapidly (<0.8s)
@@ -2656,11 +2709,11 @@ class LudoViewModel(
             return
         }
 
-        // Require a 5-second grace buffer past turnExpiresAt (or 25s local stall fallback if turnExpiresAt <= 0)
+        // Require a 5-second grace buffer past turnExpiresAt (or full effectiveDurationMs stall fallback if turnExpiresAt <= 0)
         val timedOut = if (game.turnExpiresAt > 0L) {
             nowServerMs > effectiveExpiresAt + 5_000L
         } else {
-            nowServerMs - startedAt >= 25_000L
+            nowServerMs - startedAt >= effectiveDurationMs
         }
         if (!timedOut) return
         if (state.isAnimatingOrSubmitting || state.isDiceRollingOptimistic) return

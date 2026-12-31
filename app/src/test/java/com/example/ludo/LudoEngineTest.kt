@@ -470,9 +470,9 @@ class LudoEngineTest {
     }
 
     @Test
-    fun turnTimeoutConstantsMatch25SecondDeadMansSwitch() {
-        assertEquals(25_000L, LudoEngine.TURN_DURATION_MS)
-        assertEquals(25, LudoEngine.TURN_DURATION_SECONDS)
+    fun turnTimeoutConstantsMatch60SecondDeadMansSwitch() {
+        assertEquals(60_000L, LudoEngine.TURN_DURATION_MS)
+        assertEquals(60, LudoEngine.TURN_DURATION_SECONDS)
     }
 
     @Test

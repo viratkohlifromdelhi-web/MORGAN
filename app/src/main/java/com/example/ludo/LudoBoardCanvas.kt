@@ -180,13 +180,17 @@ private fun transformGridRect(
     rotationSteps: Int,
     cell: Float
 ): TransformedRect {
-    val (tx0, ty0) = LudoEngine.transformBoardPoint(u0, v0, rotationSteps)
-    val (tx1, ty1) = LudoEngine.transformBoardPoint(u1, v1, rotationSteps)
-    val minX = minOf(tx0, tx1) * cell
-    val minY = minOf(ty0, ty1) * cell
+    val bounds = LudoBoardGeometry.logicalRectToScreenBounds(
+        u0 = u0,
+        v0 = v0,
+        u1 = u1,
+        v1 = v1,
+        boardSizePx = cell * LudoBoardGeometry.BOARD_UNITS,
+        rotationSteps = rotationSteps
+    )
     return TransformedRect(
-        topLeft = Offset(minX, minY),
-        size = Size(abs(tx1 - tx0) * cell, abs(ty1 - ty0) * cell)
+        topLeft = Offset(bounds.left, bounds.top),
+        size = Size(bounds.width, bounds.height)
     )
 }
 
@@ -1294,18 +1298,12 @@ fun LudoBoardCanvas(
                                 is LudoTapResolution.Move -> {
                                     matchedId = resolution.tokenId
                                     matchedDist = resolution.distancePx
-                                    if (latestTwoTapConfirm && latestPreviewTokenIdx != resolution.tokenId) {
-                                        GameHaptics.onLineOrMove(latestView)
-                                        ambiguousTokens = emptyList()
-                                        previewTokenIdx = resolution.tokenId
-                                        ignoreReason = "two_tap_preview"
-                                    } else {
-                                        previewTokenIdx = null
-                                        ambiguousTokens = emptyList()
-                                        GameHaptics.onLineOrMove(latestView)
-                                        latestOnTokenTapped(resolution.tokenId)
-                                        dispatched = true
-                                    }
+                                    // Item 8: 2-tap confirm removed — unconditional instant 1-tap move
+                                    previewTokenIdx = null
+                                    ambiguousTokens = emptyList()
+                                    GameHaptics.onLineOrMove(latestView)
+                                    latestOnTokenTapped(resolution.tokenId)
+                                    dispatched = true
                                 }
                                 is LudoTapResolution.Ambiguous -> {
                                     previewTokenIdx = null
@@ -1319,14 +1317,14 @@ fun LudoBoardCanvas(
                                         previewTokenIdx = null
                                         ambiguousTokens = emptyList()
                                     }
-                                    // Home-Yard Region Fallback: own 6x6 yard is rotated to bottom-left (0..6, 9..15)
+                                    // Home-Yard Region Fallback: own shortened yard is rotated to bottom-left via LudoBoardGeometry
+                                    val ownYardBounds = LudoBoardGeometry.localHomeYardBounds(boardWidthPx)
                                     if (!isSubmitting &&
                                         controlSeat != null &&
                                         isMyMovePhase &&
                                         valid.isNotEmpty() &&
                                         resolution.reason == "out_of_radius" &&
-                                        downPos.x in 0f..(6f * tapCellPx) &&
-                                        downPos.y in (9f * tapCellPx)..(15f * tapCellPx)
+                                        ownYardBounds.contains(downPos.x, downPos.y)
                                     ) {
                                         if (LudoEngine.isExitRoll(diceVal, latestRules.exitOnOneOrSix)) {
                                             val firstBaseIdx = valid.firstOrNull { idx ->
@@ -1362,38 +1360,7 @@ fun LudoBoardCanvas(
                 val moveSeatForHints = effectiveMoveSeat ?: mySeat
                 val pulseNow = pulseProgress.value
 
-                // 2.0 Sudden Heat Hot Tile golden beacon (DYNAMIC_ARENA + hotTilesEnabled)
-                val hotGlobal = game.hotTileGlobalIdx
-                if (rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
-                    rules.hotTilesEnabled &&
-                    hotGlobal in LudoEngine.OUTER_LOOP.indices &&
-                    game.phase != LudoGamePhase.FINISHED
-                ) {
-                    val hotCoord = LudoEngine.OUTER_LOOP[hotGlobal]
-                    val hotCenter = transformGridOffset(hotCoord.col + 0.5f, hotCoord.row + 0.5f, rotationSteps, cell)
-                    val hotGold = Color(0xFFF59E0B)
-                    val hotBright = Color(0xFFFFD54F)
-                    val hotRectSize = cell * 0.92f
-                    val hotTL = Offset(hotCenter.x - hotRectSize * 0.5f, hotCenter.y - hotRectSize * 0.5f)
-                    drawRoundRect(
-                        color = hotGold.copy(alpha = 0.16f + 0.14f * pulseNow),
-                        topLeft = hotTL,
-                        size = Size(hotRectSize, hotRectSize),
-                        cornerRadius = CornerRadius(cell * 0.22f, cell * 0.22f)
-                    )
-                    drawRoundRect(
-                        color = hotBright.copy(alpha = 0.72f + 0.26f * pulseNow),
-                        topLeft = hotTL,
-                        size = Size(hotRectSize, hotRectSize),
-                        cornerRadius = CornerRadius(cell * 0.22f, cell * 0.22f),
-                        style = Stroke(width = cell * 0.082f)
-                    )
-                    drawCircle(
-                        color = Color(0xFFFFF8DC).copy(alpha = 0.75f + 0.25f * pulseNow),
-                        radius = cell * (0.11f + 0.03f * pulseNow),
-                        center = Offset(hotCenter.x + cell * 0.30f, hotCenter.y - cell * 0.30f)
-                    )
-                }
+                // 2.0 Hot Tile +1 beacon removed completely (Item 5)
 
                 // 2A. Danger Sense — Continuous 52-tile circular threat scan behind my exposed outer-track pawns
                 if (moveSeatForHints != null && game.phase != LudoGamePhase.FINISHED) {
@@ -1504,7 +1471,6 @@ fun LudoBoardCanvas(
                             rules = rules
                         ) != null)
                         val willBounty = hint?.isBounty == true
-                        val willHotTile = hint?.isHotTile == true
                         val willHunted = hint?.isHunted == true
                         val willReachHome = hint?.isHome ?: (targetStep == LudoEngine.HOME_STEP)
                         val targetGlobal = hint?.globalIdx ?: LudoEngine.toGlobalOuterIndex(moveSeatForHints, targetStep)
@@ -1519,7 +1485,7 @@ fun LudoBoardCanvas(
                             drawScratch.previewArcPath.quadraticTo(midX, midY, targetCenter.x, targetCenter.y)
                             val arcColor = when {
                                 willCapture -> Color(0xFFD71921)
-                                willReachHome || willHotTile || willLandSafeStar -> Color(0xFFFFD166)
+                                willReachHome || willLandSafeStar -> Color(0xFFFFD166)
                                 willHunted -> Color(0xFFF59E0B)
                                 isPreviewed -> Color(0xFFFFFFFF)
                                 else -> seatPal.primary
@@ -1640,20 +1606,6 @@ fun LudoBoardCanvas(
                                     style = Stroke(width = cell * 0.055f, join = StrokeJoin.Round)
                                 )
                             }
-                            willHotTile -> {
-                                val hotR = cell * (0.46f + 0.07f * pulseNow)
-                                drawCircle(
-                                    color = Color(0xFFF59E0B).copy(alpha = 0.30f),
-                                    radius = hotR,
-                                    center = targetCenter
-                                )
-                                drawCircle(
-                                    color = Color(0xFFFFD54F),
-                                    radius = hotR,
-                                    center = targetCenter,
-                                    style = Stroke(width = cell * 0.09f)
-                                )
-                            }
                             willLandSafeStar -> {
                                 // Calm Shimmer Ring on Safe Star / Home-Lane landing square
                                 val shieldGold = Color(0xFFFFD166)
@@ -1713,7 +1665,6 @@ fun LudoBoardCanvas(
                         val ghostHeadR = cell * 0.22f
                         val ghostTint = when {
                             willCapture -> Color(0xFFD71921)
-                            willHotTile -> Color(0xFFF59E0B)
                             else -> seatPal.primary
                         }
                         val ghostBodyPath = Path().apply {
@@ -1937,14 +1888,22 @@ fun LudoBoardCanvas(
                         2 -> 9f to 0f
                         else -> 9f to 9f
                     }
+                    val leftYardBounds = LudoBoardGeometry.logicalRectToScreenBounds(
+                        u0 = yLeft,
+                        v0 = yTop,
+                        u1 = yLeft + 6f,
+                        v1 = yTop + 6f,
+                        boardSizePx = size.width,
+                        rotationSteps = 0
+                    )
                     drawRoundRect(
                         color = Color(0x990F172A),
-                        topLeft = Offset(yLeft * cell, yTop * cell),
-                        size = Size(6f * cell, 6f * cell),
+                        topLeft = Offset(leftYardBounds.left, leftYardBounds.top),
+                        size = Size(leftYardBounds.width, leftYardBounds.height),
                         cornerRadius = leftCornerRadius
                     )
                     drawUprightLeftStamp(
-                        center = Offset((yLeft + 3f) * cell, (yTop + 3f) * cell),
+                        center = Offset(leftYardBounds.centerX, leftYardBounds.centerY),
                         pillWidth = cell * 3.1f,
                         pillHeight = cell * 1.25f
                     )
@@ -1983,14 +1942,12 @@ fun LudoBoardCanvas(
                         val pHint = pHints.firstOrNull { it.tokenIdx == pIdx }
                         val pCapture = pHint?.isCapture == true
                         val pBounty = pHint?.isBounty == true
-                        val pHot = pHint?.isHotTile == true
                         val pHome = pHint?.isHome ?: (pTarget == LudoEngine.HOME_STEP)
                         val pSafe = pHint?.isSafe ?: (LudoEngine.toGlobalOuterIndex(moveSeat, pTarget)?.let { it in LudoEngine.STAR_GLOBAL_INDICES } == true)
                         val pHunted = pHint?.isHunted == true
                         val (badgeText, badgeBg) = when {
                             pBounty -> "BOUNTY CUT! 🎯" to Color(0xFFD71921)
                             pCapture -> "CUT! 🎯" to Color(0xFFD71921)
-                            pHot -> "HOT TILE! +1" to Color(0xFFD97706)
                             pHome -> "HOME! 🏠" to Color(0xFFB45309)
                             pSafe -> "SAFE ★" to Color(0xFF0F766E)
                             pHunted -> "HUNTED" to Color(0xFFB45309)
@@ -3157,28 +3114,28 @@ private fun DrawScope.drawStaticBoardGeometry(
             style = Stroke(width = 1.6f)
         )
 
-        // 4 recessed circular base nests with soft inner shadow + metallic/tinted rim
+        // 4 recessed circular base nests sized proportionally for the shortened symmetric yard
         LudoEngine.BASE_SLOT_CENTERS[seatIdx]?.forEach { pt ->
             val slotCenter = transformGridOffset(pt.colF, pt.rowF, steps, cell)
             if (isClassic) {
                 // Crisp solid vivid colored circular nests on pure white pad with subtle recessed cup depth
                 drawCircle(
                     color = pal.primary,
-                    radius = cell * 0.56f,
+                    radius = cell * 0.52f,
                     center = slotCenter
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.18f)),
                         center = Offset(slotCenter.x, slotCenter.y + cell * 0.08f),
-                        radius = cell * 0.58f
+                        radius = cell * 0.54f
                     ),
-                    radius = cell * 0.56f,
+                    radius = cell * 0.52f,
                     center = slotCenter
                 )
                 drawCircle(
                     color = pal.dark.copy(alpha = 0.48f),
-                    radius = cell * 0.56f,
+                    radius = cell * 0.52f,
                     center = slotCenter,
                     style = Stroke(width = 1.5f)
                 )
@@ -3186,39 +3143,39 @@ private fun DrawScope.drawStaticBoardGeometry(
                 // Outer soft halo
                 drawCircle(
                     color = pal.primary.copy(alpha = if (theme.isDarkBoard) 0.24f else 0.16f),
-                    radius = cell * 0.59f,
+                    radius = cell * 0.55f,
                     center = slotCenter
                 )
                 // Recessed cup fill + inner top shadow gradient
                 drawCircle(
                     color = theme.nestFill,
-                    radius = cell * 0.50f,
+                    radius = cell * 0.47f,
                     center = slotCenter
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(Color.Transparent, Color.Black.copy(alpha = if (theme.isDarkBoard) 0.42f else 0.16f)),
                         center = Offset(slotCenter.x, slotCenter.y + cell * 0.10f),
-                        radius = cell * 0.52f
+                        radius = cell * 0.49f
                     ),
-                    radius = cell * 0.50f,
+                    radius = cell * 0.47f,
                     center = slotCenter
                 )
                 // Metallic/tinted seat ring
                 drawCircle(
                     brush = Brush.linearGradient(
                         colors = listOf(pal.highlight, pal.primary, pal.dark),
-                        start = Offset(slotCenter.x - cell * 0.5f, slotCenter.y - cell * 0.5f),
-                        end = Offset(slotCenter.x + cell * 0.5f, slotCenter.y + cell * 0.5f)
+                        start = Offset(slotCenter.x - cell * 0.47f, slotCenter.y - cell * 0.47f),
+                        end = Offset(slotCenter.x + cell * 0.47f, slotCenter.y + cell * 0.47f)
                     ),
-                    radius = cell * 0.50f,
+                    radius = cell * 0.47f,
                     center = slotCenter,
-                    style = Stroke(width = cell * 0.098f)
+                    style = Stroke(width = cell * 0.092f)
                 )
                 // Crisp inner inset rim
                 drawCircle(
                     color = Color.White.copy(alpha = if (theme.isDarkBoard) 0.18f else 0.58f),
-                    radius = cell * 0.37f,
+                    radius = cell * 0.35f,
                     center = slotCenter,
                     style = Stroke(width = 1.2f)
                 )
@@ -3391,14 +3348,23 @@ private fun DrawScope.drawStaticBoardGeometry(
     drawPath(yellowTri, color = theme.yellowSeat.primary)
     drawPath(blueTri, color = theme.blueSeat.primary)
 
-    val cx = 7.5f * cell
-    val cy = 7.5f * cell
-    val leftX = 6f * cell
-    val rightX = 9f * cell
-    val topY = 6f * cell
-    val bottomY = 9f * cell
+    val centerBounds = LudoBoardGeometry.logicalRectToScreenBounds(
+        u0 = 6f,
+        v0 = 6f,
+        u1 = 9f,
+        v1 = 9f,
+        boardSizePx = size.width,
+        rotationSteps = steps
+    )
+    val cx = centerBounds.centerX
+    val cy = centerBounds.centerY
+    val leftX = centerBounds.left
+    val rightX = centerBounds.right
+    val topY = centerBounds.top
+    val bottomY = centerBounds.bottom
+    val sanctuarySize = Size(centerBounds.width, centerBounds.height)
 
-    // Subtle sheen across the 3x3 center sanctuary
+    // Subtle sheen across the expanded center sanctuary
     drawRect(
         brush = Brush.linearGradient(
             colors = listOf(Color.White.copy(alpha = 0.14f), Color.Transparent, Color.Black.copy(alpha = 0.12f)),
@@ -3406,7 +3372,7 @@ private fun DrawScope.drawStaticBoardGeometry(
             end = Offset(rightX, bottomY)
         ),
         topLeft = Offset(leftX, topY),
-        size = Size(3f * cell, 3f * cell)
+        size = sanctuarySize
     )
 
     if (isClassic) {
@@ -3415,7 +3381,7 @@ private fun DrawScope.drawStaticBoardGeometry(
         drawRect(
             color = Color(0xFF424242),
             topLeft = Offset(leftX, topY),
-            size = Size(3f * cell, 3f * cell),
+            size = sanctuarySize,
             style = Stroke(width = 1.8f)
         )
     } else {
@@ -3425,7 +3391,7 @@ private fun DrawScope.drawStaticBoardGeometry(
         drawRect(
             color = theme.innerBezel.copy(alpha = 0.94f),
             topLeft = Offset(leftX, topY),
-            size = Size(3f * cell, 3f * cell),
+            size = sanctuarySize,
             style = Stroke(width = 2.8f)
         )
 
@@ -3567,15 +3533,15 @@ private fun computeTokenVisualPlacements(
         }
     }
 
-    // Balanced stacked-token mini-clusters (base nest 1.18x, solo track 1.0x, 2..4 stack 0.82x)
+    // Balanced stacked-token mini-clusters (base nest 1.14x, solo track 1.05x for widened lanes, 2..4 stack 0.84x)
     groups.values.forEach { bucket ->
         val count = bucket.size
         val isSingleBaseNest = count == 1 && bucket.first().step == LudoEngine.BASE_STEP
         val scale = when {
-            isSingleBaseNest -> 1.18f
-            count <= 1 -> 1.0f
-            count in 2..4 -> 0.82f
-            else -> 0.68f
+            isSingleBaseNest -> 1.14f
+            count <= 1 -> 1.05f
+            count in 2..4 -> 0.84f
+            else -> 0.70f
         }
         bucket.forEachIndexed { idx, ref ->
             val (stackDx, stackDy) = LudoEngine.tokenStackOffset(idx, count, cellPx)

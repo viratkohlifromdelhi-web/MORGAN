@@ -142,12 +142,12 @@ enum class ArenaRuleset(
     val shortLabel: String,
     val subtitle: String
 ) {
-    /** Fast opening (starter piece + 12-die warmup + drought guard), balanced endgame, Momentum cards, Bounty cuts, Hot Tiles & Snakes twists. */
+    /** Fast opening (starter piece + 12-die warmup + drought guard), balanced endgame, Momentum cards & Bounty cuts. */
     DYNAMIC_ARENA(
         wire = "DYNAMIC_ARENA",
         label = "Dynamic Arena",
         shortLabel = "Arena",
-        subtitle = "Starter piece • 12-die warmup • Momentum cards • Hot tiles"
+        subtitle = "Starter piece • 12-die warmup • Momentum cards"
     ),
 
     /** Pure board-blind 18-die shoe, triple-six ban, zero starter piece, zero cards, zero Hot Tiles, zero Snakes special tiles. */
@@ -161,6 +161,102 @@ enum class ArenaRuleset(
     companion object {
         fun fromWire(raw: String?): ArenaRuleset =
             entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) } ?: DYNAMIC_ARENA
+    }
+}
+
+/**
+ * Top-level Ludo mode selector splitting pure traditional gameplay from Alpha Ludo variants.
+ * Default is strictly [CLASSICAL] (no Twins, no starter piece, no bounty cuts, no cards, no twists).
+ */
+@Immutable
+enum class LudoMode(
+    val wire: String,
+    val label: String,
+    val shortLabel: String,
+    val tagline: String,
+    val description: String
+) {
+    CLASSICAL(
+        wire = "CLASSICAL",
+        label = "Classical Ludo",
+        shortLabel = "Classical",
+        tagline = "Pure traditional rules",
+        description = "Traditional Ludo with no Twins, no starter piece, no Bounty Cuts, no Momentum cards, and no twists. Uses the 18-die balanced shoe, triple-six ban, exact finish roll, and a 60-second turn clock."
+    ),
+    ALPHA(
+        wire = "ALPHA",
+        label = "Alpha Ludo",
+        shortLabel = "Alpha",
+        tagline = "Special variants & twists",
+        description = "Houses every special Ludo variant. Pick a subtype to enable its specific rules. Twin Dice is strictly restricted to the Twins subtype and never appears in Classical or any other subtype."
+    );
+
+    companion object {
+        fun fromWireOrDefaultClassical(raw: String?): LudoMode =
+            if (raw.equals(ALPHA.wire, ignoreCase = true)) ALPHA else CLASSICAL
+    }
+}
+
+/**
+ * Every real Alpha Ludo subtype backed by Morgan's Ludo engine.
+ * Only [TWINS] enables Twin Dice (`TWIN_DICE`).
+ */
+@Immutable
+enum class LudoAlphaSubtype(
+    val wire: String,
+    val label: String,
+    val shortLabel: String,
+    val shortBadge: String,
+    val tagline: String,
+    val description: String
+) {
+    DYNAMIC_ARENA(
+        wire = "DYNAMIC_ARENA",
+        label = "Dynamic Arena",
+        shortLabel = "Arena",
+        shortBadge = "CARDS",
+        tagline = "Starter piece, bounties & Momentum",
+        description = "Starts with one piece unlocked on the board, leader Bounty Cuts (bonus roll and Momentum boost), and tactical Momentum cards (±1 Nudge and Revenge Deploy). Twins are disabled in this subtype."
+    ),
+    TWINS(
+        wire = "TWINS",
+        label = "Twins",
+        shortLabel = "Twins",
+        shortBadge = "TWINS",
+        tagline = "Two-die choice card at 100% Momentum",
+        description = "The only Ludo subtype where Twin Dice are enabled. Reaching 100% Momentum can deal a Twins card that draws 2 fair dice before your roll so you pick 1 (cannot finish directly onto Home). Includes Alpha starter pace, Bounty Cuts, ±1 Nudge, and Revenge Deploy."
+    ),
+    FAST_BLITZ(
+        wire = "FAST_BLITZ",
+        label = "Fast Blitz",
+        shortLabel = "Blitz",
+        shortBadge = "2 TOKENS",
+        tagline = "2 pieces, 1 or 6 exit, 1st wins",
+        description = "High-speed match with 2 tokens per player. Exit base on a 1 or 6, begin with a starter piece on the board, and auto-move single legal moves. First player home wins immediately. Twins are disabled."
+    ),
+    CHAOS_PARTY(
+        wire = "CHAOS_PARTY",
+        label = "Chaos Party",
+        shortLabel = "Chaos",
+        shortBadge = "PURE RNG",
+        tagline = "Pure RNG, Blockades & 3×6 skip",
+        description = "Independent SecureRandom 1–6 rolls for true tabletop variance. Exit base on a 1 or 6, stacked same-color pieces form impassable Blockade walls, and a third consecutive 6 forfeits your turn. Twins are disabled."
+    ),
+    TEAM_2V2(
+        wire = "TEAM_2V2",
+        label = "Team 2v2",
+        shortLabel = "2v2 Team",
+        shortBadge = "TEAM",
+        tagline = "Opposite partners, shared 36-die pool",
+        description = "4-player team match pairing opposite corners (Red + Yellow vs Green + Blue). Uses a shared 36-die table pool with Blockade walls; once you finish, you control your partner's pieces. First team home wins. Twins are disabled."
+    );
+
+    companion object {
+        fun fromWire(raw: String?): LudoAlphaSubtype? =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) }
+
+        fun fromWireOrDefault(raw: String?): LudoAlphaSubtype =
+            fromWire(raw) ?: DYNAMIC_ARENA
     }
 }
 
@@ -312,9 +408,9 @@ object ArenaBalanceConstants {
 }
 
 /**
- * Returns the seat-count-scaled turn timer duration in milliseconds.
- * - Ludo: 2P=18s, 3..4P=15s, 5..6P=12s
- * - Snakes: 2P=16s, 3..4P=13s, 5..6P=10s
+ * Returns the turn timer duration in milliseconds.
+ * - Ludo: fixed 60_000L ms (1 minute) across 2P–6P
+ * - Snakes: 2P=16s, 3..4P=13s, 5..6P=10s (unchanged)
  */
 fun turnDurationMsForPlayers(playerCount: Int, isSnakes: Boolean = false): Long =
     if (isSnakes) {
@@ -324,11 +420,7 @@ fun turnDurationMsForPlayers(playerCount: Int, isSnakes: Boolean = false): Long 
             else -> 10_000L
         }
     } else {
-        when {
-            playerCount <= 2 -> 18_000L
-            playerCount <= 4 -> 15_000L
-            else -> 12_000L
-        }
+        LudoEngine.TURN_DURATION_MS
     }
 
 /**
@@ -353,7 +445,6 @@ fun momentumGainLudo(
     if (noLegalMove) gain += 20
     if (bountyCutMade) gain += 30 else if (cutMade) gain += 12
     if (cutStreakBonus) gain += 10
-    if (landedHotTile) gain += 35
     if (leftOverstayedSafeStar) gain += 8
     if (isTrailing) gain += 10
     if (rolledLow) gain += 6
@@ -399,7 +490,7 @@ enum class LudoRulesPreset(
     val label: String,
     val subtitle: String
 ) {
-    DYNAMIC_ARENA("DYNAMIC_ARENA", "Dynamic Arena", "Starter piece • Warmup • Cards • Hot tiles"),
+    DYNAMIC_ARENA("DYNAMIC_ARENA", "Dynamic Arena", "Starter piece • Warmup • Cards"),
     CLASSIC("CLASSIC", "Classic", "Pure Classic • 4 tokens • 6 exit • 18-die shoe"),
     FAST_BLITZ("FAST_BLITZ", "Fast Blitz", "2 tokens • 1 or 6 exit • 1st Wins"),
     CHAOS_PARTY("CHAOS_PARTY", "Chaos Party", "Pure RNG • Blockades • 3×6 Skip"),
@@ -435,25 +526,51 @@ data class LudoRulesConfig(
     val finishMode: FinishMode = FinishMode.ALL_RANKS,
     val teamMode2v2: Boolean = false,
     val colorblindShapes: Boolean = false,
-    val ruleset: ArenaRuleset = ArenaRuleset.DYNAMIC_ARENA,
-    val instantStarterPiece: Boolean = true,
-    val hotTilesEnabled: Boolean = true,
-    val bountyCutEnabled: Boolean = true,
-    val momentumCardsEnabled: Boolean = true,
-    val autoMoveSingleLegal: Boolean = true
+    val mode: LudoMode = LudoMode.CLASSICAL,
+    val alphaSubtype: LudoAlphaSubtype? = null,
+    val ruleset: ArenaRuleset = ArenaRuleset.PURE_CLASSIC,
+    val instantStarterPiece: Boolean = false,
+    val hotTilesEnabled: Boolean = false,
+    val bountyCutEnabled: Boolean = false,
+    val momentumCardsEnabled: Boolean = false,
+    val autoMoveSingleLegal: Boolean = false
 ) {
+    /** True strictly when playing Alpha Ludo → Twins subtype with Momentum cards enabled. */
+    val isTwinsEnabled: Boolean
+        get() = mode == LudoMode.ALPHA && alphaSubtype == LudoAlphaSubtype.TWINS && momentumCardsEnabled
+
+    /** Compact read-only mode label for Waiting Room & top-bar badges. */
+    val modeBadgeText: String
+        get() = when (mode) {
+            LudoMode.CLASSICAL -> LudoMode.CLASSICAL.shortLabel
+            LudoMode.ALPHA -> "Alpha · ${(alphaSubtype ?: LudoAlphaSubtype.DYNAMIC_ARENA).shortLabel}"
+        }
+
     /** Returns a clamped/sanitized copy safe for a room with [maxPlayers] seats. */
     fun normalized(maxPlayers: Int = 4): LudoRulesConfig {
         val safeTokens = if (tokensPerPlayer <= 2) 2 else 4
-        val allowTeam = teamMode2v2 && maxPlayers == 4
-        val isPure = ruleset == ArenaRuleset.PURE_CLASSIC
+        if (mode == LudoMode.CLASSICAL) {
+            return copy(
+                mode = LudoMode.CLASSICAL,
+                alphaSubtype = null,
+                ruleset = ArenaRuleset.PURE_CLASSIC,
+                tokensPerPlayer = safeTokens,
+                teamMode2v2 = false,
+                instantStarterPiece = false,
+                hotTilesEnabled = false,
+                bountyCutEnabled = false,
+                momentumCardsEnabled = false
+            )
+        }
+        val resolvedSub = alphaSubtype ?: LudoAlphaSubtype.DYNAMIC_ARENA
+        val allowTeam = (resolvedSub == LudoAlphaSubtype.TEAM_2V2 || teamMode2v2) && maxPlayers == 4
         return copy(
+            mode = LudoMode.ALPHA,
+            alphaSubtype = resolvedSub,
+            ruleset = ArenaRuleset.DYNAMIC_ARENA,
             tokensPerPlayer = safeTokens,
             teamMode2v2 = allowTeam,
-            instantStarterPiece = if (isPure) false else instantStarterPiece,
-            hotTilesEnabled = if (isPure) false else hotTilesEnabled,
-            bountyCutEnabled = if (isPure) false else bountyCutEnabled,
-            momentumCardsEnabled = if (isPure) false else momentumCardsEnabled
+            hotTilesEnabled = false
         )
     }
 
@@ -470,27 +587,26 @@ data class LudoRulesConfig(
         teamMode2v2 && seatA != seatB && seatA in 0..3 && seatB in 0..3 && ((seatA + 2) % 4 == seatB)
 
     /** Matching named preset, or null if customized. */
-    fun matchingPreset(): LudoRulesPreset? = when (normalized(if (teamMode2v2) 4 else 4)) {
-        DYNAMIC_ARENA -> LudoRulesPreset.DYNAMIC_ARENA
-        CLASSIC -> LudoRulesPreset.CLASSIC
-        FAST_BLITZ -> LudoRulesPreset.FAST_BLITZ
-        CHAOS_PARTY -> LudoRulesPreset.CHAOS_PARTY
-        TEAM_2V2 -> LudoRulesPreset.TEAM_2V2
+    fun matchingPreset(): LudoRulesPreset? = when {
+        mode == LudoMode.CLASSICAL -> LudoRulesPreset.CLASSIC
+        alphaSubtype == LudoAlphaSubtype.DYNAMIC_ARENA -> LudoRulesPreset.DYNAMIC_ARENA
+        alphaSubtype == LudoAlphaSubtype.FAST_BLITZ -> LudoRulesPreset.FAST_BLITZ
+        alphaSubtype == LudoAlphaSubtype.CHAOS_PARTY -> LudoRulesPreset.CHAOS_PARTY
+        alphaSubtype == LudoAlphaSubtype.TEAM_2V2 -> LudoRulesPreset.TEAM_2V2
         else -> null
     }
 
     /**
      * Compact human-readable pills describing the active Ludo ruleset for waiting rooms,
-     * lobby cards, and in-game top bars.
+     * lobby cards, and in-game top bars. Never surfaces "Twin" outside Alpha -> Twins.
      */
     fun summaryBadges(): List<String> = buildList {
-        add(ruleset.shortLabel)
+        add(modeBadgeText)
         add(diceMode.shortLabel)
         add(if (tokensPerPlayer <= 2) "2 Tokens" else "4 Tokens")
         if (exitOnOneOrSix) add("1 or 6 Exit") else add("6 Exit")
-        if (ruleset == ArenaRuleset.DYNAMIC_ARENA) {
+        if (mode == LudoMode.ALPHA) {
             if (instantStarterPiece) add("Starter")
-            if (hotTilesEnabled) add("Hot Tiles")
             if (bountyCutEnabled) add("Bounty")
             if (momentumCardsEnabled) add("Cards")
         }
@@ -505,6 +621,8 @@ data class LudoRulesConfig(
 
     /** Serializable RTDB map representation for `rooms/{roomId}/rules`. */
     fun toRtdbMap(): Map<String, Any?> = linkedMapOf(
+        "mode" to mode.wire,
+        "alphaSubtype" to (if (mode == LudoMode.ALPHA) (alphaSubtype ?: LudoAlphaSubtype.DYNAMIC_ARENA).wire else null),
         "diceMode" to diceMode.wire,
         "tokensPerPlayer" to (if (tokensPerPlayer <= 2) 2 else 4),
         "exitOnOneOrSix" to exitOnOneOrSix,
@@ -517,31 +635,12 @@ data class LudoRulesConfig(
         "colorblindShapes" to colorblindShapes,
         "ruleset" to ruleset.wire,
         "instantStarterPiece" to instantStarterPiece,
-        "hotTilesEnabled" to hotTilesEnabled,
         "bountyCutEnabled" to bountyCutEnabled,
         "momentumCardsEnabled" to momentumCardsEnabled,
         "autoMoveSingleLegal" to autoMoveSingleLegal
     )
 
     companion object {
-        val DYNAMIC_ARENA = LudoRulesConfig(
-            diceMode = DiceMode.BALANCED_SHOE,
-            tokensPerPlayer = 4,
-            exitOnOneOrSix = false,
-            bonusOnCapture = true,
-            bonusOnHome = true,
-            tripleSixRule = TripleSixRule.BANNED,
-            safeBlocks = SafeBlockMode.PASSABLE,
-            finishMode = FinishMode.ALL_RANKS,
-            teamMode2v2 = false,
-            ruleset = ArenaRuleset.DYNAMIC_ARENA,
-            instantStarterPiece = true,
-            hotTilesEnabled = true,
-            bountyCutEnabled = true,
-            momentumCardsEnabled = true,
-            autoMoveSingleLegal = true
-        )
-
         val CLASSIC = LudoRulesConfig(
             diceMode = DiceMode.BALANCED_SHOE,
             tokensPerPlayer = 4,
@@ -552,12 +651,54 @@ data class LudoRulesConfig(
             safeBlocks = SafeBlockMode.PASSABLE,
             finishMode = FinishMode.ALL_RANKS,
             teamMode2v2 = false,
+            mode = LudoMode.CLASSICAL,
+            alphaSubtype = null,
             ruleset = ArenaRuleset.PURE_CLASSIC,
             instantStarterPiece = false,
             hotTilesEnabled = false,
             bountyCutEnabled = false,
             momentumCardsEnabled = false,
             autoMoveSingleLegal = false
+        )
+
+        val DYNAMIC_ARENA = LudoRulesConfig(
+            diceMode = DiceMode.BALANCED_SHOE,
+            tokensPerPlayer = 4,
+            exitOnOneOrSix = false,
+            bonusOnCapture = true,
+            bonusOnHome = true,
+            tripleSixRule = TripleSixRule.BANNED,
+            safeBlocks = SafeBlockMode.PASSABLE,
+            finishMode = FinishMode.ALL_RANKS,
+            teamMode2v2 = false,
+            mode = LudoMode.ALPHA,
+            alphaSubtype = LudoAlphaSubtype.DYNAMIC_ARENA,
+            ruleset = ArenaRuleset.DYNAMIC_ARENA,
+            instantStarterPiece = true,
+            hotTilesEnabled = false,
+            bountyCutEnabled = true,
+            momentumCardsEnabled = true,
+            autoMoveSingleLegal = true
+        )
+
+        val TWINS = LudoRulesConfig(
+            diceMode = DiceMode.BALANCED_SHOE,
+            tokensPerPlayer = 4,
+            exitOnOneOrSix = false,
+            bonusOnCapture = true,
+            bonusOnHome = true,
+            tripleSixRule = TripleSixRule.BANNED,
+            safeBlocks = SafeBlockMode.PASSABLE,
+            finishMode = FinishMode.ALL_RANKS,
+            teamMode2v2 = false,
+            mode = LudoMode.ALPHA,
+            alphaSubtype = LudoAlphaSubtype.TWINS,
+            ruleset = ArenaRuleset.DYNAMIC_ARENA,
+            instantStarterPiece = true,
+            hotTilesEnabled = false,
+            bountyCutEnabled = true,
+            momentumCardsEnabled = true,
+            autoMoveSingleLegal = true
         )
 
         val FAST_BLITZ = LudoRulesConfig(
@@ -570,9 +711,11 @@ data class LudoRulesConfig(
             safeBlocks = SafeBlockMode.PASSABLE,
             finishMode = FinishMode.FIRST_ONLY,
             teamMode2v2 = false,
+            mode = LudoMode.ALPHA,
+            alphaSubtype = LudoAlphaSubtype.FAST_BLITZ,
             ruleset = ArenaRuleset.DYNAMIC_ARENA,
             instantStarterPiece = true,
-            hotTilesEnabled = true,
+            hotTilesEnabled = false,
             bountyCutEnabled = true,
             momentumCardsEnabled = true,
             autoMoveSingleLegal = true
@@ -588,9 +731,11 @@ data class LudoRulesConfig(
             safeBlocks = SafeBlockMode.BLOCKADE,
             finishMode = FinishMode.ALL_RANKS,
             teamMode2v2 = false,
+            mode = LudoMode.ALPHA,
+            alphaSubtype = LudoAlphaSubtype.CHAOS_PARTY,
             ruleset = ArenaRuleset.DYNAMIC_ARENA,
             instantStarterPiece = true,
-            hotTilesEnabled = true,
+            hotTilesEnabled = false,
             bountyCutEnabled = true,
             momentumCardsEnabled = true,
             autoMoveSingleLegal = true
@@ -606,23 +751,42 @@ data class LudoRulesConfig(
             safeBlocks = SafeBlockMode.BLOCKADE,
             finishMode = FinishMode.FIRST_ONLY,
             teamMode2v2 = true,
+            mode = LudoMode.ALPHA,
+            alphaSubtype = LudoAlphaSubtype.TEAM_2V2,
             ruleset = ArenaRuleset.DYNAMIC_ARENA,
             instantStarterPiece = true,
-            hotTilesEnabled = true,
+            hotTilesEnabled = false,
             bountyCutEnabled = true,
             momentumCardsEnabled = true,
             autoMoveSingleLegal = true
         )
 
+        fun classicalDefault(tokensPerPlayer: Int = 4): LudoRulesConfig =
+            CLASSIC.copy(tokensPerPlayer = if (tokensPerPlayer <= 2) 2 else 4)
+
+        fun pureClassic(tokensPerPlayer: Int = 4): LudoRulesConfig =
+            classicalDefault(tokensPerPlayer)
+
         fun dynamicArenaDefault(tokensPerPlayer: Int = 4): LudoRulesConfig =
             DYNAMIC_ARENA.copy(tokensPerPlayer = if (tokensPerPlayer <= 2) 2 else 4)
 
-        fun pureClassic(tokensPerPlayer: Int = 4): LudoRulesConfig =
-            CLASSIC.copy(tokensPerPlayer = if (tokensPerPlayer <= 2) 2 else 4)
+        fun alphaWithSubtype(subtype: LudoAlphaSubtype, maxPlayers: Int = 4): LudoRulesConfig = when (subtype) {
+            LudoAlphaSubtype.DYNAMIC_ARENA -> DYNAMIC_ARENA
+            LudoAlphaSubtype.TWINS -> TWINS
+            LudoAlphaSubtype.FAST_BLITZ -> FAST_BLITZ
+            LudoAlphaSubtype.CHAOS_PARTY -> CHAOS_PARTY
+            LudoAlphaSubtype.TEAM_2V2 -> TEAM_2V2.copy(teamMode2v2 = maxPlayers == 4)
+        }.normalized(maxPlayers)
 
+        /**
+         * Backward-compatible RTDB deserialization.
+         * Legacy room payloads that omit `"mode"` strictly default to [LudoMode.CLASSICAL]
+         * (`alphaSubtype = null`), ignoring legacy `twinsEnabled`, `hotTilesEnabled`, and
+         * `diceFairness` flags.
+         */
         fun fromRtdbMap(raw: Map<*, *>?, fallbackTokens: Int = 4): LudoRulesConfig {
             if (raw == null || raw.isEmpty()) {
-                return LudoRulesConfig(tokensPerPlayer = if (fallbackTokens <= 2) 2 else 4)
+                return CLASSIC.copy(tokensPerPlayer = if (fallbackTokens <= 2) 2 else 4)
             }
             fun boolOf(key: String, default: Boolean): Boolean = when (val v = raw[key]) {
                 is Boolean -> v
@@ -633,8 +797,9 @@ data class LudoRulesConfig(
             val rawTokens = (raw["tokensPerPlayer"] as? Number)?.toInt()
                 ?: raw["tokensPerPlayer"]?.toString()?.toIntOrNull()
                 ?: fallbackTokens
-            val ruleset = ArenaRuleset.fromWire(raw["ruleset"]?.toString())
-            val arenaDefault = ruleset == ArenaRuleset.DYNAMIC_ARENA
+            val parsedMode = LudoMode.fromWireOrDefaultClassical(raw["mode"]?.toString())
+            val isAlpha = parsedMode == LudoMode.ALPHA
+            val parsedSubtype = if (isAlpha) LudoAlphaSubtype.fromWireOrDefault(raw["alphaSubtype"]?.toString()) else null
             return LudoRulesConfig(
                 diceMode = DiceMode.fromWire(raw["diceMode"]?.toString()),
                 tokensPerPlayer = if (rawTokens <= 2) 2 else 4,
@@ -644,31 +809,40 @@ data class LudoRulesConfig(
                 tripleSixRule = TripleSixRule.fromWire(raw["tripleSixRule"]?.toString()),
                 safeBlocks = SafeBlockMode.fromWire(raw["safeBlocks"]?.toString()),
                 finishMode = FinishMode.fromWire(raw["finishMode"]?.toString()),
-                teamMode2v2 = boolOf("teamMode2v2", false),
+                teamMode2v2 = if (isAlpha) boolOf("teamMode2v2", false) else false,
                 colorblindShapes = boolOf("colorblindShapes", false),
-                ruleset = ruleset,
-                instantStarterPiece = if (arenaDefault) boolOf("instantStarterPiece", true) else false,
-                hotTilesEnabled = if (arenaDefault) boolOf("hotTilesEnabled", true) else false,
-                bountyCutEnabled = if (arenaDefault) boolOf("bountyCutEnabled", true) else false,
-                momentumCardsEnabled = if (arenaDefault) boolOf("momentumCardsEnabled", true) else false,
-                autoMoveSingleLegal = boolOf("autoMoveSingleLegal", true)
+                mode = parsedMode,
+                alphaSubtype = parsedSubtype,
+                ruleset = if (isAlpha) ArenaRuleset.DYNAMIC_ARENA else ArenaRuleset.PURE_CLASSIC,
+                instantStarterPiece = if (isAlpha) boolOf("instantStarterPiece", true) else false,
+                // Legacy keys (`hotTilesEnabled`, `hotTiles`, `hotTileIndices`, `fairness`, `diceFairness`, `twinsEnabled`) ignored safely
+                hotTilesEnabled = false,
+                bountyCutEnabled = if (isAlpha) boolOf("bountyCutEnabled", true) else false,
+                momentumCardsEnabled = if (isAlpha) boolOf("momentumCardsEnabled", true) else false,
+                autoMoveSingleLegal = boolOf("autoMoveSingleLegal", false)
             )
         }
     }
 }
 
-/** Switches this config cleanly to `DYNAMIC_ARENA` defaults while keeping room/accessibility options. */
+/** Switches this config cleanly to Alpha Ludo -> Dynamic Arena defaults while keeping room/accessibility options. */
 fun LudoRulesConfig.dynamicArenaDefault(): LudoRulesConfig = copy(
+    mode = LudoMode.ALPHA,
+    alphaSubtype = LudoAlphaSubtype.DYNAMIC_ARENA,
     ruleset = ArenaRuleset.DYNAMIC_ARENA,
     instantStarterPiece = true,
-    hotTilesEnabled = true,
+    hotTilesEnabled = false,
     bountyCutEnabled = true,
-    momentumCardsEnabled = true
+    momentumCardsEnabled = true,
+    autoMoveSingleLegal = true
 )
 
-/** Switches this config cleanly to `PURE_CLASSIC` while keeping room/accessibility options. */
+/** Switches this config cleanly to Classical Ludo while clearing all Alpha twists & subtype. */
 fun LudoRulesConfig.pureClassic(): LudoRulesConfig = copy(
+    mode = LudoMode.CLASSICAL,
+    alphaSubtype = null,
     ruleset = ArenaRuleset.PURE_CLASSIC,
+    teamMode2v2 = false,
     instantStarterPiece = false,
     hotTilesEnabled = false,
     bountyCutEnabled = false,

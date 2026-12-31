@@ -240,7 +240,7 @@ class LocalLudoController(
             roomSeed = roomSeed,
             roundNumber = 1,
             hotTileGlobalIdx = -1,
-            hotTileExpiresRound = ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS,
+            hotTileExpiresRound = 0,
             turnDurationMs = dynamicTurnMs
         )
 
@@ -619,6 +619,7 @@ class LocalLudoController(
         }
         when (card) {
             LudoTacticalCard.TWIN_DICE -> {
+                if (!rules.isTwinsEnabled) return
                 if (game.phase != LudoGamePhase.ROLL || game.usedCardThisTurn || game.pendingTwinDice.isNotEmpty()) return
                 val bag = PlayerDiceBag(
                     remaining = game.rngState.bags[uid].orEmpty(),
@@ -686,6 +687,7 @@ class LocalLudoController(
         val game = state.game
         val rules = state.meta?.effectiveRules ?: cfg.rules
         val seat = game.turnSeat
+        if (!rules.isTwinsEnabled) return
         if (game.phase != LudoGamePhase.ROLL || die !in game.pendingTwinDice) return
         if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat != cfg.humanSeat) return
         val isSix = state.isSixPlayerBoard
@@ -886,7 +888,6 @@ class LocalLudoController(
         val isTrailing = preLeader != null && preLeader != seat
         var rollDrama = when {
             dice == 6 && state.game.consecutiveSixes == 1 -> "DOUBLE 6! 🔥"
-            state.game.tokensForSeat(seat).any { it == goal - 1 } -> "NEED EXACT 1!"
             else -> ""
         }
         var nextGame = outcome.nextState.copy(

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Tune
@@ -325,8 +327,9 @@ fun LudoHouseRulesPanel(
     val tokens = com.example.ui.theme.nothingTokensFor(colors.isDark, MorganTheme.appearanceStudio.accentMode)
     val normRules = remember(rules, maxPlayers) { rules.normalized(maxPlayers) }
     var expanded by remember { mutableStateOf(false) }
-    val activePreset = remember(normRules) { normRules.matchingPreset() }
-    val isDynamic = normRules.ruleset == ArenaRuleset.DYNAMIC_ARENA
+    var showModeRulesSheet by remember { mutableStateOf(false) }
+    val isAlpha = normRules.mode == LudoMode.ALPHA
+    val activeSubtype = normRules.alphaSubtype ?: LudoAlphaSubtype.DYNAMIC_ARENA
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -339,101 +342,147 @@ fun LudoHouseRulesPanel(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
             ) {
                 Text(
-                    text = "RULESET & HOUSE RULES",
+                    text = "LUDO MODE",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = com.example.ui.theme.GeistMonoFontFamily,
                         fontWeight = FontWeight.Bold
                     ),
-                    color = colors.textSecondary
+                    color = colors.textSecondary,
+                    maxLines = 1
                 )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (isDynamic) tokens.nothingRed else tokens.surfaceElevated,
+                    color = if (isAlpha) tokens.nothingRed else tokens.surfaceElevated,
                     border = BorderStroke(
                         1.dp,
-                        if (isDynamic) tokens.nothingRed else tokens.hairlineStrong.copy(alpha = 0.45f)
+                        if (isAlpha) tokens.nothingRed else tokens.hairlineStrong.copy(alpha = 0.45f)
                     ),
                     modifier = Modifier.testTag("ludo_active_ruleset_badge")
                 ) {
                     Text(
-                        text = normRules.ruleset.shortLabel.uppercase(),
+                        text = normRules.modeBadgeText.uppercase(),
                         style = androidx.compose.ui.text.TextStyle(
                             fontFamily = com.example.ui.theme.GeistMonoFontFamily,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 0.5.sp,
-                            color = if (isDynamic) androidx.compose.ui.graphics.Color.White else tokens.inkPrimary,
+                            color = if (isAlpha) androidx.compose.ui.graphics.Color.White else tokens.inkPrimary,
                             fontFeatureSettings = "tnum"
                         ),
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
             }
-            Surface(
-                onClick = {
-                    FeedbackManager.playUiTap()
-                    expanded = !expanded
-                },
-                shape = RoundedCornerShape(50),
-                color = colors.surfaceElevated,
-                modifier = Modifier
-                    .height(32.dp)
-                    .testTag("ludo_house_rules_expand")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = if (expanded) "HIDE ▲" else "CUSTOMIZE ▼",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = com.example.ui.theme.GeistMonoFontFamily,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = colors.primary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                )
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        showModeRulesSheet = true
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, tokens.hairline),
+                    modifier = Modifier
+                        .heightIn(min = 32.dp)
+                        .testTag("ludo_mode_rules_button")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = "Mode rules and descriptions",
+                            tint = tokens.inkPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "RULES",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
+                            ),
+                            color = tokens.inkPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        expanded = !expanded
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = colors.surfaceElevated,
+                    modifier = Modifier
+                        .heightIn(min = 32.dp)
+                        .testTag("ludo_house_rules_expand")
+                ) {
+                    Text(
+                        text = if (expanded) "HIDE ▲" else "TUNE ▼",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        ),
+                        color = colors.primary,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
 
-        // Primary Ruleset Pills: DYNAMIC ARENA (default) | PURE CLASSIC
+        // Primary 2-Path Mode Selector: CLASSICAL LUDO (default) | ALPHA LUDO
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ArenaRuleset.entries.forEach { mode ->
-                val selected = normRules.ruleset == mode
-                val isModeDynamic = mode == ArenaRuleset.DYNAMIC_ARENA
+            LudoMode.entries.forEach { mode ->
+                val selected = normRules.mode == mode
+                val isModeAlpha = mode == LudoMode.ALPHA
                 Surface(
                     onClick = {
                         FeedbackManager.playUiTap()
-                        val updated = if (isModeDynamic) {
-                            normRules.dynamicArenaDefault()
+                        val updated = if (isModeAlpha) {
+                            LudoRulesConfig.alphaWithSubtype(activeSubtype, maxPlayers)
+                                .copy(colorblindShapes = normRules.colorblindShapes)
                         } else {
-                            normRules.pureClassic()
+                            normRules.pureClassic().normalized(maxPlayers)
                         }
-                        onRulesChanged(updated.normalized(maxPlayers))
+                        onRulesChanged(updated)
                     },
                     shape = RoundedCornerShape(14.dp),
                     color = when {
-                        selected && isModeDynamic -> tokens.nothingRed
+                        selected && isModeAlpha -> tokens.nothingRed
                         selected -> tokens.inkPrimary
                         else -> tokens.surfaceCard
                     },
                     border = BorderStroke(
                         width = if (selected) 1.5.dp else 1.dp,
                         color = when {
-                            selected && isModeDynamic -> tokens.nothingRed
+                            selected && isModeAlpha -> tokens.nothingRed
                             selected -> tokens.inkPrimary
                             else -> tokens.hairline
                         }
                     ),
                     modifier = Modifier
                         .weight(1f)
-                        .height(50.dp)
-                        .testTag("ludo_ruleset_${mode.wire.lowercase()}")
+                        .heightIn(min = 52.dp)
+                        .testTag("ludo_mode_path_${mode.wire.lowercase()}")
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -445,97 +494,106 @@ fun LudoHouseRulesPanel(
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 0.5.sp,
                                 color = if (selected) {
-                                    if (isModeDynamic) androidx.compose.ui.graphics.Color.White else tokens.surfaceCard
+                                    if (isModeAlpha) androidx.compose.ui.graphics.Color.White else tokens.surfaceCard
                                 } else tokens.inkPrimary,
                                 fontFeatureSettings = "tnum"
                             ),
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (isModeDynamic) "Fast start • Cards • Hot" else "Classic 18-die shoe",
+                            text = mode.tagline,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (selected) {
-                                (if (isModeDynamic) androidx.compose.ui.graphics.Color.White else tokens.surfaceCard).copy(alpha = 0.85f)
+                                (if (isModeAlpha) androidx.compose.ui.graphics.Color.White else tokens.surfaceCard).copy(alpha = 0.85f)
                             } else tokens.inkSecondary,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
                 }
             }
         }
 
-        // Compact Toggle Chips: Starter Piece | Hot Tiles | Auto-Move 1 Legal
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            RuleCompactChip(
-                label = "Starter Piece",
-                selected = normRules.instantStarterPiece,
-                enabled = isDynamic,
-                onClick = { onRulesChanged(normRules.copy(instantStarterPiece = !normRules.instantStarterPiece)) },
+        // Alpha Ludo Subtypes (shown cleanly ONLY when Alpha Ludo is selected)
+        if (isAlpha) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .testTag("ludo_toggle_starter_piece")
-            )
-            RuleCompactChip(
-                label = "Hot Tiles",
-                selected = normRules.hotTilesEnabled,
-                enabled = isDynamic,
-                onClick = { onRulesChanged(normRules.copy(hotTilesEnabled = !normRules.hotTilesEnabled)) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("ludo_toggle_hot_tiles")
-            )
-            RuleCompactChip(
-                label = "Auto-Move 1",
-                selected = normRules.autoMoveSingleLegal,
-                enabled = true,
-                onClick = { onRulesChanged(normRules.copy(autoMoveSingleLegal = !normRules.autoMoveSingleLegal)) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("ludo_toggle_auto_move")
-            )
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("ludo_alpha_subtypes_row"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                LudoAlphaSubtype.entries.forEach { subtype ->
+                    val isSelected = activeSubtype == subtype
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            val nextMax = if (subtype == LudoAlphaSubtype.TEAM_2V2) 4 else maxPlayers
+                            val updated = LudoRulesConfig.alphaWithSubtype(subtype, nextMax)
+                                .copy(colorblindShapes = normRules.colorblindShapes)
+                            onRulesChanged(updated)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) tokens.nothingRed.copy(alpha = 0.14f) else colors.surfaceElevated,
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) tokens.nothingRed else tokens.hairline
+                        ),
+                        modifier = Modifier
+                            .widthIn(min = 84.dp)
+                            .heightIn(min = 48.dp)
+                            .testTag("ludo_alpha_subtype_${subtype.wire.lowercase()}")
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = subtype.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (isSelected) tokens.nothingRed else colors.textPrimary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = subtype.shortBadge,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = com.example.ui.theme.GeistMonoFontFamily,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = if (isSelected) tokens.nothingRed.copy(alpha = 0.85f) else colors.textSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        // 1-Tap Presets (horizontally scrollable so 5 presets stay crisp on 360dp phones)
-        Row(
+        // Inline Gameplay Description Card for the currently selected Mode / Alpha Subtype
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = colors.surfaceElevated,
+            border = BorderStroke(1.dp, if (isAlpha) tokens.nothingRed.copy(alpha = 0.30f) else tokens.hairline),
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .testTag("ludo_mode_description_card")
         ) {
-            LudoRulesPreset.entries.forEach { preset ->
-                val isSelected = activePreset == preset
-                Surface(
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        onPresetSelected(preset)
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isSelected) colors.primaryContainer else colors.surfaceElevated,
-                    border = if (isSelected) BorderStroke(1.5.dp, colors.primary) else BorderStroke(1.dp, tokens.hairline),
-                    modifier = Modifier
-                        .widthIn(min = 82.dp)
-                        .height(44.dp)
-                        .testTag("ludo_preset_${preset.wire}")
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
-                        Text(
-                            text = preset.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = com.example.ui.theme.GeistMonoFontFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = if (isSelected) colors.primary else colors.textPrimary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
+            Text(
+                text = if (isAlpha) activeSubtype.description else LudoMode.CLASSICAL.description,
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
+                color = colors.textSecondary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+            )
         }
 
+        // Summary chips row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -561,6 +619,15 @@ fun LudoHouseRulesPanel(
                 }
             }
         }
+
+        if (showModeRulesSheet) {
+            LudoModeRulesSheet(
+                activeRules = normRules,
+                onDismiss = { showModeRulesSheet = false }
+            )
+        }
+
+        val isDynamic = isAlpha
 
         if (expanded) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

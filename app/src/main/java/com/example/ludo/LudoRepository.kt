@@ -296,7 +296,7 @@ class LudoRepository(
                     roomSeed = roomSeed,
                     roundNumber = 1,
                     hotTileGlobalIdx = -1,
-                    hotTileExpiresRound = ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS,
+                    hotTileExpiresRound = 0,
                     turnDurationMs = dynamicTurnMs
                 )
                 val hostInitialSteps = initialTokens[0] ?: List(normalizedRules.tokensPerPlayer) { LudoEngine.BASE_STEP }
@@ -560,7 +560,7 @@ class LudoRepository(
                 roomSeed = roomSeed,
                 roundNumber = 1,
                 hotTileGlobalIdx = -1,
-                hotTileExpiresRound = ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS,
+                hotTileExpiresRound = 0,
                 turnDurationMs = dynamicTurnMs
             )
 
@@ -701,7 +701,7 @@ class LudoRepository(
                 roomSeed = newSeed,
                 roundNumber = 1,
                 hotTileGlobalIdx = -1,
-                hotTileExpiresRound = ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS,
+                hotTileExpiresRound = 0,
                 turnDurationMs = dynamicTurnMs
             )
 
@@ -922,7 +922,6 @@ class LudoRepository(
             val isTrailing = preLeader != null && preLeader != seat
             var rollDrama = when {
                 effectiveDice == 6 && game.consecutiveSixes == 1 -> "DOUBLE 6! 🔥"
-                seatTokens.any { it == goal - 1 } -> "NEED EXACT 1!"
                 else -> ""
             }
             val nextTurnUid = resolveSeatUid(outcome.nextState.turnSeat, players)
@@ -1074,26 +1073,11 @@ class LudoRepository(
             }
             if (next.turnSeat <= skippingSeat) {
                 val nextRound = game.roundNumber + 1
-                next = next.copy(roundNumber = nextRound)
-                if (rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
-                    rules.hotTilesEnabled &&
-                    nextRound >= ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS &&
-                    nextRound % ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS == 0
-                ) {
-                    next = next.copy(
-                        hotTileGlobalIdx = LudoDiceRng.pickHotTileGlobalIdx(
-                            roomSeed = game.roomSeed.takeIf { it != 0L } ?: resolved.meta.roomSeed,
-                            roundNumber = nextRound,
-                            isSixPlayer = isSixPlayer,
-                            safeGlobalIndices = LudoEngine.safeGlobalIndices(isSixPlayer)
-                        ),
-                        hotTileExpiresRound = nextRound + ArenaBalanceConstants.LUDO_HOT_TILE_INTERVAL_ROUNDS,
-                        dramaBanner = "HOT TILE! +1",
-                        dramaBannerSeq = next.dramaBannerSeq + 1L
-                    )
-                } else if (next.hotTileGlobalIdx >= 0 && nextRound >= next.hotTileExpiresRound) {
-                    next = next.copy(hotTileGlobalIdx = -1)
-                }
+                next = next.copy(
+                    roundNumber = nextRound,
+                    hotTileGlobalIdx = -1,
+                    hotTileExpiresRound = 0
+                )
             }
 
             val nextWithUid = next.copy(
@@ -2106,7 +2090,8 @@ class LudoRepository(
                 photoUrl = (child.child("photoUrl").value as? String).orEmpty(),
                 seat = seat,
                 status = statusVal,
-                removedByHost = removed
+                removedByHost = removed,
+                joinedAt = (child.child("joinedAt").value as? Number)?.toLong() ?: 0L
             )
         }
         return out
@@ -2875,7 +2860,7 @@ class LudoRepository(
             val game = resolved.game
             val rules = resolved.meta.effectiveRules
             val isSixPlayer = resolved.isSixPlayerBoard
-            if (rules.ruleset != ArenaRuleset.DYNAMIC_ARENA || !rules.momentumCardsEnabled) {
+            if (!rules.isTwinsEnabled) {
                 return Result.success(null)
             }
             if (game.phase != LudoGamePhase.ROLL || game.turnSeat != seat || game.usedCardThisTurn || game.pendingTwinDice.isNotEmpty()) {
@@ -2960,6 +2945,9 @@ class LudoRepository(
             val isSixPlayer = resolved.isSixPlayerBoard
             val rules = resolved.meta.effectiveRules
             val goal = LudoEngine.homeStep(isSixPlayer)
+            if (!rules.isTwinsEnabled) {
+                return Result.success(null)
+            }
             if (game.phase != LudoGamePhase.ROLL || game.turnSeat != seat || chosenDie !in game.pendingTwinDice) {
                 return Result.success(null)
             }
@@ -3523,7 +3511,8 @@ class LudoRepository(
                 lastSeen = child.childLong("lastSeen", 0L),
                 status = child.childString("status", "ACTIVE").ifBlank { "ACTIVE" },
                 removedByHost = child.childBoolean("removedByHost", false),
-                missedTurns = child.childInt("missedTurns", 0)
+                missedTurns = child.childInt("missedTurns", 0),
+                joinedAt = child.childLong("joinedAt", 0L)
             )
         }
         return out

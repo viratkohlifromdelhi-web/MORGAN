@@ -169,7 +169,8 @@ data class LudoPlayer(
     val lastSeen: Long = 0L,
     val status: String = "ACTIVE",
     val removedByHost: Boolean = false,
-    val missedTurns: Int = 0
+    val missedTurns: Int = 0,
+    val joinedAt: Long = 0L
 ) {
     val seatEnum: LudoSeat get() = LudoSeat.fromIndex(seat)
     val isLeft: Boolean

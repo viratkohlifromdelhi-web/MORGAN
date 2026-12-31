@@ -148,7 +148,7 @@ data class WaitingRoomChatMessage(
     val timestamp: Long = 0L
 )
 
-private val WAITING_QUICK_CHIPS = listOf(
+internal val WAITING_QUICK_CHIPS = listOf(
     "Ready! 👋",
     "Wait 1 min ⏳",
     "Start! 🚀",
@@ -1210,7 +1210,7 @@ fun GameWaitingRoomView(
 }
 
 @Composable
-private fun WaitingRoomChatBubble(
+internal fun WaitingRoomChatBubble(
     msg: WaitingRoomChatMessage,
     isMine: Boolean,
     senderColor: Color,

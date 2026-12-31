@@ -756,18 +756,12 @@ fun HexLudoBoardCanvas(
                                 matchedId = resolution.tokenId
                                 matchedDist = resolution.distancePx
                                 lastEmptyTapElapsedMs = 0L
-                                if (latestTwoTapConfirm && latestPreviewTokenIdx != resolution.tokenId) {
-                                    GameHaptics.onLineOrMove(latestView)
-                                    ambiguousTokens = emptyList()
-                                    previewTokenIdx = resolution.tokenId
-                                    ignoreReason = "two_tap_preview"
-                                } else {
-                                    previewTokenIdx = null
-                                    ambiguousTokens = emptyList()
-                                    GameHaptics.onLineOrMove(latestView)
-                                    latestOnTokenTapped(resolution.tokenId)
-                                    dispatched = true
-                                }
+                                // Item 8: 2-tap confirm removed — unconditional instant 1-tap move
+                                previewTokenIdx = null
+                                ambiguousTokens = emptyList()
+                                GameHaptics.onLineOrMove(latestView)
+                                latestOnTokenTapped(resolution.tokenId)
+                                dispatched = true
                             }
                             is LudoTapResolution.Ambiguous -> {
                                 lastEmptyTapElapsedMs = 0L
@@ -897,27 +891,7 @@ fun HexLudoBoardCanvas(
                     }
             ) {
                 val pulseNow = pulseProgressState.value
-                // Sudden Heat Hot Tile golden ring for 5-6P hex arena
-                val hotIdx = game.hotTileGlobalIdx
-                if (rules.ruleset == ArenaRuleset.DYNAMIC_ARENA &&
-                    rules.hotTilesEnabled &&
-                    hotIdx in 0 until LudoEngine.SIX_OUTER_LOOP_SIZE &&
-                    game.phase != LudoGamePhase.FINISHED
-                ) {
-                    val hotCenter = geometry.outerTileCenter(hotIdx)
-                    val hotR = geometry.colW * (0.50f + 0.08f * pulseNow)
-                    drawCircle(
-                        color = Color(0xFFF59E0B).copy(alpha = 0.20f + 0.16f * pulseNow),
-                        radius = hotR,
-                        center = hotCenter
-                    )
-                    drawCircle(
-                        color = Color(0xFFFFD54F).copy(alpha = 0.80f + 0.20f * pulseNow),
-                        radius = hotR,
-                        center = hotCenter,
-                        style = Stroke(width = (geometry.colW * 0.10f).coerceAtLeast(2.2f))
-                    )
-                }
+                // Hot Tile +1 golden ring removed completely (Item 5)
                 drawHexValidLandingGuides(
                     geom = geometry,
                     game = game,
@@ -1557,20 +1531,19 @@ private fun DrawScope.drawHexValidLandingGuides(
         val r = geom.colW * (if (isPreview) 0.50f + 0.09f * pulse else 0.42f + 0.08f * pulse)
         val isCut = hint?.isCapture == true
         val isBounty = hint?.isBounty == true
-        val isHot = hint?.isHotTile == true
         val isHome = hint?.isHome == true
         val isSafe = hint?.isSafe == true
         val isHunted = hint?.isHunted == true
         val fillCol = when {
             isCut -> Color(0xFFD71921)
-            isHot || isHome -> Color(0xFFF59E0B)
+            isHome -> Color(0xFFF59E0B)
             isSafe -> Color(0xFFFFD166)
             isPreview -> Color(0xFFD71921)
             else -> seatPal.primary
         }
         val ringCol = when {
             isCut -> Color(0xFFD71921)
-            isHot || isHome || isSafe -> Color(0xFFFFE57F)
+            isHome || isSafe -> Color(0xFFFFE57F)
             isPreview -> Color.White
             else -> Color(0xFFFFE57F).copy(alpha = 0.85f)
         }

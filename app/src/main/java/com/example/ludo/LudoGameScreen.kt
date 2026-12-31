@@ -70,6 +70,7 @@ import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
@@ -114,6 +115,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -213,17 +215,22 @@ internal object LudoControlPrefs {
     fun ensureLoaded(context: Context) {
         if (initialized) return
         val sp = context.applicationContext.getSharedPreferences(LUDO_CONTROL_PREFS, Context.MODE_PRIVATE)
-        _twoTapConfirm.value = sp.getBoolean(KEY_TWO_TAP_CONFIRM, false)
+        // Item 8: 2-tap confirm removed — clear any legacy persisted toggle and enforce instant 1-tap play
+        if (sp.contains(KEY_TWO_TAP_CONFIRM)) {
+            sp.edit().remove(KEY_TWO_TAP_CONFIRM).apply()
+        }
+        _twoTapConfirm.value = false
         initialized = true
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun setTwoTapConfirm(context: Context, enabled: Boolean) {
         initialized = true
-        _twoTapConfirm.value = enabled
+        _twoTapConfirm.value = false
         context.applicationContext
             .getSharedPreferences(LUDO_CONTROL_PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_TWO_TAP_CONFIRM, enabled)
+            .remove(KEY_TWO_TAP_CONFIRM)
             .apply()
     }
 }
@@ -387,8 +394,8 @@ fun LudoGameScreen(
     val activeSoundboardEvent by (activeSoundboardEventFlow ?: emptySoundboardFlow).collectAsStateWithLifecycle()
     var showLeaveConfirm by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
+    var showModeRulesSheet by remember { mutableStateOf(false) }
     var showHostPlayersDialog by remember { mutableStateOf(false) }
-    var showDiceFairnessSheet by remember { mutableStateOf(false) }
     var pendingRemovePlayer by remember { mutableStateOf<LudoPlayer?>(null) }
     var activeReplyTarget by remember { mutableStateOf<LudoChatMessage?>(null) }
     var activeDramaBanner by remember(boardState.activeRoomCode) { mutableStateOf<String?>(null) }
@@ -879,7 +886,6 @@ fun LudoGameScreen(
         showVoiceControlSheet = false
         selectedPlayerForAction = null
         showThemePicker = false
-        showDiceFairnessSheet = false
     }
 
     LaunchedEffect(diceRoomKey, game.dramaBannerSeq, game.dramaBanner) {
@@ -1024,26 +1030,14 @@ fun LudoGameScreen(
                         isLocalTestMode,
                         showAdminTopTrigger,
                         isRoomHost,
-                        isMatchFinished,
-                        twoTapConfirm
+                        isMatchFinished
                     ) {
                         buildList {
-                            add(
-                                GameOverflowAction(
-                                    id = "two_tap_confirm",
-                                    label = "2-Tap Move Confirm",
-                                    icon = Icons.Rounded.TouchApp,
-                                    trailingText = if (twoTapConfirm) "ON" else "OFF",
-                                    onClick = {
-                                        LudoControlPrefs.setTwoTapConfirm(context, !twoTapConfirm)
-                                    }
-                                )
-                            )
                             if (isRoomHost && !isMatchFinished) {
                                 add(
                                     GameOverflowAction(
                                         id = "manage_players",
-                                        label = "Manage Players (Host)",
+                                        label = "Manage Players",
                                         icon = Icons.Rounded.Groups,
                                         onClick = {
                                             dismissAllLudoSheets()
@@ -1066,7 +1060,7 @@ fun LudoGameScreen(
                                 add(
                                     GameOverflowAction(
                                         id = "restart_solo",
-                                        label = "Restart Solo Match",
+                                        label = "Restart Match",
                                         icon = Icons.Rounded.Refresh,
                                         onClick = onRestartLocalMatch
                                     )
@@ -1075,7 +1069,7 @@ fun LudoGameScreen(
                             add(
                                 GameOverflowAction(
                                     id = "minimize_to_chats",
-                                    label = "Minimize to Chats",
+                                    label = "Minimize",
                                     icon = Icons.AutoMirrored.Rounded.Reply,
                                     onClick = onMinimizeToChats
                                 )
@@ -1123,12 +1117,6 @@ fun LudoGameScreen(
                             onLeaveMatch = handleRequestLeave,
                             applyCutoutPadding = false,
                             modifier = Modifier.weight(1f)
-                        )
-                        LudoTopBarDiceStatsButton(
-                            onClick = {
-                                dismissAllLudoSheets()
-                                showDiceFairnessSheet = true
-                            }
                         )
                     }
                     if (boardState.isSixPlayerBoard) {
@@ -1320,26 +1308,14 @@ fun LudoGameScreen(
                 isLocalTestMode,
                 showAdminTopTrigger,
                 isRoomHost,
-                isMatchFinished,
-                twoTapConfirm
+                isMatchFinished
             ) {
                 buildList {
-                    add(
-                        GameOverflowAction(
-                            id = "two_tap_confirm",
-                            label = "2-Tap Move Confirm",
-                            icon = Icons.Rounded.TouchApp,
-                            trailingText = if (twoTapConfirm) "ON" else "OFF",
-                            onClick = {
-                                LudoControlPrefs.setTwoTapConfirm(context, !twoTapConfirm)
-                            }
-                        )
-                    )
                     if (isRoomHost && !isMatchFinished) {
                         add(
                             GameOverflowAction(
                                 id = "manage_players",
-                                label = "Manage Players (Host)",
+                                label = "Manage Players",
                                 icon = Icons.Rounded.Groups,
                                 onClick = {
                                     dismissAllLudoSheets()
@@ -1362,7 +1338,7 @@ fun LudoGameScreen(
                         add(
                             GameOverflowAction(
                                 id = "restart_solo",
-                                label = "Restart Solo Match",
+                                label = "Restart Match",
                                 icon = Icons.Rounded.Refresh,
                                 onClick = onRestartLocalMatch
                             )
@@ -1370,8 +1346,19 @@ fun LudoGameScreen(
                     }
                     add(
                         GameOverflowAction(
+                            id = "mode_rules",
+                            label = "Mode Rules",
+                            icon = Icons.Rounded.Info,
+                            onClick = {
+                                dismissAllLudoSheets()
+                                showModeRulesSheet = true
+                            }
+                        )
+                    )
+                    add(
+                        GameOverflowAction(
                             id = "minimize_to_chats",
-                            label = "Minimize to Chats",
+                            label = "Minimize",
                             icon = Icons.AutoMirrored.Rounded.Reply,
                             onClick = onMinimizeToChats
                         )
@@ -1427,13 +1414,6 @@ fun LudoGameScreen(
                         onLeaveMatch = handleRequestLeave,
                         applyCutoutPadding = false,
                         modifier = Modifier.weight(1f)
-                    )
-                    LudoTopBarDiceStatsButton(
-                        onClick = {
-                            dismissAllLudoSheets()
-                            if (isChatExpandedNow) onToggleChatExpanded()
-                            showDiceFairnessSheet = true
-                        }
                     )
                 }
 
@@ -1627,26 +1607,14 @@ fun LudoGameScreen(
                         isLocalTestMode,
                         showAdminTopTrigger,
                         isRoomHost,
-                        isMatchFinished,
-                        twoTapConfirm
+                        isMatchFinished
                     ) {
                         buildList {
-                            add(
-                                GameOverflowAction(
-                                    id = "two_tap_confirm",
-                                    label = "2-Tap Move Confirm",
-                                    icon = Icons.Rounded.TouchApp,
-                                    trailingText = if (twoTapConfirm) "ON" else "OFF",
-                                    onClick = {
-                                        LudoControlPrefs.setTwoTapConfirm(context, !twoTapConfirm)
-                                    }
-                                )
-                            )
                             if (isRoomHost && !isMatchFinished) {
                                 add(
                                     GameOverflowAction(
                                         id = "manage_players",
-                                        label = "Manage Players (Host)",
+                                        label = "Manage Players",
                                         icon = Icons.Rounded.Groups,
                                         onClick = {
                                             dismissAllLudoSheets()
@@ -1669,7 +1637,7 @@ fun LudoGameScreen(
                                 add(
                                     GameOverflowAction(
                                         id = "restart_solo",
-                                        label = "Restart Solo Match",
+                                        label = "Restart Match",
                                         icon = Icons.Rounded.Refresh,
                                         onClick = onRestartLocalMatch
                                     )
@@ -1677,8 +1645,19 @@ fun LudoGameScreen(
                             }
                             add(
                                 GameOverflowAction(
+                                    id = "mode_rules",
+                                    label = "Mode Rules",
+                                    icon = Icons.Rounded.Info,
+                                    onClick = {
+                                        dismissAllLudoSheets()
+                                        showModeRulesSheet = true
+                                    }
+                                )
+                            )
+                            add(
+                                GameOverflowAction(
                                     id = "minimize_to_chats",
-                                    label = "Minimize to Chats",
+                                    label = "Minimize",
                                     icon = Icons.AutoMirrored.Rounded.Reply,
                                     onClick = onMinimizeToChats
                                 )
@@ -1733,13 +1712,6 @@ fun LudoGameScreen(
                             onLeaveMatch = handleRequestLeave,
                             applyCutoutPadding = false,
                             modifier = Modifier.weight(1f)
-                        )
-                        LudoTopBarDiceStatsButton(
-                            onClick = {
-                                dismissAllLudoSheets()
-                                if (isChatExpandedNow) onToggleChatExpanded()
-                                showDiceFairnessSheet = true
-                            }
                         )
                     }
                 },
@@ -1903,7 +1875,7 @@ fun LudoGameScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
-                            .padding(horizontal = 3.dp)
+                            .padding(horizontal = 2.dp)
                     )
                 }
             }
@@ -2059,6 +2031,13 @@ fun LudoGameScreen(
                     LudoBoardThemePrefs.setTheme(picked)
                 },
                 onDismiss = { showThemePicker = false }
+            )
+        }
+
+        if (showModeRulesSheet) {
+            LudoModeRulesSheet(
+                activeRules = activeRules,
+                onDismiss = { showModeRulesSheet = false }
             )
         }
 
@@ -2281,32 +2260,6 @@ fun LudoGameScreen(
                     Text(stringResource(R.string.profile_reauth_cancel))
                 }
             }
-        )
-    }
-
-    if (showDiceFairnessSheet) {
-        val fairnessPlayers = remember(boardState.orderedPlayers, boardTheme) {
-            boardState.orderedPlayers.map { p ->
-                com.example.games.DiceFairnessPlayerItem(
-                    uid = p.uid,
-                    name = p.displayName.ifBlank { p.handle },
-                    accentColor = boardTheme.seatPalette(p.seat).primary
-                )
-            }
-        }
-        val totalCuts = remember(game.captures) { game.captures.values.sum() }
-        val totalBounties = remember(game.bountyCuts) { game.bountyCuts.values.sum() }
-        val totalPowers = remember(game.powersUsed) { game.powersUsed.values.sum() }
-        com.example.games.DiceFairnessLogSheet(
-            gameLabel = if (boardState.isSixPlayerBoard) "LUDO 6P" else "LUDO",
-            ruleset = activeRules.ruleset,
-            rollHistory = game.rollHistory,
-            players = fairnessPlayers,
-            cutsMade = totalCuts,
-            bountyCuts = totalBounties,
-            powersUsed = totalPowers,
-            isSnakes = false,
-            onDismiss = { showDiceFairnessSheet = false }
         )
     }
 }
@@ -2548,14 +2501,27 @@ private fun LudoArenaContent(
     val roomKey = remember(boardState.activeRoomCode, game.matchId) {
         "${boardState.activeRoomCode.orEmpty()}_${game.matchId}"
     }
-    val latestTimerFraction by rememberUpdatedState(boardState.turnRemainingFraction)
-    val timerFractionProvider = remember { { latestTimerFraction } }
+    val activeTurnDurationMs = if (game.turnDurationMs > 0L) game.turnDurationMs else LudoEngine.TURN_DURATION_MS
+    val effectiveTurnTimerKey = boardState.turnTimerKey.ifBlank {
+        LudoTurnTimerMath.buildTurnKey(game.matchId, game.turnSeat, game.phase, game.turnStartedAt, game.seq)
+    }
+    val liveTurnTimer = rememberLudoLiveTurnTimer(
+        turnKey = effectiveTurnTimerKey,
+        initialRemainingMs = boardState.turnRemainingMs,
+        durationMs = activeTurnDurationMs,
+        isActive = !isMatchFinished && boardState.meta?.status == LudoRoomStatus.PLAYING
+    )
+    val timerFractionProvider = remember(liveTurnTimer) { { liveTurnTimer.progressState.value } }
+    val timerSecondsProvider = remember(liveTurnTimer) { { liveTurnTimer.wholeSecondsState.value } }
+    val timerLowThreshold = liveTurnTimer.lowTimeThresholdFraction
     val topLeftSeatIdx = LudoEngine.visualCornerToCanonicalSeat(1, mySeatCorner)
     val topRightSeatIdx = LudoEngine.visualCornerToCanonicalSeat(2, mySeatCorner)
     val bottomLeftSeatIdx = LudoEngine.visualCornerToCanonicalSeat(0, mySeatCorner)
     val bottomRightSeatIdx = LudoEngine.visualCornerToCanonicalSeat(3, mySeatCorner)
     val localUid = mySeat?.let { boardState.playerBySeat(it)?.uid }.orEmpty()
-    val localCard = LudoTacticalCard.fromWire(game.readyCard[localUid])
+    val rawLocalCard = LudoTacticalCard.fromWire(game.readyCard[localUid])
+    val localCard = rawLocalCard?.takeIf { it != LudoTacticalCard.TWIN_DICE || effectiveRules.isTwinsEnabled }
+    val showTwinDiceWell = effectiveRules.isTwinsEnabled && mySeat != null && game.turnSeat == mySeat && !isMatchFinished && game.pendingTwinDice.size == 2
     val isLocalTurn = mySeat != null && game.turnSeat == mySeat && !isMatchFinished
     val localInEndgame = mySeat != null && LudoEngine.isInEndgame(game.tokens, mySeat, isSixPlayer = false)
     val localHasYardToken = mySeat != null && game.tokensForSeat(mySeat).any { it == LudoEngine.BASE_STEP }
@@ -2716,6 +2682,8 @@ private fun LudoArenaContent(
                 rollCallout = rollCalloutBySeat[topLeftSeatIdx],
                 timerFractionProvider = timerFractionProvider,
                 timerSeconds = boardState.turnRemainingSeconds,
+                timerSecondsProvider = timerSecondsProvider,
+                timerLowThreshold = timerLowThreshold,
                 finishRank = game.finishOrder.indexOf(topLeftSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[topLeftSeatIdx],
                 alignEnd = false,
@@ -2763,6 +2731,8 @@ private fun LudoArenaContent(
                 rollCallout = rollCalloutBySeat[topRightSeatIdx],
                 timerFractionProvider = timerFractionProvider,
                 timerSeconds = boardState.turnRemainingSeconds,
+                timerSecondsProvider = timerSecondsProvider,
+                timerLowThreshold = timerLowThreshold,
                 finishRank = game.finishOrder.indexOf(topRightSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[topRightSeatIdx],
                 alignEnd = true,
@@ -2814,8 +2784,8 @@ private fun LudoArenaContent(
             )
         }
 
-        // Compact Tactical Card Action Pill / TwinDiceWell right above bottom player row when active
-        if ((localCard != null && !localInEndgame) || (isLocalTurn && game.pendingTwinDice.size == 2)) {
+        // Compact Tactical Card Action Pill / TwinDiceWell (TwinDiceWell strictly restricted to Alpha -> Twins)
+        if ((localCard != null && !localInEndgame) || showTwinDiceWell) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2824,7 +2794,7 @@ private fun LudoArenaContent(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isLocalTurn && game.pendingTwinDice.size == 2 && mySeat != null) {
+                if (showTwinDiceWell && mySeat != null) {
                     val disabled = game.pendingTwinDice.indices.filter { idx ->
                         val dieVal = game.pendingTwinDice[idx]
                         game.tokensForSeat(mySeat).none { st ->
@@ -2904,6 +2874,8 @@ private fun LudoArenaContent(
                 rollCallout = rollCalloutBySeat[bottomLeftSeatIdx],
                 timerFractionProvider = timerFractionProvider,
                 timerSeconds = boardState.turnRemainingSeconds,
+                timerSecondsProvider = timerSecondsProvider,
+                timerLowThreshold = timerLowThreshold,
                 finishRank = game.finishOrder.indexOf(bottomLeftSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[bottomLeftSeatIdx],
                 alignEnd = false,
@@ -2949,6 +2921,8 @@ private fun LudoArenaContent(
                 rollCallout = rollCalloutBySeat[bottomRightSeatIdx],
                 timerFractionProvider = timerFractionProvider,
                 timerSeconds = boardState.turnRemainingSeconds,
+                timerSecondsProvider = timerSecondsProvider,
+                timerLowThreshold = timerLowThreshold,
                 finishRank = game.finishOrder.indexOf(bottomRightSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[bottomRightSeatIdx],
                 alignEnd = true,
@@ -3220,29 +3194,35 @@ private fun TurnTimerBar(
     isActiveTurn: Boolean,
     seatColor: Color,
     progressProvider: () -> Float,
+    lowTimeThreshold: Float = LudoTurnTimerMath.LOW_TIME_WARNING_FRACTION,
     modifier: Modifier = Modifier
 ) {
     if (!isActiveTurn) return
-    Canvas(
+    val colors = MorganTheme.colors
+    val trackColor = if (colors.isNothing && !colors.isDark) {
+        colors.textPrimary.copy(alpha = 0.10f)
+    } else {
+        Color.White.copy(alpha = 0.10f)
+    }
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
             .height(3.dp)
+            .clip(CircleShape)
+            .background(trackColor)
     ) {
-        val frac = progressProvider().coerceIn(0f, 1f)
-        val r = size.height * 0.5f
-        val cr = CornerRadius(r, r)
-        drawRoundRect(
-            color = Color.White.copy(alpha = 0.08f),
-            cornerRadius = cr
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = progressProvider().coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
+                .background(
+                    color = if (progressProvider() <= lowTimeThreshold) Color(0xFFD71921) else seatColor
+                )
         )
-        if (frac > 0.005f) {
-            drawRoundRect(
-                color = if (frac < 0.28f) Color(0xFFFF4D6D) else seatColor,
-                size = Size(size.width * frac, size.height),
-                cornerRadius = cr
-            )
-        }
     }
 }
 
@@ -3252,6 +3232,7 @@ private fun TurnTimerRing(
     finishRank: Int?,
     isActiveTurn: Boolean,
     progressProvider: () -> Float,
+    lowTimeThreshold: Float = LudoTurnTimerMath.LOW_TIME_WARNING_FRACTION,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
@@ -3262,7 +3243,7 @@ private fun TurnTimerRing(
         )
         if (isActiveTurn) {
             val frac = progressProvider().coerceIn(0f, 1f)
-            val ringColor = if (frac < 0.28f) Color(0xFFFF3B5C) else seatColor
+            val ringColor = if (frac <= lowTimeThreshold) Color(0xFFD71921) else seatColor
             drawArc(
                 color = ringColor,
                 startAngle = -90f,
@@ -3334,6 +3315,8 @@ private fun PlayerCornerHudCard(
     rollCallout: LudoDiceCallout? = null,
     timerFractionProvider: () -> Float,
     timerSeconds: Int,
+    timerSecondsProvider: (() -> Int)? = null,
+    timerLowThreshold: Float = LudoTurnTimerMath.LOW_TIME_WARNING_FRACTION,
     finishRank: Int?,
     reactionBubble: LudoReactionBubble?,
     alignEnd: Boolean,
@@ -3438,6 +3421,7 @@ private fun PlayerCornerHudCard(
                             isMe = isMe,
                             isActiveTurn = isActiveTurn,
                             timerSeconds = timerSeconds,
+                            timerSecondsProvider = timerSecondsProvider,
                             finishRank = finishRank,
                             alignEnd = true,
                             isTypingInChat = isTypingInChat,
@@ -3450,6 +3434,7 @@ private fun PlayerCornerHudCard(
                             finishRank = finishRank,
                             isActiveTurn = isActiveTurn,
                             timerFractionProvider = timerFractionProvider,
+                            timerLowThreshold = timerLowThreshold,
                             isInVoice = isInVoice,
                             isVoiceMuted = isVoiceMuted,
                             momentumPercent = momentumPercent,
@@ -3462,6 +3447,7 @@ private fun PlayerCornerHudCard(
                             finishRank = finishRank,
                             isActiveTurn = isActiveTurn,
                             timerFractionProvider = timerFractionProvider,
+                            timerLowThreshold = timerLowThreshold,
                             isInVoice = isInVoice,
                             isVoiceMuted = isVoiceMuted,
                             momentumPercent = momentumPercent,
@@ -3476,6 +3462,7 @@ private fun PlayerCornerHudCard(
                             isMe = isMe,
                             isActiveTurn = isActiveTurn,
                             timerSeconds = timerSeconds,
+                            timerSecondsProvider = timerSecondsProvider,
                             finishRank = finishRank,
                             alignEnd = false,
                             isTypingInChat = isTypingInChat,
@@ -3502,6 +3489,7 @@ private fun PlayerCornerHudCard(
                     isActiveTurn = isActiveTurn,
                     seatColor = seatPal.primary,
                     progressProvider = timerFractionProvider,
+                    lowTimeThreshold = timerLowThreshold,
                     modifier = Modifier.align(Alignment.BottomStart)
                 )
             }
@@ -3766,6 +3754,7 @@ private fun PlayerAvatarWithTimerRing(
     finishRank: Int?,
     isActiveTurn: Boolean,
     timerFractionProvider: () -> Float,
+    timerLowThreshold: Float = LudoTurnTimerMath.LOW_TIME_WARNING_FRACTION,
     isInVoice: Boolean = false,
     isVoiceMuted: Boolean = false,
     momentumPercent: Int = 0,
@@ -3793,6 +3782,7 @@ private fun PlayerAvatarWithTimerRing(
             finishRank = finishRank,
             isActiveTurn = isActiveTurn,
             progressProvider = timerFractionProvider,
+            lowTimeThreshold = timerLowThreshold,
             modifier = Modifier.fillMaxSize()
         )
         // Leaf-isolated speaking volume halo pulse (zero recomposition of avatar on audio ticks!)
@@ -3882,6 +3872,7 @@ private fun PlayerHudMetaText(
     isMe: Boolean,
     isActiveTurn: Boolean,
     timerSeconds: Int,
+    timerSecondsProvider: (() -> Int)? = null,
     finishRank: Int?,
     alignEnd: Boolean,
     isTypingInChat: Boolean = false,
@@ -4024,12 +4015,17 @@ private fun PlayerHudMetaText(
                     }
                 }
                 isActiveTurn -> {
+                    val liveSeconds = timerSecondsProvider?.invoke() ?: timerSeconds
                     Text(
-                        text = "${timerSeconds}s",
+                        text = LudoTurnTimerMath.formatCompactSeconds(liveSeconds),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.ExtraBold
                         ).withTabularDigits(),
-                        color = if (timerSeconds <= 10) Color(0xFFFF4D6D) else seatColor,
+                        color = if (liveSeconds <= LudoTurnTimerMath.LOW_TIME_WARNING_SECONDS) {
+                            Color(0xFFD71921)
+                        } else {
+                            seatColor
+                        },
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.widthIn(min = 28.dp),

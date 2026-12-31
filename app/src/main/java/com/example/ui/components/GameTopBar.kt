@@ -189,7 +189,8 @@ fun GameTopBar(
         isOnDarkSurface -> nothingTokensFor(true).bgBase
         else -> nothingTokensFor(false).bgBase
     }
-    val menuBg = colors.surfaceElevated
+    val menuBg = if (isNothing) nothingTokens.surfaceGlass.copy(alpha = 0.96f) else colors.surfaceElevated
+    val menuBorder = if (isNothing) nothingTokens.hairline else colors.hairline.copy(alpha = 0.6f)
     val emeraldTint = if (isNothing) nothingTokens.monoSuccess else if (matchesThemePolarity) colors.success else if (isOnDarkSurface) Color(0xFF34D399) else Color(0xFF047857)
     val skyTint = if (isNothing) nothingTokens.inkPrimary else if (matchesThemePolarity) colors.secondary else if (isOnDarkSurface) Color(0xFF38BDF8) else Color(0xFF0369A1)
     val errorTint = if (isNothing) nothingTokens.nothingRed else if (matchesThemePolarity) colors.danger else if (isOnDarkSurface) Color(0xFFF87171) else Color(0xFFB91C1C)
@@ -534,7 +535,12 @@ fun GameTopBar(
                 onDismissRequest = { overflowExpanded = false },
                 containerColor = menuBg,
                 shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.testTag("game_top_bar_overflow_menu")
+                tonalElevation = 0.dp,
+                shadowElevation = 6.dp,
+                border = BorderStroke(0.9.dp, menuBorder),
+                modifier = Modifier
+                    .widthIn(min = 200.dp, max = 248.dp)
+                    .testTag("game_top_bar_overflow_menu")
             ) {
                 // Retain match mode / player count cleanly as a lightweight menu header
                 if (titleLabel.isNotBlank()) {
@@ -542,32 +548,26 @@ fun GameTopBar(
                         text = titleLabel,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.sp,
-                            letterSpacing = 0.6.sp
+                            fontSize = 10.5.sp,
+                            letterSpacing = 0.7.sp
                         ),
                         color = colors.textSecondary,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
                             .testTag("game_overflow_mode_header")
                     )
                     HorizontalDivider(
-                        color = colors.textPrimary.copy(alpha = 0.08f),
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        thickness = 0.7.dp,
+                        color = menuBorder.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(bottom = 2.dp)
                     )
                 }
 
-                // Always-available Voice Chat toggle right at the top of the overflow menu
+                // Always-available single-line Voice Chat toggle right at the top of the overflow menu
                 if (canUseVoice) {
-                    val voiceSubtitle = when {
-                        isVoiceConnecting -> "Connecting…"
-                        isInVoice && voiceState.isHostMutedMe -> "Connected • Host muted"
-                        isInVoice && voiceState.isMuted -> "Connected • Muted"
-                        isInVoice -> "Connected • $liveVoiceCount live"
-                        isMusicActive -> "Join while music plays"
-                        else -> "Tap to join room voice"
-                    }
                     val toggleVoiceAction: () -> Unit = {
                         if (!isVoiceConnecting) {
                             overflowExpanded = false
@@ -583,21 +583,20 @@ fun GameTopBar(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .widthIn(min = 228.dp)
-                            .heightIn(min = 52.dp)
+                            .heightIn(min = 48.dp)
                             .clickable(enabled = !isVoiceConnecting, onClick = toggleVoiceAction)
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
                             .testTag("game_overflow_voice_toggle"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Box(
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             if (isVoiceConnecting) {
                                 NothingMatrixLoader(
-                                    sizeDp = 18.dp,
+                                    sizeDp = 16.dp,
                                     tokens = nothingTokens.copy(
                                         dotMatrixActive = emeraldTint,
                                         dotMatrixInactive = emeraldTint.copy(alpha = 0.25f)
@@ -608,31 +607,21 @@ fun GameTopBar(
                                     imageVector = if (isInVoice) Icons.Rounded.Mic else Icons.Rounded.Headphones,
                                     contentDescription = null,
                                     tint = if (isInVoice) emeraldTint else colors.textPrimary,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
 
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = "Voice Chat",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
-                                color = colors.textPrimary,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = voiceSubtitle,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 11.sp,
-                                color = if (isInVoice) emeraldTint else colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = if (isInVoice) "Voice ($liveVoiceCount)" else "Voice Chat",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = if (isInVoice) emeraldTint else colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
 
                         NothingToggleSwitch(
                             checked = isInVoice,
@@ -640,7 +629,7 @@ fun GameTopBar(
                             enabled = !isVoiceConnecting,
                             useRedAccent = isNothing,
                             modifier = Modifier
-                                .scale(0.86f)
+                                .scale(0.82f)
                                 .testTag("game_overflow_voice_switch")
                         )
                     }
@@ -705,10 +694,13 @@ fun GameTopBar(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = if (voiceState.hideAllRemoteVideo) "Show All Video" else "Hide All Video (Save Data)",
+                                        text = if (voiceState.hideAllRemoteVideo) "Show Video" else "Hide Video",
                                         fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.5.sp,
-                                        color = colors.textPrimary
+                                        fontSize = 13.sp,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 },
                                 leadingIcon = {
@@ -811,10 +803,13 @@ fun GameTopBar(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = "Voice & DJ Controls",
+                                    text = "Voice Controls",
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.5.sp,
-                                    color = colors.textPrimary
+                                    fontSize = 13.sp,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             },
                             leadingIcon = {
@@ -822,7 +817,7 @@ fun GameTopBar(
                                     imageVector = Icons.Rounded.Tune,
                                     contentDescription = null,
                                     tint = skyTint,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             },
                             onClick = {
@@ -830,13 +825,16 @@ fun GameTopBar(
                                 FeedbackManager.playUiTap()
                                 onOpenVoiceSheet()
                             },
-                            modifier = Modifier.testTag("game_overflow_voice_controls")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("game_overflow_voice_controls")
                         )
                     }
 
                     HorizontalDivider(
-                        color = colors.textPrimary.copy(alpha = 0.08f),
-                        modifier = Modifier.padding(vertical = 4.dp)
+                        thickness = 0.7.dp,
+                        color = menuBorder.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(vertical = 2.dp)
                     )
                 }
 
@@ -844,13 +842,16 @@ fun GameTopBar(
                     text = {
                         Text(
                             text = if (screenRecState.isRecording) {
-                                "Stop Video Rec ($videoRecLabel)"
+                                "Stop Rec ($videoRecLabel)"
                             } else {
-                                "Record Call Video (Full Screen)"
+                                "Record Video"
                             },
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.5.sp,
-                            color = if (screenRecState.isRecording) errorTint else colors.textPrimary
+                            fontSize = 13.sp,
+                            color = if (screenRecState.isRecording) errorTint else colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     leadingIcon = {
@@ -858,7 +859,7 @@ fun GameTopBar(
                             imageVector = if (screenRecState.isRecording) Icons.Rounded.StopCircle else Icons.Rounded.Videocam,
                             contentDescription = null,
                             tint = if (screenRecState.isRecording) errorTint else skyTint,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     },
                     onClick = {
@@ -872,16 +873,21 @@ fun GameTopBar(
                             }
                         }
                     },
-                    modifier = Modifier.testTag("game_overflow_record_video")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("game_overflow_record_video")
                 )
 
                 DropdownMenuItem(
                     text = {
                         Text(
-                            text = "Room DJ / Music Vault",
+                            text = "Room DJ",
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.5.sp,
-                            color = colors.textPrimary
+                            fontSize = 13.sp,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     leadingIcon = {
@@ -889,7 +895,7 @@ fun GameTopBar(
                             imageVector = Icons.Rounded.MusicNote,
                             contentDescription = null,
                             tint = djPalette.accent,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     },
                     onClick = {
@@ -897,7 +903,9 @@ fun GameTopBar(
                         FeedbackManager.playUiTap()
                         onOpenRoomDj()
                     },
-                    modifier = Modifier.testTag("game_overflow_room_dj")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("game_overflow_room_dj")
                 )
 
                 if (onOpenTheme != null) {
@@ -906,8 +914,11 @@ fun GameTopBar(
                             Text(
                                 text = "Board Theme",
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.5.sp,
-                                color = colors.textPrimary
+                                fontSize = 13.sp,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = {
@@ -915,7 +926,7 @@ fun GameTopBar(
                                 imageVector = Icons.Rounded.Palette,
                                 contentDescription = null,
                                 tint = skyTint,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         },
                         onClick = {
@@ -923,7 +934,9 @@ fun GameTopBar(
                             FeedbackManager.playUiTap()
                             onOpenTheme()
                         },
-                        modifier = Modifier.testTag("game_overflow_theme")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("game_overflow_theme")
                     )
                 }
 
@@ -932,8 +945,11 @@ fun GameTopBar(
                         Text(
                             text = if (soundEnabled) "Sound FX · On" else "Sound FX · Off",
                             fontWeight = FontWeight.Medium,
-                            fontSize = 13.5.sp,
-                            color = colors.textPrimary
+                            fontSize = 13.sp,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     leadingIcon = {
@@ -941,7 +957,7 @@ fun GameTopBar(
                             imageVector = if (soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                             contentDescription = null,
                             tint = if (soundEnabled) emeraldTint else colors.textSecondary,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     },
                     onClick = {
@@ -949,7 +965,9 @@ fun GameTopBar(
                         FeedbackManager.playUiTap()
                         onToggleSound()
                     },
-                    modifier = Modifier.testTag("game_overflow_sound")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("game_overflow_sound")
                 )
 
                 DropdownMenuItem(
@@ -957,8 +975,11 @@ fun GameTopBar(
                         Text(
                             text = if (hapticsEnabled) "Haptics · On" else "Haptics · Off",
                             fontWeight = FontWeight.Medium,
-                            fontSize = 13.5.sp,
-                            color = colors.textPrimary
+                            fontSize = 13.sp,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     leadingIcon = {
@@ -966,7 +987,7 @@ fun GameTopBar(
                             imageVector = Icons.Rounded.Vibration,
                             contentDescription = null,
                             tint = if (hapticsEnabled) emeraldTint else colors.textSecondary,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     },
                     onClick = {
@@ -974,7 +995,9 @@ fun GameTopBar(
                         FeedbackManager.playUiTap()
                         onToggleHaptics()
                     },
-                    modifier = Modifier.testTag("game_overflow_haptics")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("game_overflow_haptics")
                 )
 
                 extraOverflowActions.forEach { action ->
@@ -987,15 +1010,21 @@ fun GameTopBar(
                                 Text(
                                     text = action.label,
                                     fontWeight = FontWeight.Medium,
-                                    fontSize = 13.5.sp,
-                                    color = action.tint ?: colors.textPrimary
+                                    fontSize = 13.sp,
+                                    color = action.tint ?: colors.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 if (!action.trailingText.isNullOrBlank()) {
                                     Text(
                                         text = action.trailingText,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 11.sp,
-                                        color = colors.textSecondary
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -1005,7 +1034,7 @@ fun GameTopBar(
                                 imageVector = action.icon,
                                 contentDescription = null,
                                 tint = action.tint ?: colors.textSecondary,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         },
                         onClick = {
@@ -1013,13 +1042,16 @@ fun GameTopBar(
                             FeedbackManager.playUiTap()
                             action.onClick()
                         },
-                        modifier = Modifier.testTag("game_overflow_${action.id}")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("game_overflow_${action.id}")
                     )
                 }
 
                 HorizontalDivider(
-                    color = colors.textPrimary.copy(alpha = 0.08f),
-                    modifier = Modifier.padding(vertical = 4.dp)
+                    thickness = 0.7.dp,
+                    color = menuBorder.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(vertical = 2.dp)
                 )
 
                 DropdownMenuItem(
@@ -1027,8 +1059,11 @@ fun GameTopBar(
                         Text(
                             text = "Leave Match",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                            color = errorTint
+                            fontSize = 13.sp,
+                            color = errorTint,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     leadingIcon = {
@@ -1036,7 +1071,7 @@ fun GameTopBar(
                             imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
                             contentDescription = null,
                             tint = errorTint,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     },
                     onClick = {
@@ -1044,7 +1079,9 @@ fun GameTopBar(
                         FeedbackManager.playUiTap()
                         onLeaveMatch()
                     },
-                    modifier = Modifier.testTag("game_overflow_leave")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("game_overflow_leave")
                 )
             }
         }

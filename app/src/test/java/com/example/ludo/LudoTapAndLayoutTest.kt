@@ -48,7 +48,7 @@ class LudoTapAndLayoutTest {
                 assertEquals("col mismatch for ($col,$row) rot=$rot", col, roundCol)
                 assertEquals("row mismatch for ($col,$row) rot=$rot", row, roundRow)
 
-                val (invU, invV) = LudoEngine.inverseTransformBoardPoint(sx / cell, sy / cell, steps)
+                val (invU, invV) = LudoBoardGeometry.screenToLogicalPoint(sx, sy, boardSizePx, steps)
                 assertEquals(col + 0.5f, invU, 1e-3f)
                 assertEquals(row + 0.5f, invV, 1e-3f)
             }
@@ -58,23 +58,26 @@ class LudoTapAndLayoutTest {
     @Test
     fun boardTileToScreenCenterMatchesExactOuterTile14_7RotationCoordinates() {
         val boardSizePx = 900f
-        val cell = boardSizePx / 15f // 60f
+        val unitPx = boardSizePx / 15f // 60f
+        val expectedEdge = LudoBoardGeometry.mapLogicalToVisualUnit(14.5f) * unitPx // 14.525 * 60 = 871.5f
+        val expectedMid = LudoBoardGeometry.mapLogicalToVisualUnit(7.5f) * unitPx   // 7.5 * 60 = 450.0f
+        val expectedOpp = LudoBoardGeometry.mapLogicalToVisualUnit(0.5f) * unitPx   // 0.475 * 60 = 28.5f
 
         val r0 = LudoEngine.boardTileToScreenCenter(14, 7, boardSizePx, 0)
-        assertEquals(14.5f * cell, r0.first, 1e-3f)
-        assertEquals(7.5f * cell, r0.second, 1e-3f)
+        assertEquals(expectedEdge, r0.first, 1e-3f)
+        assertEquals(expectedMid, r0.second, 1e-3f)
 
         val r90 = LudoEngine.boardTileToScreenCenter(14, 7, boardSizePx, 90)
-        assertEquals(7.5f * cell, r90.first, 1e-3f)
-        assertEquals(0.5f * cell, r90.second, 1e-3f)
+        assertEquals(expectedMid, r90.first, 1e-3f)
+        assertEquals(expectedOpp, r90.second, 1e-3f)
 
         val r180 = LudoEngine.boardTileToScreenCenter(14, 7, boardSizePx, 180)
-        assertEquals(0.5f * cell, r180.first, 1e-3f)
-        assertEquals(7.5f * cell, r180.second, 1e-3f)
+        assertEquals(expectedOpp, r180.first, 1e-3f)
+        assertEquals(expectedMid, r180.second, 1e-3f)
 
         val r270 = LudoEngine.boardTileToScreenCenter(14, 7, boardSizePx, 270)
-        assertEquals(7.5f * cell, r270.first, 1e-3f)
-        assertEquals(14.5f * cell, r270.second, 1e-3f)
+        assertEquals(expectedMid, r270.first, 1e-3f)
+        assertEquals(expectedEdge, r270.second, 1e-3f)
     }
 
     @Test
