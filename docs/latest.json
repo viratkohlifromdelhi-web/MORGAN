@@ -1,14 +1,23 @@
 {
-  "versionCode": 175,
+  "versionCode": 176,
   "versionName": "2.45",
-  "fileName": "Morgan-v2.45-b175.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-175/Morgan-v2.45-b175.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-175/Morgan-v2.45-b175.apk",
+  "fileName": "Morgan-v2.45-b176.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-176/Morgan-v2.45-b176.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-176/Morgan-v2.45-b176.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(desktop): add Windows Ludo desktop app and MSI release workflow",
-  "publishedAt": "2026-12-31T14:10:15Z",
-  "publishedAtIst": "31 Dec 2026, 07:40 PM IST",
+  "releaseNotes": "refactor: optimize Firestore queries and add activity log throttling\n\nLimit result sizes for admin inspector and notification repositories to prevent unbounded reads, and introduce throttling/suppression mechanisms for high-frequency activity and audit logs to reduce Firestore quota usage. Also, add workflow verification steps for the Windows desktop package icon and MSI output size.",
+  "publishedAt": "2026-12-31T21:20:21Z",
+  "publishedAtIst": "01 Jan 2027, 02:50 AM IST",
   "history": [
+    {
+      "versionName": "2.45",
+      "versionCode": 176,
+      "fileName": "Morgan-v2.45-b176.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-176/Morgan-v2.45-b176.apk",
+      "timestampIso": "2026-12-31T21:20:21Z",
+      "timestampIst": "01 Jan 2027, 02:50 AM IST",
+      "summary": "refactor: optimize Firestore queries and add activity log throttling\n\nLimit result sizes for admin inspector and notification repositories to prevent unbounded reads, and introduce throttling/suppression mechanisms for high-frequency activity and audit logs to reduce Firestore quota usage. Also, add workflow verification steps for the Windows desktop package icon and MSI output size."
+    },
     {
       "versionName": "2.45",
       "versionCode": 175,
@@ -269,15 +278,6 @@
       "timestampIso": "2026-12-17T02:56:49Z",
       "timestampIst": "17 Dec 2026, 08:26 AM IST",
       "summary": "fix: Improve message deduplication, APK release workflow, and UI branding\n\nRefine optimistic message merging to prevent premature deduplication of repeated short texts. Update the CI workflow to safely checkout branches and handle APK releases. Replace monogram marks with the new MorganLogoBadge across authentication and profile screens."
-    },
-    {
-      "versionName": "2.17",
-      "versionCode": 124,
-      "fileName": "Morgan-v2.17-b124.apk",
-      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-124/Morgan-v2.17-b124.apk",
-      "timestampIso": "2026-12-16T19:07:41Z",
-      "timestampIst": "17 Dec 2026, 12:37 AM IST",
-      "summary": "merge: integrate infine (Strike Pitch 2P, Doomsday default, aesthetic chat themes, profile signatures) into main (v2.17)"
     }
   ],
   "windows": {
