@@ -1,14 +1,23 @@
 {
-  "versionCode": 174,
+  "versionCode": 175,
   "versionName": "2.45",
-  "fileName": "Morgan-v2.45-b174.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-174/Morgan-v2.45-b174.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-174/Morgan-v2.45-b174.apk",
+  "fileName": "Morgan-v2.45-b175.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-175/Morgan-v2.45-b175.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-175/Morgan-v2.45-b175.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "refactor(ludo): streamline gameplay and update timer logic\n\nRemove the two-tap confirmation requirement for token movement, improve Ludo board geometry calculations, and refine turn timer and rules handling in Ludo game modes.",
-  "publishedAt": "2026-12-31T10:12:02Z",
-  "publishedAtIst": "31 Dec 2026, 03:42 PM IST",
+  "releaseNotes": "feat(desktop): add Windows Ludo desktop app and MSI release workflow",
+  "publishedAt": "2026-12-31T14:10:15Z",
+  "publishedAtIst": "31 Dec 2026, 07:40 PM IST",
   "history": [
+    {
+      "versionName": "2.45",
+      "versionCode": 175,
+      "fileName": "Morgan-v2.45-b175.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-175/Morgan-v2.45-b175.apk",
+      "timestampIso": "2026-12-31T14:10:15Z",
+      "timestampIst": "31 Dec 2026, 07:40 PM IST",
+      "summary": "feat(desktop): add Windows Ludo desktop app and MSI release workflow"
+    },
     {
       "versionName": "2.45",
       "versionCode": 174,
@@ -269,15 +278,6 @@
       "timestampIso": "2026-12-16T19:07:41Z",
       "timestampIst": "17 Dec 2026, 12:37 AM IST",
       "summary": "merge: integrate infine (Strike Pitch 2P, Doomsday default, aesthetic chat themes, profile signatures) into main (v2.17)"
-    },
-    {
-      "versionName": "2.16",
-      "versionCode": 123,
-      "fileName": "Morgan-v2.16-b123.apk",
-      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-123/Morgan-v2.16-b123.apk",
-      "timestampIso": "2026-12-16T16:38:48Z",
-      "timestampIst": "16 Dec 2026, 10:08 PM IST",
-      "summary": "chore(assets): remove unused font image resources and build artifact"
     }
   ],
   "windows": {
