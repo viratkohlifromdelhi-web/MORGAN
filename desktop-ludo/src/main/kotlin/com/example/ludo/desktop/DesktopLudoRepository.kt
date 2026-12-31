@@ -351,10 +351,21 @@ class DesktopLudoRepository(
         }
     }
 
+    @Volatile
+    private var lastSubmittedActionKey: String = ""
+
+    private fun claimActionKey(key: String): Boolean {
+        if (lastSubmittedActionKey == key) return false
+        lastSubmittedActionKey = key
+        return true
+    }
+
     suspend fun rollDice(snap: LudoRoomSnapshot) {
         val session = sessionProvider()
         val me = snap.playerByUid(session.uid) ?: return
         if (snap.game.phase != LudoGamePhase.ROLL || snap.game.turnSeat != me.seat) return
+        val actionKey = "${snap.meta.roomCode}:roll:${snap.game.seq}:${me.seat}"
+        if (!claimActionKey(actionKey)) return
         val rules = snap.meta.effectiveRules
         val forcedBlock = if (snap.game.consecutiveSixes >= 2 && rules.tripleSixRule == TripleSixRule.BANNED) 6 else null
         val (rolled, nextRng) = LudoDiceRng.rollForRules(
@@ -374,7 +385,10 @@ class DesktopLudoRepository(
             isSixPlayer = snap.isSixPlayerBoard,
             rules = rules,
             excludedSeats = snap.leftSeats
-        ) ?: return
+        ) ?: run {
+            lastSubmittedActionKey = ""
+            return
+        }
 
         val nextTurnUid = snap.playerBySeat(outcome.nextState.turnSeat)?.uid.orEmpty()
         val entry = LudoRollLogEntry(outcome.nextState.seq, me.seat, me.uid, rolled, now)
@@ -389,13 +403,20 @@ class DesktopLudoRepository(
             ),
             rollHistory = (snap.game.rollHistory + entry).takeLast(LudoRollLogEntry.MAX_HISTORY_SIZE)
         )
-        writeGame(snap.meta.roomCode, updated, now, LudoRoomStatus.PLAYING)
+        try {
+            writeGame(snap.meta.roomCode, updated, now, LudoRoomStatus.PLAYING)
+        } catch (e: Exception) {
+            lastSubmittedActionKey = ""
+            throw e
+        }
     }
 
     suspend fun moveToken(snap: LudoRoomSnapshot, tokenIdx: Int): LudoEngine.MoveOutcome? {
         val session = sessionProvider()
         val me = snap.playerByUid(session.uid) ?: return null
         if (snap.game.phase != LudoGamePhase.MOVE || snap.game.turnSeat != me.seat) return null
+        val actionKey = "${snap.meta.roomCode}:move:${snap.game.seq}:${me.seat}:$tokenIdx"
+        if (!claimActionKey(actionKey)) return null
         val rules = snap.meta.effectiveRules
         val now = firebase.serverNowMs()
         val outcome = LudoEngine.applyMove(
@@ -408,7 +429,10 @@ class DesktopLudoRepository(
             isSixPlayer = snap.isSixPlayerBoard,
             excludedSeats = snap.leftSeats,
             rules = rules
-        ) ?: return null
+        ) ?: run {
+            lastSubmittedActionKey = ""
+            return null
+        }
 
         val victimUid = if (outcome.captured) snap.playerBySeat(outcome.nextState.lastAction.capturedSeat)?.uid else null
         val enriched = LudoEngine.enrichMoveOutcomeWithArenaTwists(
@@ -428,16 +452,23 @@ class DesktopLudoRepository(
             currentTurnUid = snap.playerBySeat(enriched.turnSeat)?.uid.orEmpty(),
             winners = winners
         )
-        writeGame(
-            roomCode = snap.meta.roomCode,
-            game = finalGame,
-            nowMs = now,
-            status = if (outcome.matchFinished) LudoRoomStatus.FINISHED else LudoRoomStatus.PLAYING
-        )
+        try {
+            writeGame(
+                roomCode = snap.meta.roomCode,
+                game = finalGame,
+                nowMs = now,
+                status = if (outcome.matchFinished) LudoRoomStatus.FINISHED else LudoRoomStatus.PLAYING
+            )
+        } catch (e: Exception) {
+            lastSubmittedActionKey = ""
+            throw e
+        }
         return outcome.copy(nextState = finalGame)
     }
 
     suspend fun skipNoMoves(snap: LudoRoomSnapshot) {
+        val actionKey = "${snap.meta.roomCode}:skip:${snap.game.seq}:${snap.game.turnSeat}"
+        if (!claimActionKey(actionKey)) return
         val now = firebase.serverNowMs()
         val next = LudoEngine.applySkipNoMoves(
             game = snap.game,
@@ -446,9 +477,17 @@ class DesktopLudoRepository(
             isSixPlayer = snap.isSixPlayerBoard,
             rules = snap.meta.effectiveRules,
             excludedSeats = snap.leftSeats
-        ) ?: return
+        ) ?: run {
+            lastSubmittedActionKey = ""
+            return
+        }
         val nextTurnUid = snap.playerBySeat(next.turnSeat)?.uid.orEmpty()
-        writeGame(snap.meta.roomCode, next.copy(currentTurnUid = nextTurnUid), now, LudoRoomStatus.PLAYING)
+        try {
+            writeGame(snap.meta.roomCode, next.copy(currentTurnUid = nextTurnUid), now, LudoRoomStatus.PLAYING)
+        } catch (e: Exception) {
+            lastSubmittedActionKey = ""
+            throw e
+        }
     }
 
     suspend fun sendReaction(roomCode: String, seat: Int, text: String) {

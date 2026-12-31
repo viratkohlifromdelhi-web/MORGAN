@@ -88,9 +88,9 @@ class MorganSyncWatchdogJobService : JobService() {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                builder.setPeriodic(15L * 60L * 1000L, 5L * 60L * 1000L)
+                builder.setPeriodic(60L * 60L * 1000L, 15L * 60L * 1000L)
             } else {
-                builder.setPeriodic(15L * 60L * 1000L)
+                builder.setPeriodic(60L * 60L * 1000L)
             }
             runCatching {
                 scheduler.schedule(builder.build())

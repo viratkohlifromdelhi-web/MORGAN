@@ -63,7 +63,7 @@ object DeviceSessionManager {
     private const val KEY_PENDING_LOGOUT_NOTICE = "pending_logout_notice"
     private const val KEY_PENDING_LOGOUT_TIME_MS = "pending_logout_time_ms"
 
-    const val HEARTBEAT_INTERVAL_MS = 5L * 60L * 1_000L
+    const val HEARTBEAT_INTERVAL_MS = 30L * 60L * 1_000L
 
     private const val RULES_UPDATE_HINT =
         "Remote logout requires updating Firestore security rules to allow update/delete on users/{uid}/sessions/{sessionId}."
@@ -315,6 +315,20 @@ object DeviceSessionManager {
             .document(cleanUid)
             .collection("sessions")
             .document(sessionId)
+
+        val storePreCheck = prefs(appCtx)
+        val nowPreCheck = System.currentTimeMillis()
+        val lastHbMsPre = storePreCheck.getLong(KEY_LAST_HEARTBEAT_MS, 0L)
+        val lastHbUidPre = storePreCheck.getString(KEY_LAST_HEARTBEAT_UID, "").orEmpty()
+        val lastHbAppCodePre = storePreCheck.getInt(KEY_LAST_HEARTBEAT_APP_CODE, 0)
+        if (!forceHeartbeat &&
+            lastHbUidPre == cleanUid &&
+            lastHbAppCodePre == BuildConfig.VERSION_CODE &&
+            lastHbMsPre > 0L &&
+            (nowPreCheck - lastHbMsPre) in 0L until HEARTBEAT_INTERVAL_MS
+        ) {
+            return Result.success(null)
+        }
 
         val existingSnap = try {
             docRef.get().await()

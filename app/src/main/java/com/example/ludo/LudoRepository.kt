@@ -3257,12 +3257,17 @@ class LudoRepository(
     suspend fun fetchTopChampions(limit: Int = 3): List<LudoChampionEntry> {
         val currentAuth = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull() ?: return emptyList()
         if (currentAuth.uid.isBlank()) return emptyList()
+        val nowMs = System.currentTimeMillis()
+        val cached = cachedTopChampions
+        if (cached != null && (nowMs - cachedTopChampionsAtMs) < 10L * 60L * 1_000L) {
+            return cached.take(limit)
+        }
         return runCatching {
             val firestore = FirebaseProvider.getFirestore().getOrThrow()
             val deletedUids = runCatching {
                 withTimeout(4_000L) {
                     firestore.collection("deletedAccounts")
-                        .limit(500L)
+                        .limit(150L)
                         .get()
                         .await()
                         .documents
@@ -3299,10 +3304,13 @@ class LudoRepository(
                     ludoWins = wins,
                     ludoMatchesPlayed = matches
                 )
+            }.also { list ->
+                cachedTopChampions = list
+                cachedTopChampionsAtMs = nowMs
             }.take(limit)
         }.getOrElse { err ->
             Log.w(TAG, "fetchTopChampions skipped: ${err.message}")
-            emptyList()
+            cached?.take(limit).orEmpty()
         }
     }
 
@@ -3993,5 +4001,11 @@ class LudoRepository(
     companion object {
         private const val TAG = "LudoRepository"
         private const val RTDB_OP_TIMEOUT_MS = 20_000L
+
+        @Volatile
+        private var cachedTopChampions: List<LudoChampionEntry>? = null
+
+        @Volatile
+        private var cachedTopChampionsAtMs: Long = 0L
     }
 }

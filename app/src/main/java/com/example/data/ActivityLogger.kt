@@ -18,6 +18,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Canonical append-only activity log event constants stored in Cloud Firestore `appLogs/{logId}`.
@@ -142,6 +143,19 @@ data class ActivityLogEntry(
 object ActivityLogger {
     private const val TAG = "MorganActivityLogger"
     private const val COLLECTION_APP_LOGS = "appLogs"
+    private const val APP_OPEN_LOG_DEBOUNCE_MS = 30L * 60L * 1_000L
+    private const val SCREEN_FOOTPRINT_DEBOUNCE_MS = 15L * 60L * 1_000L
+
+    private val SUPPRESSED_FIRESTORE_EVENTS = setOf(
+        ActivityLogEvent.WORLD_OPENED,
+        ActivityLogEvent.PROFILE_VIEWED,
+        ActivityLogEvent.MESSAGE_SENT,
+        ActivityLogEvent.LUDO_CAPTURE,
+        ActivityLogEvent.LUDO_HOME_ENTRY
+    )
+
+    private val lastAppOpenLogMsByUid = ConcurrentHashMap<String, Long>()
+    private val lastScreenFootprintMsByUid = ConcurrentHashMap<String, Long>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -245,7 +259,20 @@ object ActivityLogger {
             return
         }
 
+        if (dbOverride == null && eventType in SUPPRESSED_FIRESTORE_EVENTS) {
+            Log.d(TAG, "Quota-guarded local-only log [$eventType] on $screen")
+            return
+        }
+
         val nowMs = System.currentTimeMillis()
+        if (dbOverride == null && eventType == ActivityLogEvent.APP_OPEN) {
+            val lastMs = lastAppOpenLogMsByUid[authUid] ?: 0L
+            if (lastMs > 0L && (nowMs - lastMs) < APP_OPEN_LOG_DEBOUNCE_MS) {
+                Log.d(TAG, "Debounced APP_OPEN log for $authUid")
+                return
+            }
+            lastAppOpenLogMsByUid[authUid] = nowMs
+        }
         val deviceMap = buildDeviceInfoMap(
             metadata = DeviceMetadataCollector.collect(),
             widthDp = screenWidthDp,
@@ -293,6 +320,20 @@ object ActivityLogger {
         dbOverride: FirebaseFirestore? = null
     ) {
         if (uid.isBlank() || uid == "anonymous") return
+        val hasCounterIncrement = incrementLogins ||
+            incrementMessagesSent ||
+            incrementMediaUploaded ||
+            incrementChatsStarted ||
+            incrementLudoMatchesPlayed ||
+            incrementLudoWins
+        if (dbOverride == null && !hasCounterIncrement) {
+            val nowMs = System.currentTimeMillis()
+            val lastMs = lastScreenFootprintMsByUid[uid] ?: 0L
+            if (lastMs > 0L && (nowMs - lastMs) < SCREEN_FOOTPRINT_DEBOUNCE_MS) {
+                return
+            }
+            lastScreenFootprintMsByUid[uid] = nowMs
+        }
         val ctx = appContext
         scope.launch {
             runCatching {

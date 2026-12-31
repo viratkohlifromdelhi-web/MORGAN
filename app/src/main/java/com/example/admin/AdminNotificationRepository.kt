@@ -127,6 +127,7 @@ class AdminNotificationRepository(
 
     fun observeTargetUsers(): Flow<Result<List<AdminNotificationTargetUser>>> = callbackFlow {
         val reg = db.collection(COLLECTION_USERS)
+            .limit(150L)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     trySend(Result.failure(Exception("Failed to load users: ${error.message}", error)))
@@ -146,7 +147,7 @@ class AdminNotificationRepository(
     }
 
     suspend fun loadTargetUsers(): Result<List<AdminNotificationTargetUser>> = try {
-        val snap = db.collection(COLLECTION_USERS).get().await()
+        val snap = db.collection(COLLECTION_USERS).limit(150L).get().await()
         val list = snap.documents
             .mapNotNull { doc -> runCatching { doc.toTargetUser() }.getOrNull() }
             .sortedWith(
@@ -163,6 +164,7 @@ class AdminNotificationRepository(
 
     fun observeSchedules(): Flow<Result<List<NotificationSchedule>>> = callbackFlow {
         val reg = db.collection(COLLECTION_SCHEDULES)
+            .limit(50L)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     trySend(Result.failure(Exception("Failed to load schedules: ${error.message}", error)))

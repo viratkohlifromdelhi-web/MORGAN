@@ -84,6 +84,17 @@ jobs:
         shell: pwsh
         run: .\gradlew.bat --no-configuration-cache :desktop-ludo:test --console=plain
 
+      - name: Verify packaging icon exists
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "desktop-ludo\packaging\morgan-ludo.ico")) {
+            throw "Missing desktop-ludo\packaging\morgan-ludo.ico"
+          }
+          $icoBytes = (Get-Item "desktop-ludo\packaging\morgan-ludo.ico").Length
+          if ($icoBytes -lt 4096) {
+            throw "Packaging icon looks unexpectedly small ($icoBytes bytes)"
+          }
+
       - name: Package Windows MSI installer
         shell: pwsh
         run: .\gradlew.bat --no-configuration-cache :desktop-ludo:packageMsi --console=plain
@@ -102,6 +113,9 @@ jobs:
           $targetPath = Join-Path $msi.DirectoryName $targetName
           Move-Item -Path $msi.FullName -Destination $targetPath -Force
           $sizeBytes = (Get-Item $targetPath).Length
+          if ($sizeBytes -lt 1048576) {
+            throw "Produced MSI is unexpectedly small ($sizeBytes bytes)"
+          }
           $sha256 = (Get-FileHash -Path $targetPath -Algorithm SHA256).Hash.ToLower()
           "file_name=$targetName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "file_path=$targetPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
@@ -161,7 +175,7 @@ jobs:
           git diff --cached --quiet
           if ($LASTEXITCODE -ne 0) {
             git commit -m "Publish Morgan Ludo Windows v${{ steps.version.outputs.version_name }} (Build ${{ steps.version.outputs.version_code }}) manifest [skip ci]"
-            git pull --rebase origin main
+            git pull --rebase --autostash origin main
             git push origin HEAD:main
           }
 

@@ -63,6 +63,12 @@ object AppPreloader {
     private var activeUid: String? = null
     @Volatile
     private var stage2HydratedUid: String? = null
+    @Volatile
+    private var lastPreloadCompletedUid: String? = null
+    @Volatile
+    private var lastPreloadCompletedMs: Long = 0L
+    @Volatile
+    private var lastUsersServerSyncMs: Long = 0L
     private var preloadJob: Job? = null
     private var hydrateJob: Job? = null
     private var stage2HydrateJob: Job? = null
@@ -551,6 +557,10 @@ object AppPreloader {
         if (activeUid == cleanUid && preloadJob?.isActive == true) {
             return
         }
+        val nowMs = System.currentTimeMillis()
+        if (lastPreloadCompletedUid == cleanUid && (nowMs - lastPreloadCompletedMs) < 5L * 60L * 1_000L) {
+            return
+        }
         preloadJob?.cancel()
         activeUid = cleanUid
         _preloadProgress.value = 0.12f
@@ -598,8 +608,12 @@ object AppPreloader {
             }
 
             // Phase 2: Background live server reconciliation (never blocks UI!)
+            val shouldFetchUsersLive = _usersById.value.isEmpty() ||
+                (System.currentTimeMillis() - lastUsersServerSyncMs) >= 30L * 60L * 1_000L
             val liveChatsDeferred = async { fetchChatsWithSource(firestore, parserRepo, cleanUid, Source.DEFAULT) }
-            val liveUsersDeferred = async { fetchUsersWithSource(firestore, parserRepo, Source.DEFAULT) }
+            val liveUsersDeferred = async {
+                if (shouldFetchUsersLive) fetchUsersWithSource(firestore, parserRepo, Source.DEFAULT) else emptyList()
+            }
             val liveProfileDeferred = async { fetchProfileWithSource(firestore, parserRepo, cleanUid, Source.DEFAULT) }
             val champsDeferred = async {
                 runCatching { LudoRepository().fetchTopChampions(limit = 3) }.getOrDefault(emptyList())
@@ -615,8 +629,13 @@ object AppPreloader {
                 _cachedChats.value = liveChats
                 scheduleChatsPersist(appCtx, cleanUid, liveChats)
             }
-            if (liveUsers.isNotEmpty()) updateCachedUsers(liveUsers)
+            if (liveUsers.isNotEmpty()) {
+                lastUsersServerSyncMs = System.currentTimeMillis()
+                updateCachedUsers(liveUsers)
+            }
             if (champs.isNotEmpty()) _cachedTopChampions.value = champs
+            lastPreloadCompletedUid = cleanUid
+            lastPreloadCompletedMs = System.currentTimeMillis()
 
             _preloadProgress.value = 0.72f
             _isInitialCacheReady.value = true
@@ -839,6 +858,7 @@ object AppPreloader {
     ): List<ChatRoom> = runCatching {
         val snap = firestore.collection("chats")
             .whereArrayContains("participantIds", uid)
+            .limit(80L)
             .get(source)
             .await()
         snap.documents
@@ -858,7 +878,7 @@ object AppPreloader {
         source: Source
     ): List<UserProfile> = runCatching {
         val snap = firestore.collection("users")
-            .limit(40L)
+            .limit(25L)
             .get(source)
             .await()
         snap.documents.mapNotNull { doc ->

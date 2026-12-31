@@ -37,6 +37,8 @@ import com.example.ludo.desktop.ui.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 private sealed class DesktopRoute {
     data object SignIn : DesktopRoute()
@@ -73,6 +75,8 @@ fun main() = application {
 
     var isBusy by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var authInfoMessage by remember { mutableStateOf<String?>(null) }
+    var escapeSignal by remember { mutableIntStateOf(0) }
     var onlineSnapshot by remember { mutableStateOf<LudoRoomSnapshot?>(null) }
     val offlineSnapshot by localController.snapshot.collectAsState()
     val bridgeState by mediaBridge.state.collectAsState()
@@ -164,7 +168,7 @@ fun main() = application {
         heartbeatJob = scope.launch {
             while (true) {
                 repository.updatePresence(roomCode, true)
-                delay(15_000L)
+                delay(25_000L)
             }
         }
         chatObserverJob = scope.launch {
@@ -311,7 +315,7 @@ fun main() = application {
 
     // Automatic skip for online player when rolled die has zero legal moves
     LaunchedEffect(onlineSnapshot?.game?.seq, onlineSnapshot?.game?.phase, route) {
-        val activeRoute = route as? DesktopRoute.OnlineRoom ?: return@LaunchedEffect
+        if (route !is DesktopRoute.OnlineRoom) return@LaunchedEffect
         val snap = onlineSnapshot ?: return@LaunchedEffect
         val meUid = session?.uid ?: return@LaunchedEffect
         val me = snap.playerByUid(meUid) ?: return@LaunchedEffect
@@ -322,9 +326,9 @@ fun main() = application {
             if (valid.isEmpty()) {
                 delay(900L)
                 runCatching { repository.skipNoMoves(snap) }
+                    .onFailure { errorMessage = it.message ?: "Could not advance turn." }
             }
         }
-        if (activeRoute.roomCode.isBlank()) stopOnlineListeners()
     }
 
     // Smart bot loop for offline / vs-bots mode
@@ -332,7 +336,8 @@ fun main() = application {
         if (route != DesktopRoute.OfflineGame) return@LaunchedEffect
         val snap = offlineSnapshot ?: return@LaunchedEffect
         if (snap.game.phase == LudoGamePhase.FINISHED) return@LaunchedEffect
-        val me = snap.playerByUid(localController.localUid) ?: return@LaunchedEffect
+        val activeUid = localController.activeHumanUid()
+        val me = snap.playerByUid(activeUid) ?: return@LaunchedEffect
         if (snap.game.phase == LudoGamePhase.MOVE && snap.game.turnSeat == me.seat) {
             val valid = LudoEngine.getValidTokenIndices(
                 snap.game, me.seat, snap.game.diceValue, snap.isSixPlayerBoard, snap.meta.effectiveRules, snap.leftSeats
@@ -388,6 +393,7 @@ fun main() = application {
         session = null
         isOfflineMode = false
         errorMessage = null
+        authInfoMessage = null
         chatError = null
         vaultStatusMessage = null
         onlineSnapshot = null
@@ -403,7 +409,9 @@ fun main() = application {
         when (route) {
             DesktopRoute.OfflineGame -> {
                 val snap = offlineSnapshot ?: return
-                if (snap.game.phase == LudoGamePhase.ROLL && snap.game.turnSeat == 0) {
+                val canRollOffline = snap.game.phase == LudoGamePhase.ROLL &&
+                    (localController.isPassAndPlay || snap.game.turnSeat == 0)
+                if (canRollOffline) {
                     DesktopSoundPlayer.playDiceRoll()
                     localController.rollDice()
                 }
@@ -468,7 +476,7 @@ fun main() = application {
     val isInAnyGame = route is DesktopRoute.OnlineRoom || route == DesktopRoute.OfflineGame
 
     val windowState = rememberWindowState(
-        size = DpSize(1280.dp, 800.dp),
+        size = DpSize(1220.dp, 780.dp),
         position = WindowPosition.Aligned(Alignment.Center)
     )
 
@@ -485,15 +493,37 @@ fun main() = application {
     Window(
         onCloseRequest = {
             val activeCode = (route as? DesktopRoute.OnlineRoom)?.roomCode
-            stopOnlineListeners(activeCode)
+            val voiceChannel = activeVoiceChannel ?: activeCode?.let { DesktopAgoraTokenBuilder.ludoChannelId(it) }
+            observerJob?.cancel(); observerJob = null
+            heartbeatJob?.cancel(); heartbeatJob = null
+            chatObserverJob?.cancel(); chatObserverJob = null
+            voicePresenceJob?.cancel(); voicePresenceJob = null
+            voiceControlsJob?.cancel(); voiceControlsJob = null
+            mediaBridge.leaveVoice()
             mediaBridge.stop()
+            if (session != null && (!activeCode.isNullOrBlank() || !voiceChannel.isNullOrBlank())) {
+                runBlocking {
+                    withTimeoutOrNull(1_500L) {
+                        if (!voiceChannel.isNullOrBlank()) {
+                            runCatching { repository.clearVoicePresence(voiceChannel) }
+                        }
+                        if (!activeCode.isNullOrBlank()) {
+                            runCatching { repository.leaveRoom(activeCode) }
+                        }
+                    }
+                }
+            }
             exitApplication()
         },
-        title = "Morgan Ludo — Desktop Edition",
+        title = "Morgan Ludo",
         icon = windowIcon,
         state = windowState,
         onKeyEvent = { event ->
             if (event.type != KeyEventType.KeyDown) return@Window false
+            if (event.key == Key.Escape) {
+                escapeSignal++
+                return@Window true
+            }
             // Never hijack keystrokes while typing in chat/search/login or browsing other tabs
             if (isTypingInInput || activeNav != DesktopNav.LUDO || !isInAnyGame) return@Window false
             when (event.key) {
@@ -509,7 +539,7 @@ fun main() = application {
             }
         }
     ) {
-        window.minimumSize = java.awt.Dimension(980, 680)
+        window.minimumSize = java.awt.Dimension(920, 660)
 
         MorganLudoDesktopTheme(darkTheme = prefs.darkTheme) {
             if (route == DesktopRoute.SignIn) {
@@ -517,12 +547,27 @@ fun main() = application {
                     firebaseConfigured = runtimeConfig.isConfigured,
                     isLoading = isBusy,
                     errorMessage = errorMessage,
+                    infoMessage = authInfoMessage,
                     darkTheme = prefs.darkTheme,
                     onToggleTheme = ::toggleTheme,
+                    onForgotPassword = { identifier ->
+                        scope.launch {
+                            isBusy = true
+                            errorMessage = null
+                            authInfoMessage = null
+                            runCatching { firebaseClient.sendPasswordResetEmail(identifier) }
+                                .onSuccess { email ->
+                                    authInfoMessage = "Password reset link sent to $email."
+                                }
+                                .onFailure { errorMessage = it.message ?: "Could not send reset email." }
+                            isBusy = false
+                        }
+                    },
                     onSignIn = { identifier, password ->
                         scope.launch {
                             isBusy = true
                             errorMessage = null
+                            authInfoMessage = null
                             runCatching { firebaseClient.signInWithEmailOrUsername(identifier, password) }
                                 .onSuccess { signed ->
                                     session = signed
@@ -539,6 +584,7 @@ fun main() = application {
                         scope.launch {
                             isBusy = true
                             errorMessage = null
+                            authInfoMessage = null
                             runCatching { firebaseClient.signUp(identifier, password, displayName) }
                                 .onSuccess { signed ->
                                     session = signed
@@ -553,6 +599,7 @@ fun main() = application {
                     },
                     onContinueOffline = {
                         errorMessage = null
+                        authInfoMessage = null
                         isOfflineMode = true
                         activeNav = DesktopNav.LUDO
                         route = DesktopRoute.Lobby
@@ -747,13 +794,14 @@ fun main() = application {
                                             isBusy = false
                                         }
                                     },
-                                    onStartOfflineMatch = { count, rules ->
+                                    onStartOfflineMatch = { count, rules, passAndPlay ->
                                         errorMessage = null
                                         localChatMessages = emptyList()
                                         localController.startOfflineMatch(
                                             playerCount = count,
                                             rules = rules,
-                                            playerName = session?.displayName?.ifBlank { "You" } ?: "You"
+                                            playerName = session?.displayName?.ifBlank { "You" } ?: "You",
+                                            passAndPlay = passAndPlay
                                         )
                                         route = DesktopRoute.OfflineGame
                                     }
@@ -862,7 +910,9 @@ fun main() = application {
                                                 stopOnlineListeners(current.roomCode)
                                                 onlineSnapshot = null
                                                 route = DesktopRoute.Lobby
-                                            }
+                                            },
+                                            serverNowMsProvider = { firebaseClient.serverNowMs() },
+                                            escapeSignal = escapeSignal
                                         )
                                     }
                                 }
@@ -872,7 +922,7 @@ fun main() = application {
                                     if (snap != null) {
                                         GameDesktopScreen(
                                             snapshot = snap,
-                                            currentUid = localController.localUid,
+                                            currentUid = localController.activeHumanUid(),
                                             isRolling = false,
                                             errorMessage = errorMessage,
                                             darkTheme = prefs.darkTheme,
@@ -914,14 +964,17 @@ fun main() = application {
                                                 localController.startOfflineMatch(
                                                     playerCount = snap.meta.maxPlayers,
                                                     rules = snap.meta.effectiveRules,
-                                                    playerName = session?.displayName?.ifBlank { "You" } ?: "You"
+                                                    playerName = session?.displayName?.ifBlank { "You" } ?: "You",
+                                                    passAndPlay = localController.isPassAndPlay
                                                 )
                                             },
                                             onLeave = {
                                                 localChatMessages = emptyList()
                                                 localController.clear()
                                                 route = DesktopRoute.Lobby
-                                            }
+                                            },
+                                            serverNowMsProvider = { System.currentTimeMillis() },
+                                            escapeSignal = escapeSignal
                                         )
                                     }
                                 }

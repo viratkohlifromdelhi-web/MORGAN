@@ -40,6 +40,13 @@ class MorganBackgroundSyncWorker(
                 ?: PushDiagnosticsStore.resolveCurrentUid(appCtx)
                 ?: return Result.success()
 
+            val lastRunPrefs = appCtx.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            val nowMs = System.currentTimeMillis()
+            val lastRunMs = lastRunPrefs.getLong(KEY_LAST_RUN_MS_PREFIX + uid, 0L)
+            if ((nowMs - lastRunMs) < MIN_SYNC_INTERVAL_MS) {
+                return Result.success()
+            }
+
             val firestore = FirebaseProvider.getFirestore(appCtx).getOrNull() ?: return Result.retry()
             val auth = FirebaseProvider.getAuth(appCtx).getOrNull() ?: return Result.retry()
             val parserRepo = ChatRepository(firestore, auth)
@@ -56,19 +63,22 @@ class MorganBackgroundSyncWorker(
                 }
             }
 
-            // 2. Refresh recent chats_index + unread counts silently
-            val freshChats = runCatching {
-                val snap = withTimeout(OP_TIMEOUT_MS) {
+            // 2. Refresh recent chats_index + unread counts silently (single query reused for delivery sweep)
+            val rawChatDocs = runCatching {
+                withTimeout(OP_TIMEOUT_MS) {
                     firestore.collection("chats")
                         .whereArrayContains("participantIds", uid)
+                        .limit(80L)
                         .get(Source.DEFAULT)
                         .await()
+                        .documents
                 }
-                snap.documents
-                    .mapNotNull { doc -> runCatching { parserRepo.parseChatRoomSnapshot(doc) }.getOrNull() }
-                    .filterNot { it.deletedForEveryone }
-                    .sortedByDescending { it.lastMessageTimestampMs }
             }.getOrDefault(emptyList())
+
+            val freshChats = rawChatDocs
+                .mapNotNull { doc -> runCatching { parserRepo.parseChatRoomSnapshot(doc) }.getOrNull() }
+                .filterNot { it.deletedForEveryone }
+                .sortedByDescending { it.lastMessageTimestampMs }
 
             if (freshChats.isNotEmpty()) {
                 OfflineSnapshotStore.saveChats(appCtx, uid, freshChats)
@@ -96,10 +106,13 @@ class MorganBackgroundSyncWorker(
                 }
             }
 
-            // 3. Flush any pending ✓✓ delivery acknowledgments silently
-            runCatching {
-                NotificationWatcher.runOneShotBackgroundSweep(appCtx, uid)
+            // 3. Flush any pending ✓✓ delivery acknowledgments silently reusing rawChatDocs (zero extra chats read)
+            if (rawChatDocs.isNotEmpty()) {
+                runCatching {
+                    NotificationWatcher.sweepChatDocuments(appCtx, firestore, uid, rawChatDocs)
+                }
             }
+            lastRunPrefs.edit().putLong(KEY_LAST_RUN_MS_PREFIX + uid, nowMs).apply()
 
             Result.success()
         } catch (t: Throwable) {
@@ -111,6 +124,9 @@ class MorganBackgroundSyncWorker(
     companion object {
         private const val TAG = "MorganBgSyncWorker"
         private const val UNIQUE_WORK_NAME = "morgan_silent_background_sync"
+        private const val PREFS_NAME = "morgan_bg_sync_throttle"
+        private const val KEY_LAST_RUN_MS_PREFIX = "last_run_ms_"
+        private const val MIN_SYNC_INTERVAL_MS = 60L * 60L * 1_000L
         private const val OP_TIMEOUT_MS = 10_000L
 
         fun schedulePeriodicSync(context: Context) {
@@ -121,7 +137,7 @@ class MorganBackgroundSyncWorker(
                     .build()
 
                 val request = PeriodicWorkRequestBuilder<MorganBackgroundSyncWorker>(
-                    15L,
+                    60L,
                     TimeUnit.MINUTES
                 )
                     .setConstraints(constraints)

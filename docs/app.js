@@ -24,12 +24,12 @@
     });
   }
 
-  function formatBytes(val) {
+  function formatBytes(val, unitLabel = 'Signed APK', fallback = 'Direct Signed APK') {
     if (typeof val === 'string' && val.trim()) return val.trim();
     const num = Number(val);
-    if (!Number.isFinite(num) || num <= 0) return 'Direct Signed APK';
+    if (!Number.isFinite(num) || num <= 0) return fallback;
     const mb = num / (1024 * 1024);
-    return `${mb.toFixed(1)} MB · Signed APK`;
+    return `${mb.toFixed(1)} MB · ${unitLabel}`;
   }
 
   function setAllText(selector, text) {
@@ -345,7 +345,7 @@
         const winVer = winVerRaw ? (winVerRaw.startsWith('v') ? winVerRaw : `v${winVerRaw}`) : 'Latest';
         const winCode = win.versionCode ? `Build ${win.versionCode}` : 'x64 MSI';
         const winFile = String(win.fileName || `Morgan-Ludo-${winVer}-windows-x64.msi`).trim();
-        const winSize = win.sizeBytes ? formatBytes(win.sizeBytes) : '64-bit Installer';
+        const winSize = win.sizeBytes ? formatBytes(win.sizeBytes, 'Windows MSI', '64-bit Installer') : '64-bit Installer';
         const winPublished = (typeof win.publishedAtIst === 'string' && win.publishedAtIst.trim()) ||
           formatReleaseDate(win.publishedAt || '');
         winLink.setAttribute('href', winUrl);

@@ -222,4 +222,37 @@ class DesktopLudoParityTest {
         assertNotNull(rolled)
         assertTrue(abs(rolled!!.nextState.diceValue) in 1..6)
     }
+
+    @Test
+    fun passAndPlayMatchesAllSeatsHumanAndNoBots() {
+        val ctrl = LocalLudoGameController()
+        val snap = ctrl.startOfflineMatch(6, LudoRulesConfig.CLASSIC, "Host", passAndPlay = true)
+        assertEquals(6, snap.players.size)
+        assertTrue(snap.players.keys.none { it.startsWith("bot_") })
+        assertFalse(ctrl.isBotTurn())
+        val expectedUid = snap.playerBySeat(snap.game.turnSeat)?.uid
+        assertEquals(expectedUid, ctrl.activeHumanUid())
+    }
+
+    @Test
+    fun requestTimeoutIsAtLeastFifteenSeconds() {
+        assertTrue(FirebaseRestClient.REQUEST_TIMEOUT.seconds >= 15L)
+    }
+
+    @Test
+    fun timerRespectsServerClockOffset() {
+        val serverNow = 100_000L
+        val turnStarted = 80_000L
+        val turnExpires = 140_000L
+        val rem = LudoTurnTimerMath.computeAuthoritativeRemainingMs(
+            turnExpiresAt = turnExpires,
+            turnStartedAt = turnStarted,
+            turnDurationMs = LudoEngine.TURN_DURATION_MS,
+            serverNowMs = serverNow
+        )
+        assertEquals(40_000L, rem)
+        val anchor = LudoTurnTimerAnchor("k_srv", 1_000L, rem, LudoEngine.TURN_DURATION_MS)
+        assertEquals(40, anchor.wholeSecondsAt(1_000L))
+        assertEquals(39, anchor.wholeSecondsAt(2_000L))
+    }
 }

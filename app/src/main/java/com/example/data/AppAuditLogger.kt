@@ -35,6 +35,11 @@ object AppAuditLogger {
     const val CAT_CHAT = "CHAT"
     const val CAT_ADMIN = "ADMIN"
 
+    private val SUPPRESSED_ACTIONS = setOf(
+        ActivityLogEvent.LUDO_CAPTURE,
+        ActivityLogEvent.LUDO_HOME_ENTRY
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -144,6 +149,10 @@ object AppAuditLogger {
         val nowMs = System.currentTimeMillis()
         val cleanCategory = category.trim().uppercase().ifBlank { CAT_AUTH }.take(24)
         val cleanAction = action.trim().uppercase().ifBlank { "EVENT" }.take(64)
+        if (dbOverride == null && cleanAction in SUPPRESSED_ACTIONS) {
+            Log.d(TAG, "Quota-guarded local-only audit log [$cleanCategory/$cleanAction]: $summary")
+            return
+        }
         val cleanSummary = summary.trim().take(280)
         val cleanTargetUid = targetUid.trim().take(128)
         val cleanRoomCode = roomCode.trim().uppercase().take(24)

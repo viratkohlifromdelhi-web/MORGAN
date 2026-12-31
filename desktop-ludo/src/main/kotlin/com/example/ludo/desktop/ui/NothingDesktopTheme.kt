@@ -162,13 +162,15 @@ fun MorganLudoDesktopTheme(
             fontFamily = NothingFonts.GeistMono,
             fontWeight = FontWeight.Medium,
             fontSize = 12.sp,
-            letterSpacing = 0.5.sp
+            letterSpacing = 0.5.sp,
+            fontFeatureSettings = "tnum"
         ),
         labelSmall = TextStyle(
             fontFamily = NothingFonts.GeistMono,
             fontWeight = FontWeight.Medium,
             fontSize = 10.sp,
-            letterSpacing = 0.8.sp
+            letterSpacing = 0.8.sp,
+            fontFeatureSettings = "tnum"
         )
     )
 

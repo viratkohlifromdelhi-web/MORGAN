@@ -22,6 +22,8 @@ import java.time.Duration
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
 
 class FirebaseApiException(
     val statusCode: Int,
@@ -45,6 +47,9 @@ class FirebaseRestClient(
         encodeDefaults = true
     }
 
+    private data class CachedProfile(val profile: UserProfileLite, val expiresAtMs: Long)
+    private val profileCache = ConcurrentHashMap<String, CachedProfile>()
+
     @Volatile
     private var serverClockOffsetMs: Long = 0L
 
@@ -56,8 +61,38 @@ class FirebaseRestClient(
             val serverEpoch = ZonedDateTime.parse(dateHeader, DateTimeFormatter.RFC_1123_DATE_TIME)
                 .toInstant()
                 .toEpochMilli()
-            serverClockOffsetMs = serverEpoch - System.currentTimeMillis()
+            val offset = serverEpoch - System.currentTimeMillis()
+            // Ignore wild clock skew headers > 24h to protect countdown stability
+            if (kotlin.math.abs(offset) <= 86_400_000L) {
+                serverClockOffsetMs = offset
+            }
         }
+    }
+
+    private suspend fun sendWithRetry(
+        req: HttpRequest,
+        maxAttempts: Int = 3
+    ): HttpResponse<String> {
+        var attempt = 0
+        var lastError: Exception? = null
+        while (attempt < maxAttempts) {
+            attempt++
+            try {
+                val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
+                updateServerClockOffset(resp)
+                val code = resp.statusCode()
+                if (code !in 500..599 && code != 429 || attempt >= maxAttempts) {
+                    return resp
+                }
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt >= maxAttempts) throw e
+            }
+            val baseDelay = (250L shl (attempt - 1)).coerceAtMost(2_000L)
+            val jitter = Random.nextLong(0L, 180L)
+            delay(baseDelay + jitter)
+        }
+        throw lastError ?: FirebaseApiException(0, "Network request failed.")
     }
 
     private fun requireConfigured() {
@@ -139,7 +174,7 @@ class FirebaseRestClient(
         val expiresIn = obj.str("expiresIn").toLongOrNull() ?: 3600L
         val cleanName = displayName.trim().ifBlank { cleaned.removePrefix("@").substringBefore('@') }
         val handle = cleaned.removePrefix("@").substringBefore('@').replace(Regex("[^a-z0-9_]"), "").take(24)
-        SavedDesktopSession(
+        val newSession = SavedDesktopSession(
             uid = uid,
             email = email,
             username = handle,
@@ -148,6 +183,68 @@ class FirebaseRestClient(
             refreshToken = refreshToken,
             expiresAtMs = System.currentTimeMillis() + (expiresIn - 60L).coerceAtLeast(60L) * 1000L
         )
+        // Best-effort initial Firestore profile doc strictly satisfying firestore.rules create checks
+        runCatching {
+            val fields = buildJsonObject {
+                put("uid", FirestoreValueCodec.stringVal(uid))
+                put("email", FirestoreValueCodec.stringVal(email))
+                put("username", FirestoreValueCodec.stringVal(handle))
+                put("displayName", FirestoreValueCodec.stringVal(cleanName))
+                put("name", FirestoreValueCodec.stringVal(cleanName))
+                put("photoURL", FirestoreValueCodec.stringVal(""))
+                put("theme", FirestoreValueCodec.stringVal("noir"))
+                put("ludoWins", FirestoreValueCodec.intVal(0L))
+                put("totalChats", FirestoreValueCodec.intVal(0L))
+                put("totalMessagesSent", FirestoreValueCodec.intVal(0L))
+            }
+            val mask = listOf("uid", "email", "username", "displayName", "name", "photoURL", "theme", "ludoWins", "totalChats", "totalMessagesSent")
+            firestorePatch("users/$uid", fields, mask, idToken)
+            if (handle.length >= 3) {
+                val existing = lookupUsernameRecord(handle)
+                if (existing == null) {
+                    val uFields = buildJsonObject {
+                        put("uid", FirestoreValueCodec.stringVal(uid))
+                        put("username", FirestoreValueCodec.stringVal(handle))
+                        put("email", FirestoreValueCodec.stringVal(email))
+                        put("authEmail", FirestoreValueCodec.stringVal(email))
+                    }
+                    firestorePatch("usernames/$handle", uFields, listOf("uid", "username", "email", "authEmail"), idToken)
+                }
+            }
+        }
+        newSession
+    }
+
+    suspend fun sendPasswordResetEmail(rawIdentifier: String): String = withContext(Dispatchers.IO) {
+        requireConfigured()
+        val cleaned = rawIdentifier.trim().lowercase(Locale.US)
+        if (cleaned.isBlank()) {
+            throw FirebaseApiException(400, "Enter your email or @username first.")
+        }
+        val targetEmail = if (isEmailInput(cleaned)) {
+            cleaned
+        } else {
+            val normalizedUser = cleaned.removePrefix("@").replace(" ", "")
+            val lookup = lookupUsernameRecord(normalizedUser)
+            val resolved = listOfNotNull(lookup?.email, lookup?.authEmail)
+                .map { it.trim().lowercase(Locale.US) }
+                .firstOrNull { isEmailInput(it) && !it.endsWith("@chatapp.local") }
+            resolved ?: throw FirebaseApiException(
+                404,
+                "No resettable email found for @$normalizedUser. Enter your account email address."
+            )
+        }
+        val body = buildJsonObject {
+            put("requestType", "PASSWORD_RESET")
+            put("email", targetEmail)
+        }.toString()
+        val url = "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${enc(config.apiKey)}"
+        val resp = postJson(url, body)
+        val obj = parseObject(resp.body())
+        if (resp.statusCode() !in 200..299) {
+            throw FirebaseApiException(resp.statusCode(), friendlyAuthError(extractErrorMessage(obj)))
+        }
+        targetEmail
     }
 
     private fun signInWithPassword(email: String, password: String): SavedDesktopSession {
@@ -179,11 +276,10 @@ class FirebaseRestClient(
         val req = HttpRequest.newBuilder()
             .uri(URI.create("https://securetoken.googleapis.com/v1/token?key=${enc(config.apiKey)}"))
             .header("Content-Type", "application/x-www-form-urlencoded")
-            .timeout(Duration.ofSeconds(12))
+            .timeout(REQUEST_TIMEOUT)
             .POST(HttpRequest.BodyPublishers.ofString(form))
             .build()
-        val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
-        updateServerClockOffset(resp)
+        val resp = sendWithRetry(req, maxAttempts = 2)
         val obj = parseObject(resp.body())
         if (resp.statusCode() !in 200..299) {
             throw FirebaseApiException(resp.statusCode(), "Session expired. Please sign in again.")
@@ -206,7 +302,7 @@ class FirebaseRestClient(
         val url = "${firestoreDocumentsBaseUrl()}/usernames/${enc(clean)}"
         val req = HttpRequest.newBuilder()
             .uri(URI.create(url))
-            .timeout(Duration.ofSeconds(6))
+            .timeout(REQUEST_TIMEOUT)
             .GET()
             .build()
         val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
@@ -220,24 +316,30 @@ class FirebaseRestClient(
         )
     }.getOrNull()
 
-    fun fetchUserProfileSafe(uid: String, idToken: String): UserProfileLite? = runCatching {
+    fun fetchUserProfileSafe(uid: String, idToken: String, forceRefresh: Boolean = false): UserProfileLite? = runCatching {
         if (uid.isBlank() || config.projectId.isBlank()) return null
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            profileCache[uid]?.takeIf { it.expiresAtMs > now }?.let { return it.profile }
+        }
         val url = "${firestoreDocumentsBaseUrl()}/users/${enc(uid)}"
         val req = HttpRequest.newBuilder()
             .uri(URI.create(url))
             .header("Authorization", "Bearer $idToken")
-            .timeout(Duration.ofSeconds(6))
+            .timeout(REQUEST_TIMEOUT)
             .GET()
             .build()
         val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
         if (resp.statusCode() !in 200..299) return null
         val fields = parseObject(resp.body())["fields"]?.jsonObject ?: return null
-        UserProfileLite(
+        val profile = UserProfileLite(
             uid = fields.firestoreString("uid").orEmpty().ifBlank { uid },
             username = fields.firestoreString("username").orEmpty(),
             displayName = fields.firestoreString("displayName") ?: fields.firestoreString("name").orEmpty(),
             photoUrl = fields.firestoreString("photoURL") ?: fields.firestoreString("photoUrl").orEmpty()
         )
+        profileCache[uid] = CachedProfile(profile, now + PROFILE_CACHE_TTL_MS)
+        profile
     }.getOrNull()
 
     suspend fun firestoreGet(docPath: String, idToken: String): JsonObject? = withContext(Dispatchers.IO) {
@@ -246,11 +348,10 @@ class FirebaseRestClient(
         val req = HttpRequest.newBuilder()
             .uri(URI.create(url))
             .header("Authorization", "Bearer $idToken")
-            .timeout(Duration.ofSeconds(12))
+            .timeout(REQUEST_TIMEOUT)
             .GET()
             .build()
-        val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
-        updateServerClockOffset(resp)
+        val resp = sendWithRetry(req, maxAttempts = 2)
         if (resp.statusCode() == 404) return@withContext null
         if (resp.statusCode() !in 200..299) {
             throw FirebaseApiException(resp.statusCode(), "Firestore GET failed (${resp.statusCode()}): ${resp.body().take(180)}")
@@ -299,11 +400,10 @@ class FirebaseRestClient(
             .uri(URI.create(url))
             .header("Authorization", "Bearer $idToken")
             .header("Content-Type", "application/json")
-            .timeout(Duration.ofSeconds(12))
+            .timeout(REQUEST_TIMEOUT)
             .method("PATCH", HttpRequest.BodyPublishers.ofString(body))
             .build()
-        val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
-        updateServerClockOffset(resp)
+        val resp = sendWithRetry(req, maxAttempts = 2)
         if (resp.statusCode() !in 200..299) {
             throw FirebaseApiException(resp.statusCode(), "Firestore PATCH failed (${resp.statusCode()}): ${resp.body().take(200)}")
         }
@@ -335,11 +435,10 @@ class FirebaseRestClient(
         val req = HttpRequest.newBuilder()
             .uri(URI.create(url))
             .header("Authorization", "Bearer $idToken")
-            .timeout(Duration.ofSeconds(10))
+            .timeout(REQUEST_TIMEOUT)
             .DELETE()
             .build()
-        val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
-        updateServerClockOffset(resp)
+        val resp = sendWithRetry(req, maxAttempts = 2)
         if (resp.statusCode() !in 200..299 && resp.statusCode() != 404) {
             throw FirebaseApiException(resp.statusCode(), "Firestore DELETE failed (${resp.statusCode()}): ${resp.body().take(160)}")
         }
@@ -355,11 +454,10 @@ class FirebaseRestClient(
         val url = rtdbUrl(path, idToken)
         val req = HttpRequest.newBuilder()
             .uri(URI.create(url))
-            .timeout(Duration.ofSeconds(10))
+            .timeout(REQUEST_TIMEOUT)
             .GET()
             .build()
-        val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
-        updateServerClockOffset(resp)
+        val resp = sendWithRetry(req, maxAttempts = 3)
         if (resp.statusCode() !in 200..299) {
             throw FirebaseApiException(resp.statusCode(), "RTDB GET failed (${resp.statusCode()})")
         }
@@ -372,11 +470,10 @@ class FirebaseRestClient(
         val req = HttpRequest.newBuilder()
             .uri(URI.create(url))
             .header("Content-Type", "application/json")
-            .timeout(Duration.ofSeconds(10))
+            .timeout(REQUEST_TIMEOUT)
             .PUT(HttpRequest.BodyPublishers.ofString(payload.toString()))
             .build()
-        val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
-        updateServerClockOffset(resp)
+        val resp = sendWithRetry(req, maxAttempts = 3)
         if (resp.statusCode() !in 200..299) {
             throw FirebaseApiException(resp.statusCode(), "RTDB PUT failed (${resp.statusCode()}): ${resp.body().take(160)}")
         }
@@ -387,11 +484,10 @@ class FirebaseRestClient(
         val req = HttpRequest.newBuilder()
             .uri(URI.create(url))
             .header("Content-Type", "application/json")
-            .timeout(Duration.ofSeconds(10))
+            .timeout(REQUEST_TIMEOUT)
             .method("PATCH", HttpRequest.BodyPublishers.ofString(payload.toString()))
             .build()
-        val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
-        updateServerClockOffset(resp)
+        val resp = sendWithRetry(req, maxAttempts = 3)
         if (resp.statusCode() !in 200..299) {
             throw FirebaseApiException(resp.statusCode(), "RTDB PATCH failed (${resp.statusCode()}): ${resp.body().take(160)}")
         }
@@ -402,11 +498,10 @@ class FirebaseRestClient(
         val req = HttpRequest.newBuilder()
             .uri(URI.create(url))
             .header("Content-Type", "application/json")
-            .timeout(Duration.ofSeconds(10))
+            .timeout(REQUEST_TIMEOUT)
             .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
             .build()
-        val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
-        updateServerClockOffset(resp)
+        val resp = sendWithRetry(req, maxAttempts = 2)
         if (resp.statusCode() !in 200..299) {
             throw FirebaseApiException(resp.statusCode(), "RTDB POST failed (${resp.statusCode()}): ${resp.body().take(160)}")
         }
@@ -417,11 +512,10 @@ class FirebaseRestClient(
         val url = rtdbUrl(path, idToken)
         val req = HttpRequest.newBuilder()
             .uri(URI.create(url))
-            .timeout(Duration.ofSeconds(10))
+            .timeout(REQUEST_TIMEOUT)
             .DELETE()
             .build()
-        val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
-        updateServerClockOffset(resp)
+        val resp = sendWithRetry(req, maxAttempts = 2)
         if (resp.statusCode() !in 200..299 && resp.statusCode() != 404) {
             throw FirebaseApiException(resp.statusCode(), "RTDB DELETE failed (${resp.statusCode()})")
         }
@@ -440,11 +534,12 @@ class FirebaseRestClient(
             val token = tokenProvider()
             var sseOpened = false
             try {
+                // Persistent SSE stream: no short HttpRequest timeout (that terminates the response body prematurely).
+                // Keep-alive frames, EOF, and auth_revoked handle lifecycle cleanly.
                 val req = HttpRequest.newBuilder()
                     .uri(URI.create(rtdbUrl(path, token)))
                     .header("Accept", "text/event-stream")
                     .header("Cache-Control", "no-cache")
-                    .timeout(Duration.ofSeconds(45))
                     .GET()
                     .build()
                 val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream())
@@ -515,7 +610,7 @@ class FirebaseRestClient(
         val req = HttpRequest.newBuilder()
             .uri(URI.create(url))
             .header("Content-Type", "application/json")
-            .timeout(Duration.ofSeconds(12))
+            .timeout(REQUEST_TIMEOUT)
             .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
             .build()
         val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
@@ -546,6 +641,9 @@ class FirebaseRestClient(
     }
 
     companion object {
+        val REQUEST_TIMEOUT: Duration = Duration.ofSeconds(15)
+        private const val PROFILE_CACHE_TTL_MS = 10 * 60 * 1000L
+
         fun isEmailInput(input: String): Boolean {
             val clean = input.trim().lowercase(Locale.US)
             val at = clean.indexOf('@')

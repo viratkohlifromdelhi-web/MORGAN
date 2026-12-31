@@ -708,6 +708,61 @@ async function firestoreListCollection(
   return docs;
 }
 
+async function firestoreRunQueryByEquality(
+  sa: ServiceAccount,
+  accessToken: string,
+  collectionId: string,
+  fieldPath: string,
+  stringValue: string,
+  limit = 50,
+  selectFieldPaths: string[] = [],
+): Promise<{ id: string; data: Record<string, unknown> }[]> {
+  const url = `${firestoreBaseUrl(sa.project_id)}:runQuery`;
+  const structuredQuery: Record<string, unknown> = {
+    from: [{ collectionId }],
+    where: {
+      fieldFilter: {
+        field: { fieldPath },
+        op: "EQUAL",
+        value: { stringValue },
+      },
+    },
+    limit,
+  };
+  if (selectFieldPaths.length > 0) {
+    structuredQuery.select = {
+      fields: selectFieldPaths.map((fp) => ({ fieldPath: fp })),
+    };
+  }
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ structuredQuery }),
+  });
+  if (!resp.ok) {
+    await resp.body?.cancel();
+    throw new Error(
+      `Firestore runQuery failed (${resp.status}) for ${collectionId}`,
+    );
+  }
+  const rows = await resp.json();
+  const docs: { id: string; data: Record<string, unknown> }[] = [];
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const doc = row?.document;
+      if (!doc?.name) continue;
+      const id = String(doc.name).split("/").pop() ?? "";
+      if (id) {
+        docs.push({ id, data: fsDecodeFields(doc.fields) });
+      }
+    }
+  }
+  return docs;
+}
+
 async function pruneDeadTokens(
   sa: ServiceAccount,
   accessToken: string,
@@ -2322,6 +2377,67 @@ function pickNudgeAngle(
   return "FUN_JOKE";
 }
 
+const AUTOPILOT_HEARTBEAT_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const AUTOPILOT_PRECHECK_BUFFER_BEFORE_MIN = 30;
+const AUTOPILOT_PRECHECK_BUFFER_AFTER_MIN = 15;
+
+function isMinutesWithinWrappedWindow(
+  minutesOfDay: number,
+  targetHour: number,
+  targetMinute: number,
+  beforeMin: number,
+  afterMin: number,
+): boolean {
+  const target = targetHour * 60 + targetMinute;
+  const start = ((target - beforeMin) % 1440 + 1440) % 1440;
+  const span = beforeMin + AUTO_SLOT_WINDOW_MIN + afterMin;
+  const delta = ((minutesOfDay - start) % 1440 + 1440) % 1440;
+  return delta <= span;
+}
+
+function isWithinAnyEnabledSlotWindow(
+  minutesOfDay: number,
+  cfg: AutopilotConfig,
+): boolean {
+  if (
+    cfg.morningEnabled &&
+    isMinutesWithinWrappedWindow(
+      minutesOfDay,
+      cfg.morningHourIst,
+      cfg.morningMinuteIst,
+      AUTOPILOT_PRECHECK_BUFFER_BEFORE_MIN,
+      AUTOPILOT_PRECHECK_BUFFER_AFTER_MIN,
+    )
+  ) {
+    return true;
+  }
+  if (
+    cfg.nudgeEnabled &&
+    isMinutesWithinWrappedWindow(
+      minutesOfDay,
+      cfg.nudgeHourIst,
+      cfg.nudgeMinuteIst,
+      AUTOPILOT_PRECHECK_BUFFER_BEFORE_MIN,
+      AUTOPILOT_PRECHECK_BUFFER_AFTER_MIN,
+    )
+  ) {
+    return true;
+  }
+  if (
+    cfg.eveningEnabled &&
+    isMinutesWithinWrappedWindow(
+      minutesOfDay,
+      cfg.eveningHourIst,
+      cfg.eveningMinuteIst,
+      AUTOPILOT_PRECHECK_BUFFER_BEFORE_MIN,
+      AUTOPILOT_PRECHECK_BUFFER_AFTER_MIN,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 async function handleAutoDispatch(
   sa: ServiceAccount,
   accessToken: string,
@@ -2331,9 +2447,31 @@ async function handleAutoDispatch(
   const logId = `auto_${nowMs}_${crypto.randomUUID().slice(0, 8)}`;
 
   const cfg = await loadAutopilotConfig(sa, accessToken);
-  await firestorePatchPaths(sa, accessToken, "notificationConfig/autopilot", {
-    lastHeartbeatAtMs: nowMs,
-  }).catch(() => {});
+  if (nowMs - cfg.lastHeartbeatAtMs >= AUTOPILOT_HEARTBEAT_INTERVAL_MS) {
+    await firestorePatchPaths(sa, accessToken, "notificationConfig/autopilot", {
+      lastHeartbeatAtMs: nowMs,
+    }).catch(() => {});
+  }
+
+  // Quota guard: skip scanning all `users` and writing idle SKIPPED logs outside enabled IST windows.
+  if (!isWithinAnyEnabledSlotWindow(istClock.minutesOfDay, cfg)) {
+    return jsonResponse({
+      ok: true,
+      mode: "AUTO_DISPATCH",
+      logId,
+      ranAtMs: nowMs,
+      slotEvaluated: [],
+      sentCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      prunedTokens: 0,
+      aiModelUsed: "none",
+      sampleTitle: "",
+      sampleBody: "",
+      status: "SKIPPED",
+      reason: "outside_active_slot_window",
+    });
+  }
 
   const userDocs = await firestoreListCollection(
     sa,
@@ -2589,24 +2727,26 @@ async function handleAutoDispatch(
     ? (sendRes.failedUsers > 0 ? "PARTIAL" : "OK")
     : (pushes.length === 0 ? "SKIPPED" : "ERROR");
 
-  await persistRunLog(sa, accessToken, {
-    id: logId,
-    ranAtMs: nowMs,
-    mode: "AUTO_DISPATCH",
-    sentCount: sendRes.sentUsers,
-    skippedCount,
-    failedCount: sendRes.failedUsers,
-    aiModelUsed,
-    sampleTitle,
-    sampleBody,
-    status,
-    error: status === "ERROR" ? "All auto-dispatch FCM deliveries failed" : "",
-    metadata: {
-      istDate: istClock.dateStr,
-      activeSlots,
-      prunedTokens: sendRes.prunedTokens,
-    },
-  });
+  if (status !== "SKIPPED" || pushes.length > 0 || sendRes.failedUsers > 0) {
+    await persistRunLog(sa, accessToken, {
+      id: logId,
+      ranAtMs: nowMs,
+      mode: "AUTO_DISPATCH",
+      sentCount: sendRes.sentUsers,
+      skippedCount,
+      failedCount: sendRes.failedUsers,
+      aiModelUsed,
+      sampleTitle,
+      sampleBody,
+      status,
+      error: status === "ERROR" ? "All auto-dispatch FCM deliveries failed" : "",
+      metadata: {
+        istDate: istClock.dateStr,
+        activeSlots,
+        prunedTokens: sendRes.prunedTokens,
+      },
+    });
+  }
 
   return jsonResponse({
     ok: status !== "ERROR",
@@ -2651,13 +2791,14 @@ async function handleProcessSchedules(
     }
     rawSchedules = [single];
   } else {
-    rawSchedules = await firestoreListCollection(
+    // Single-field EQUAL query uses Firestore's automatic index (no composite index needed).
+    rawSchedules = await firestoreRunQueryByEquality(
       sa,
       accessToken,
       "notificationSchedules",
-      [],
-      200,
-      500,
+      "status",
+      "ACTIVE",
+      50,
     );
   }
 

@@ -1,10 +1,16 @@
 package com.example.ludo.desktop.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector2D
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -17,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
@@ -47,6 +55,7 @@ import com.example.ludo.LudoRoomSnapshot
 import com.example.ludo.LudoSeat
 import com.example.ludo.LudoTapCandidate
 import com.example.ludo.LudoTapResolution
+import kotlinx.coroutines.launch
 import java.awt.Cursor
 import kotlin.math.PI
 import kotlin.math.cos
@@ -180,6 +189,39 @@ fun LudoDesktopBoardCanvas(
         return result
     }
 
+    // Smoothly animate token positions on move without fighting resize snaps
+    val animatedTokenPositions = remember { mutableMapOf<String, Animatable<Offset, AnimationVector2D>>() }
+    val lastBoardSizeRef = remember { mutableStateOf(0f) }
+    val lastRotationRef = remember { mutableStateOf(rotationSteps) }
+    LaunchedEffect(game.tokens, boardSizePx, rotationSteps, isSixPlayer) {
+        if (boardSizePx <= 0f) return@LaunchedEffect
+        val instantSnap = kotlin.math.abs(boardSizePx - lastBoardSizeRef.value) > 1f ||
+            rotationSteps != lastRotationRef.value
+        lastBoardSizeRef.value = boardSizePx
+        lastRotationRef.value = rotationSteps
+        val targets = computeTokenPositions(boardSizePx)
+        targets.forEach { t ->
+            val key = "${t.seat}_${t.tokenIdx}"
+            val targetOffset = Offset(t.screenX, t.screenY)
+            val anim = animatedTokenPositions.getOrPut(key) {
+                Animatable(targetOffset, Offset.VectorConverter)
+            }
+            if (instantSnap) {
+                anim.snapTo(targetOffset)
+            } else if ((anim.targetValue - targetOffset).getDistance() > 1f) {
+                launch {
+                    anim.animateTo(
+                        targetValue = targetOffset,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     val isHoveringMovable = hoveredTokenKey != null
 
     Box(
@@ -256,8 +298,13 @@ fun LudoDesktopBoardCanvas(
             val tokens = computeTokenPositions(sizePx)
             // Draw stationary tokens first, movable tokens on top for clear visibility
             tokens.sortedBy { if (it.isMovable) 1 else 0 }.forEach { t ->
-                val isHovered = hoveredTokenKey == "${t.seat}_${t.tokenIdx}"
-                drawTokenPawn(t, pulse, isHovered, rules.colorblindShapes, boardLine)
+                val key = "${t.seat}_${t.tokenIdx}"
+                val isHovered = hoveredTokenKey == key
+                val animPos = animatedTokenPositions[key]?.value
+                val drawToken = if (animPos != null && kotlin.math.abs(boardSizePx - sizePx) <= 1f) {
+                    t.copy(screenX = animPos.x, screenY = animPos.y)
+                } else t
+                drawTokenPawn(drawToken, pulse, isHovered, rules.colorblindShapes, boardLine)
             }
         }
     }
@@ -625,10 +672,31 @@ fun LudoDiceWidget(
     val borderColor = if (canRoll) palette.nothingRed else palette.hairlineStrong
     val bgColor = if (canRoll) palette.surfaceCard else palette.surfaceLow
 
+    val spinTransition = rememberInfiniteTransition(label = "dice_spin")
+    val rollingAngle by spinTransition.animateFloat(
+        initialValue = -14f,
+        targetValue = 14f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(95, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dice_angle"
+    )
+    val scaleAnim by animateFloatAsState(
+        targetValue = if (isRolling) 0.92f else if (canRoll) 1.02f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 420f),
+        label = "dice_scale"
+    )
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(size)
+            .graphicsLayer {
+                rotationZ = if (isRolling) rollingAngle else 0f
+                scaleX = scaleAnim
+                scaleY = scaleAnim
+            }
             .clip(RoundedCornerShape(16.dp))
             .background(bgColor)
             .border(if (canRoll) 2.dp else 1.2.dp, borderColor, RoundedCornerShape(16.dp))

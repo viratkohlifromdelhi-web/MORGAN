@@ -5,12 +5,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -57,8 +63,10 @@ fun SignInDesktopScreen(
     firebaseConfigured: Boolean,
     isLoading: Boolean,
     errorMessage: String?,
+    infoMessage: String? = null,
     onSignIn: (identifier: String, password: String) -> Unit,
     onSignUp: (identifier: String, password: String, displayName: String) -> Unit,
+    onForgotPassword: (identifier: String) -> Unit = {},
     onContinueOffline: () -> Unit,
     darkTheme: Boolean,
     onToggleTheme: () -> Unit
@@ -163,6 +171,22 @@ fun SignInDesktopScreen(
                     color = palette.nothingRedText
                 )
             }
+            if (!infoMessage.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surfaceLow)
+                        .border(1.dp, palette.hairlineStrong, RoundedCornerShape(10.dp))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = infoMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkPrimary
+                    )
+                }
+            }
 
             Button(
                 onClick = {
@@ -184,15 +208,30 @@ fun SignInDesktopScreen(
                 }
             }
 
-            TextButton(
-                onClick = { isSignUp = !isSignUp },
-                modifier = Modifier.align(Alignment.CenterHorizontally)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = if (isSignUp) Arrangement.Center else Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (isSignUp) "Already have a Morgan account? Sign in" else "New here? Create a Morgan account",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.inkSecondary
-                )
+                TextButton(onClick = { isSignUp = !isSignUp }) {
+                    Text(
+                        text = if (isSignUp) "Already have an account? Sign in" else "Create account",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkSecondary
+                    )
+                }
+                if (!isSignUp) {
+                    TextButton(
+                        onClick = { onForgotPassword(identifier) },
+                        enabled = !isLoading && firebaseConfigured
+                    ) {
+                        Text(
+                            text = "Forgot password?",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.nothingRedText
+                        )
+                    }
+                }
             }
 
             HorizontalDivider(color = palette.hairline)
@@ -210,6 +249,7 @@ fun SignInDesktopScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LobbyDesktopScreen(
     session: SavedDesktopSession?,
@@ -223,7 +263,7 @@ fun LobbyDesktopScreen(
     onSignOut: () -> Unit,
     onCreateOnlineRoom: (maxPlayers: Int, rules: LudoRulesConfig) -> Unit,
     onJoinOnlineRoom: (code: String) -> Unit,
-    onStartOfflineMatch: (playerCount: Int, rules: LudoRulesConfig) -> Unit
+    onStartOfflineMatch: (playerCount: Int, rules: LudoRulesConfig, passAndPlay: Boolean) -> Unit
 ) {
     val palette = LocalNothingPalette.current
     var selectedMode by remember { mutableStateOf(LudoMode.CLASSICAL) }
@@ -282,20 +322,31 @@ fun LobbyDesktopScreen(
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = palette.inkPrimary)
                         }
-                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = palette.surfaceCard,
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
                             DropdownMenuItem(
-                                text = { Text(if (soundEnabled) "Sound: On" else "Sound: Off") },
-                                leadingIcon = { Icon(if (soundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff, null) },
+                                text = { Text(if (soundEnabled) "Sound: On" else "Sound: Off", color = palette.inkPrimary) },
+                                leadingIcon = {
+                                    Icon(
+                                        if (soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                        null,
+                                        tint = palette.inkPrimary
+                                    )
+                                },
                                 onClick = { onToggleSound(); menuExpanded = false }
                             )
                             DropdownMenuItem(
-                                text = { Text(if (darkTheme) "White Ceramic Theme" else "Dark OLED Theme") },
-                                leadingIcon = { Icon(if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode, null) },
+                                text = { Text(if (darkTheme) "White Ceramic Theme" else "Dark OLED Theme", color = palette.inkPrimary) },
+                                leadingIcon = { Icon(if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode, null, tint = palette.inkPrimary) },
                                 onClick = { onToggleTheme(); menuExpanded = false }
                             )
                             DropdownMenuItem(
-                                text = { Text(if (isOfflineMode) "Sign in to Online" else "Sign out") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, null) },
+                                text = { Text(if (isOfflineMode) "Sign in to Online" else "Sign out", color = palette.inkPrimary) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, null, tint = palette.inkPrimary) },
                                 onClick = { onSignOut(); menuExpanded = false }
                             )
                         }
@@ -504,30 +555,44 @@ fun LobbyDesktopScreen(
                             .background(palette.surfaceCard)
                             .border(1.dp, palette.hairline, RoundedCornerShape(18.dp))
                             .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("PLAY OFFLINE · LOCAL / BOTS", style = MaterialTheme.typography.labelSmall, color = palette.inkTertiary)
+                        Text("PLAY OFFLINE · LOCAL", style = MaterialTheme.typography.labelSmall, color = palette.inkTertiary)
                         Text(
-                            "Instant match against smart PBRS bots using the exact same rules & 60-second clock.",
+                            "Play vs. smart bots or share this PC for Pass-and-Play (2–6P) with the same 60-second clock.",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.inkSecondary
                         )
                         Button(
-                            onClick = { onStartOfflineMatch(maxPlayers, effectiveRules) },
+                            onClick = { onStartOfflineMatch(maxPlayers, effectiveRules, false) },
                             enabled = !isBusy,
                             colors = ButtonDefaults.buttonColors(containerColor = palette.inkPrimary, contentColor = palette.surfaceCard),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) {
-                            Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.SmartToy, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("PLAY VS BOTS (${maxPlayers}P)", style = MaterialTheme.typography.labelMedium)
                         }
+                        OutlinedButton(
+                            onClick = { onStartOfflineMatch(maxPlayers, effectiveRules, true) },
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
+                        ) {
+                            Icon(Icons.Default.People, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("PASS & PLAY (${maxPlayers}P)", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
 
-                    // Active Rules Summary Pills
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        effectiveRules.summaryBadges().take(4).forEach { badge ->
+                    // Active Rules Summary Pills (wraps cleanly on narrow 920px windows)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        effectiveRules.summaryBadges().forEach { badge ->
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
@@ -597,7 +662,7 @@ fun WaitingRoomDesktopScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     IconButton(onClick = onLeave) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Leave lobby", tint = palette.inkPrimary)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Leave lobby", tint = palette.inkPrimary)
                     }
                     Column {
                         Text("WAITING ROOM", style = MaterialTheme.typography.headlineSmall, color = palette.inkPrimary)
@@ -791,7 +856,9 @@ fun GameDesktopScreen(
     onToggleTheme: () -> Unit,
     onToggleSound: () -> Unit,
     onPlayAgain: (() -> Unit)?,
-    onLeave: () -> Unit
+    onLeave: () -> Unit,
+    serverNowMsProvider: () -> Long = { System.currentTimeMillis() },
+    escapeSignal: Int = 0
 ) {
     val palette = LocalNothingPalette.current
     val game = snapshot.game
@@ -804,13 +871,13 @@ fun GameDesktopScreen(
         } else emptySet()
     }
 
-    // Monotonic 60-second timer anchored once per turnKey
+    // Monotonic 60-second timer anchored once per turnKey using authoritative server clock offset
     val turnKey = remember(game.matchId, game.turnSeat, game.phase, game.turnStartedAt, game.seq) {
         LudoTurnTimerMath.buildTurnKey(game.matchId, game.turnSeat, game.phase, game.turnStartedAt, game.seq)
     }
     val anchor = remember(turnKey) {
         val nowMono = LudoTurnTimerMath.monotonicMillis()
-        val serverNow = System.currentTimeMillis()
+        val serverNow = serverNowMsProvider()
         val rem = LudoTurnTimerMath.computeAuthoritativeRemainingMs(
             turnExpiresAt = game.turnExpiresAt,
             turnStartedAt = game.turnStartedAt,
@@ -839,9 +906,17 @@ fun GameDesktopScreen(
 
     var menuExpanded by remember { mutableStateOf(false) }
     var showRulesDialog by remember { mutableStateOf(false) }
+    var showEmojiPicker by remember { mutableStateOf(false) }
     var rightTab by remember { mutableStateOf(RightRailTab.MATCH) }
     var lastSeenChatCount by remember { mutableIntStateOf(0) }
     val unreadChatCount = (roomChatMessages.size - lastSeenChatCount).coerceAtLeast(0)
+    LaunchedEffect(escapeSignal) {
+        if (escapeSignal > 0) {
+            menuExpanded = false
+            showRulesDialog = false
+            showEmojiPicker = false
+        }
+    }
     LaunchedEffect(rightTab, roomChatMessages.size) {
         if (rightTab == RightRailTab.CHAT) {
             lastSeenChatCount = roomChatMessages.size
@@ -995,25 +1070,36 @@ fun GameDesktopScreen(
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Match menu", tint = palette.inkPrimary)
                         }
-                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = palette.surfaceCard,
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
                             DropdownMenuItem(
-                                text = { Text(if (soundEnabled) "Sound: On" else "Sound: Off") },
-                                leadingIcon = { Icon(if (soundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff, null) },
+                                text = { Text(if (soundEnabled) "Sound: On" else "Sound: Off", color = palette.inkPrimary) },
+                                leadingIcon = {
+                                    Icon(
+                                        if (soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                        null,
+                                        tint = palette.inkPrimary
+                                    )
+                                },
                                 onClick = { onToggleSound(); menuExpanded = false }
                             )
                             DropdownMenuItem(
-                                text = { Text(if (darkTheme) "White Ceramic Theme" else "Dark OLED Theme") },
-                                leadingIcon = { Icon(if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode, null) },
+                                text = { Text(if (darkTheme) "White Ceramic Theme" else "Dark OLED Theme", color = palette.inkPrimary) },
+                                leadingIcon = { Icon(if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode, null, tint = palette.inkPrimary) },
                                 onClick = { onToggleTheme(); menuExpanded = false }
                             )
                             DropdownMenuItem(
-                                text = { Text("Mode Rules") },
-                                leadingIcon = { Icon(Icons.Default.Info, null) },
+                                text = { Text("Mode Rules", color = palette.inkPrimary) },
+                                leadingIcon = { Icon(Icons.Default.Info, null, tint = palette.inkPrimary) },
                                 onClick = { showRulesDialog = true; menuExpanded = false }
                             )
                             DropdownMenuItem(
-                                text = { Text("Leave Match") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, null) },
+                                text = { Text("Leave Match", color = palette.nothingRedText) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, null, tint = palette.nothingRedText) },
                                 onClick = { onLeave(); menuExpanded = false }
                             )
                         }
@@ -1172,19 +1258,74 @@ fun GameDesktopScreen(
                 Spacer(Modifier.weight(1f))
 
                 HorizontalDivider(color = palette.hairline)
-                Text("QUICK REACTIONS", style = MaterialTheme.typography.labelSmall, color = palette.inkTertiary)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("🔥", "😂", "👏", "😮", "💀").forEach { emoji ->
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.surfaceLow)
-                                .border(1.dp, palette.hairline, RoundedCornerShape(10.dp))
-                                .clickable { onSendReaction(emoji) }
-                        ) {
-                            Text(emoji, fontSize = 18.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("QUICK REACTIONS", style = MaterialTheme.typography.labelSmall, color = palette.inkTertiary)
+                    TextButton(
+                        onClick = { showEmojiPicker = !showEmojiPicker },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text(
+                            if (showEmojiPicker) "CLOSE" else "MORE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.nothingRedText
+                        )
+                    }
+                }
+                if (showEmojiPicker) {
+                    val reactionCatalog = remember {
+                        listOf(
+                            "🔥", "😂", "👏", "😮", "💀", "🎲", "👑", "😤",
+                            "🥳", "😭", "😎", "🤝", "⚡", "💣", "🎯", "🏆",
+                            "😅", "🫠", "🙏", "❤️", "👀", "🫡", "🎉", "🥶"
+                        )
+                    }
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(6),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(116.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.surfaceLow)
+                            .border(1.dp, palette.hairline, RoundedCornerShape(12.dp))
+                            .padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(reactionCatalog) { emoji ->
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.surfaceCard)
+                                    .clickable {
+                                        onSendReaction(emoji)
+                                        showEmojiPicker = false
+                                    }
+                            ) {
+                                Text(emoji, fontSize = 17.sp)
+                            }
+                        }
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("🔥", "😂", "👏", "😮", "💀").forEach { emoji ->
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.surfaceLow)
+                                    .border(1.dp, palette.hairline, RoundedCornerShape(10.dp))
+                                    .clickable { onSendReaction(emoji) }
+                            ) {
+                                Text(emoji, fontSize = 18.sp)
+                            }
                         }
                     }
                 }
@@ -1256,11 +1397,14 @@ private fun ModeRulesDialog(rules: LudoRulesConfig, onDismiss: () -> Unit) {
     val palette = LocalNothingPalette.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = palette.surfaceCard,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Text(
                 text = if (rules.mode == LudoMode.CLASSICAL) "Classical Ludo" else "Alpha · ${(rules.alphaSubtype ?: LudoAlphaSubtype.DYNAMIC_ARENA).label}",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                color = palette.inkPrimary
             )
         },
         text = {
@@ -1280,7 +1424,7 @@ private fun ModeRulesDialog(rules: LudoRulesConfig, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("CLOSE", style = MaterialTheme.typography.labelMedium)
+                Text("CLOSE", style = MaterialTheme.typography.labelMedium, color = palette.nothingRedText)
             }
         }
     )

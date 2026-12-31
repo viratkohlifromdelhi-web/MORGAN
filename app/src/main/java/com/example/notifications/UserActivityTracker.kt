@@ -27,8 +27,9 @@ import java.util.concurrent.ConcurrentHashMap
 object UserActivityTracker {
     private const val TAG = "UserActivityTracker"
     private const val FIELD_PROFILE = "notificationProfile"
-    private const val APP_OPEN_DEBOUNCE_MS = 5L * 60L * 1000L
-    private const val CHAT_SENT_DEBOUNCE_MS = 60L * 1000L
+    private const val PREFS_NAME = "morgan_activity_tracker_throttle"
+    private const val APP_OPEN_DEBOUNCE_MS = 30L * 60L * 1000L
+    private const val CHAT_SENT_DEBOUNCE_MS = 15L * 60L * 1000L
     private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -53,9 +54,11 @@ object UserActivityTracker {
         FirebaseProvider.bindContext(appContext)
 
         val nowMs = System.currentTimeMillis()
-        val prevMs = lastAppOpenWriteMs[cleanUid] ?: 0L
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prevMs = maxOf(lastAppOpenWriteMs[cleanUid] ?: 0L, prefs.getLong("app_open_$cleanUid", 0L))
         if (nowMs - prevMs < APP_OPEN_DEBOUNCE_MS) return
         lastAppOpenWriteMs[cleanUid] = nowMs
+        prefs.edit().putLong("app_open_$cleanUid", nowMs).apply()
 
         scope.launch {
             runCatching {

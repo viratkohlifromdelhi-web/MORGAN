@@ -95,27 +95,50 @@ object DesktopConfig {
     private fun sessionFile(): Path = appDataDir().resolve("session.properties")
     private fun prefsFile(): Path = appDataDir().resolve("prefs.properties")
 
-    fun loadSession(): SavedDesktopSession? = runCatching {
+    private fun writePropertiesAtomic(target: Path, props: Properties, comment: String) {
+        val dir = target.parent
+        Files.createDirectories(dir)
+        val tmp = Files.createTempFile(dir, target.fileName.toString(), ".tmp")
+        try {
+            Files.newOutputStream(tmp).use { props.store(it, comment) }
+            try {
+                Files.move(tmp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(tmp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: Exception) {
+            runCatching { Files.deleteIfExists(tmp) }
+            throw e
+        }
+    }
+
+    fun loadSession(): SavedDesktopSession? {
         val path = sessionFile()
         if (!Files.exists(path)) return null
-        val props = Properties()
-        Files.newInputStream(path).use { props.load(it) }
-        SavedDesktopSession(
-            uid = props.getProperty("uid", "").trim(),
-            email = props.getProperty("email", "").trim(),
-            username = props.getProperty("username", "").trim(),
-            displayName = props.getProperty("displayName", "").trim(),
-            photoUrl = props.getProperty("photoUrl", "").trim(),
-            idToken = props.getProperty("idToken", "").trim(),
-            refreshToken = props.getProperty("refreshToken", "").trim(),
-            expiresAtMs = props.getProperty("expiresAtMs", "0").trim().toLongOrNull() ?: 0L
-        ).takeIf { it.isValid }
-    }.getOrNull()
+        val loaded = runCatching {
+            val props = Properties()
+            Files.newInputStream(path).use { props.load(it) }
+            SavedDesktopSession(
+                uid = props.getProperty("uid", "").trim(),
+                email = props.getProperty("email", "").trim(),
+                username = props.getProperty("username", "").trim(),
+                displayName = props.getProperty("displayName", "").trim(),
+                photoUrl = props.getProperty("photoUrl", "").trim(),
+                idToken = props.getProperty("idToken", "").trim(),
+                refreshToken = props.getProperty("refreshToken", "").trim(),
+                expiresAtMs = props.getProperty("expiresAtMs", "0").trim().toLongOrNull() ?: 0L
+            )
+        }.getOrNull()
+        if (loaded == null || !loaded.isValid) {
+            // Corrupt or incomplete session file: remove so user recovers cleanly to Sign In
+            runCatching { Files.deleteIfExists(path) }
+            return null
+        }
+        return loaded
+    }
 
     fun saveSession(session: SavedDesktopSession) {
         runCatching {
-            val dir = appDataDir()
-            Files.createDirectories(dir)
             val props = Properties().apply {
                 setProperty("uid", session.uid)
                 setProperty("email", session.email)
@@ -126,7 +149,7 @@ object DesktopConfig {
                 setProperty("refreshToken", session.refreshToken)
                 setProperty("expiresAtMs", session.expiresAtMs.toString())
             }
-            Files.newOutputStream(sessionFile()).use { props.store(it, "Morgan Ludo Desktop session") }
+            writePropertiesAtomic(sessionFile(), props, "Morgan Ludo Desktop session")
         }
     }
 
@@ -149,13 +172,11 @@ object DesktopConfig {
 
     fun savePreferences(prefs: DesktopPreferences) {
         runCatching {
-            val dir = appDataDir()
-            Files.createDirectories(dir)
             val props = Properties().apply {
                 setProperty("darkTheme", prefs.darkTheme.toString())
                 setProperty("soundEnabled", prefs.soundEnabled.toString())
             }
-            Files.newOutputStream(prefsFile()).use { props.store(it, "Morgan Ludo Desktop preferences") }
+            writePropertiesAtomic(prefsFile(), props, "Morgan Ludo Desktop preferences")
         }
     }
 }

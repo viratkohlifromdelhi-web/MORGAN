@@ -255,9 +255,17 @@ object PushDispatcher {
 
     private suspend fun saveFcmTokenInternal(appCtx: Context, uid: String, token: String) {
         cachedLocalToken = token
+        val prefs = appCtx.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        val prevUid = prefs.getString("last_fcm_uid", null)
+        val prevToken = prefs.getString(KEY_LAST_TOKEN, null)
+        val prevSyncedAt = prefs.getLong("last_fcm_synced_at_ms", 0L)
+        val now = System.currentTimeMillis()
+        if (prevUid == uid && prevToken == token && (now - prevSyncedAt) < 24L * 60L * 60L * 1_000L) {
+            PushDiagnosticsStore.recordTokenSync(appCtx, token, "Synced (cached)")
+            return
+        }
         runCatching {
-            appCtx.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
+            prefs.edit()
                 .putString(KEY_LAST_TOKEN, token)
                 .apply()
         }
@@ -268,7 +276,6 @@ object PushDispatcher {
             PushDiagnosticsStore.recordTokenSync(appCtx, token, "Firestore unavailable")
             return
         }
-        val now = System.currentTimeMillis()
         runCatching {
             db.collection("users")
                 .document(uid)
@@ -281,6 +288,10 @@ object PushDispatcher {
                     SetOptions.merge()
                 )
                 .await()
+            prefs.edit()
+                .putString("last_fcm_uid", uid)
+                .putLong("last_fcm_synced_at_ms", now)
+                .apply()
             PushDiagnosticsStore.recordTokenSync(appCtx, token, "Synced to named DB")
         }.onFailure { err ->
             Log.w(TAG, "Failed saving FCM token to users/$uid: ${err.message}")

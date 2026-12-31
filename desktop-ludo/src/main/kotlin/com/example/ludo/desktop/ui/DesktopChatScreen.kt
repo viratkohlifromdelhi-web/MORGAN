@@ -496,7 +496,9 @@ fun DesktopChatScreen(
     if (showNewDmDialog) {
         AlertDialog(
             onDismissRequest = { showNewDmDialog = false },
-            title = { Text("New Direct Message", style = MaterialTheme.typography.titleMedium) },
+            containerColor = palette.surfaceCard,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("New Direct Message", style = MaterialTheme.typography.titleMedium, color = palette.inkPrimary) },
             text = {
                 OutlinedTextField(
                     value = newDmHandle,
@@ -513,11 +515,12 @@ fun DesktopChatScreen(
                             onStartNewDm(newDmHandle.trim())
                             showNewDmDialog = false
                         }
-                    }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.inkPrimary, contentColor = palette.surfaceCard)
                 ) { Text("START CHAT") }
             },
             dismissButton = {
-                TextButton(onClick = { showNewDmDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showNewDmDialog = false }) { Text("Cancel", color = palette.inkSecondary) }
             }
         )
     }

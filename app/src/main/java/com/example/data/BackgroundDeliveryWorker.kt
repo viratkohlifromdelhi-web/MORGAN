@@ -463,7 +463,7 @@ class BackgroundDeliveryWorker(
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()
                 val request = PeriodicWorkRequestBuilder<BackgroundDeliveryWorker>(
-                    15L,
+                    60L,
                     TimeUnit.MINUTES
                 )
                     .setConstraints(constraints)

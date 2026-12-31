@@ -17,11 +17,23 @@ class LocalLudoGameController(
 
     val localUid: String = "local_player"
 
+    @Volatile
+    var isPassAndPlay: Boolean = false
+        private set
+
+    fun activeHumanUid(): String {
+        val snap = _snapshot.value ?: return localUid
+        if (!isPassAndPlay) return localUid
+        return snap.playerBySeat(snap.game.turnSeat)?.uid ?: localUid
+    }
+
     fun startOfflineMatch(
         playerCount: Int,
         rules: LudoRulesConfig,
-        playerName: String = "You"
+        playerName: String = "You",
+        passAndPlay: Boolean = false
     ): LudoRoomSnapshot {
+        isPassAndPlay = passAndPlay
         val safeCount = playerCount.coerceIn(2, 6)
         val normalizedRules = rules.normalized(safeCount)
         val seats = LudoEngine.seatOrderForMaxPlayers(safeCount)
@@ -29,11 +41,21 @@ class LocalLudoGameController(
         val roomSeed = random.nextLong()
         val players = LinkedHashMap<String, LudoPlayer>()
         seats.forEachIndexed { idx, seat ->
-            val uid = if (idx == 0) localUid else "bot_$seat"
-            val label = if (idx == 0) playerName.ifBlank { "You" } else "Bot ${LudoSeat.fromIndex(seat).label}"
+            val seatLabel = LudoSeat.fromIndex(seat).label
+            val uid = when {
+                passAndPlay -> if (idx == 0) localUid else "local_seat_$seat"
+                idx == 0 -> localUid
+                else -> "bot_$seat"
+            }
+            val label = when {
+                passAndPlay && idx == 0 -> playerName.ifBlank { seatLabel }
+                passAndPlay -> "$seatLabel (P${idx + 1})"
+                idx == 0 -> playerName.ifBlank { "You" }
+                else -> "Bot $seatLabel"
+            }
             players[uid] = LudoPlayer(
                 uid = uid,
-                username = if (idx == 0) "you" else "bot_${LudoSeat.fromIndex(seat).label.lowercase()}",
+                username = if (idx == 0) "you" else if (passAndPlay) "p${idx + 1}" else "bot_${seatLabel.lowercase()}",
                 displayName = label,
                 seat = seat,
                 ready = true,
@@ -81,6 +103,7 @@ class LocalLudoGameController(
     }
 
     fun isBotTurn(): Boolean {
+        if (isPassAndPlay) return false
         val snap = _snapshot.value ?: return false
         if (snap.meta.status != LudoRoomStatus.PLAYING || snap.game.phase == LudoGamePhase.FINISHED) return false
         val player = snap.playerBySeat(snap.game.turnSeat) ?: return false

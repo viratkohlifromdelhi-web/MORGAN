@@ -91,6 +91,12 @@ class ChatRepository(
         private const val TAG = "ChatRepository"
         private val backgroundIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+        @Volatile
+        private var cachedDeletedUserIds: Set<String>? = null
+
+        @Volatile
+        private var cachedDeletedUserIdsAtMs: Long = 0L
+
         fun createConfiguredFirestore(context: Context): FirebaseFirestore {
             return FirebaseProvider.getFirestore(context.applicationContext).getOrThrow()
         }
@@ -1306,25 +1312,37 @@ class ChatRepository(
     )
 
     suspend fun fetchDeletedUserIds(): Set<String> {
+        val nowMs = System.currentTimeMillis()
+        val cached = cachedDeletedUserIds
+        if (cached != null && (nowMs - cachedDeletedUserIdsAtMs) < 10L * 60L * 1_000L) {
+            return cached
+        }
         return runCatching {
             db.collection("deletedAccounts")
-                .limit(500L)
+                .limit(200L)
                 .get()
                 .await()
                 .documents
                 .map { it.id }
                 .toSet()
-        }.getOrDefault(emptySet())
+                .also { ids ->
+                    cachedDeletedUserIds = ids
+                    cachedDeletedUserIdsAtMs = nowMs
+                }
+        }.getOrDefault(cached ?: emptySet())
     }
 
     fun observeDeletedUserIds(): Flow<Set<String>> = callbackFlow {
         val registration = db.collection("deletedAccounts")
+            .limit(200L)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    trySend(emptySet())
+                    trySend(cachedDeletedUserIds ?: emptySet())
                     return@addSnapshotListener
                 }
                 val ids = snapshot?.documents?.map { it.id }?.toSet().orEmpty()
+                cachedDeletedUserIds = ids
+                cachedDeletedUserIdsAtMs = System.currentTimeMillis()
                 trySend(ids)
             }
         awaitClose { registration.remove() }

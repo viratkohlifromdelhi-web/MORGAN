@@ -231,6 +231,7 @@ class AdminInspectorRepository(
      */
     fun observeAllUsers(): Flow<Result<List<UserProfile>>> = callbackFlow {
         val registration = db.collection("users")
+            .limit(100L)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     trySend(Result.failure(Exception("Firestore users listener failed: ${error.javaClass.simpleName}: ${error.message}", error)))

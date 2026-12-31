@@ -25,6 +25,8 @@ object NotificationWatcher {
     private const val STALE_INVITE_MS = 120_000L
     private const val WATERMARK_PREFS = "morgan_notif_watermarks_v1"
     private const val KEY_BASELINE_PREFIX = "baseline_ready_"
+    private const val KEY_LAST_SWEEP_PREFIX = "last_bg_sweep_ms_"
+    private const val DEFAULT_SWEEP_COOLDOWN_MS = 45L * 60L * 1_000L
     private const val MISSED_MESSAGE_WINDOW_MS = 12L * 60L * 60L * 1_000L
 
     @Volatile
@@ -208,10 +210,42 @@ object NotificationWatcher {
      * batches before returning, and fires rich notifications for any unread incoming messages that
      * arrived while the process was stopped.
      */
-    suspend fun runOneShotBackgroundSweep(context: Context, uid: String) {
+    fun shouldRunBackgroundSweep(
+        context: Context,
+        uid: String,
+        minIntervalMs: Long = DEFAULT_SWEEP_COOLDOWN_MS
+    ): Boolean {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return false
+        val lastMs = runCatching {
+            context.applicationContext
+                .getSharedPreferences(WATERMARK_PREFS, Context.MODE_PRIVATE)
+                .getLong(KEY_LAST_SWEEP_PREFIX + cleanUid, 0L)
+        }.getOrDefault(0L)
+        return (System.currentTimeMillis() - lastMs) >= minIntervalMs
+    }
+
+    private fun markBackgroundSweepRan(context: Context, uid: String) {
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(WATERMARK_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_LAST_SWEEP_PREFIX + uid.trim(), System.currentTimeMillis())
+                .apply()
+        }
+    }
+
+    suspend fun runOneShotBackgroundSweep(
+        context: Context,
+        uid: String,
+        force: Boolean = false
+    ) {
         val cleanUid = uid.trim()
         if (cleanUid.isBlank()) return
         val appCtx = context.applicationContext
+        if (!force && !shouldRunBackgroundSweep(appCtx, cleanUid)) {
+            return
+        }
         appContextRef = appCtx
         FirebaseProvider.ensureInitialized(appCtx)
         AppNotificationManager.init(appCtx)
@@ -226,19 +260,25 @@ object NotificationWatcher {
         val snapshot = runCatching {
             db.collection("chats")
                 .whereArrayContains("participantIds", cleanUid)
-                .get(Source.SERVER)
+                .limit(100L)
+                .get(Source.DEFAULT)
                 .await()
-        }.getOrElse {
-            runCatching {
-                db.collection("chats")
-                    .whereArrayContains("participantIds", cleanUid)
-                    .get(Source.DEFAULT)
-                    .await()
-            }.getOrNull()
-        } ?: return
+        }.getOrNull() ?: return
 
+        markBackgroundSweepRan(appCtx, cleanUid)
+        sweepChatDocuments(appCtx, db, cleanUid, snapshot.documents, hasBaseline)
+    }
+
+    internal suspend fun sweepChatDocuments(
+        appCtx: Context,
+        db: FirebaseFirestore,
+        cleanUid: String,
+        docs: List<DocumentSnapshot>,
+        hasBaseline: Boolean = hasPersistedBaseline(appCtx, cleanUid)
+    ) {
+        loadPersistedWatermarks(appCtx, cleanUid)
         val now = System.currentTimeMillis()
-        snapshot.documents.forEach { doc ->
+        docs.forEach { doc ->
             val msgTs = extractChatLastMessageTs(doc)
             runCatching {
                 acknowledgePendingDeliveryForChatBlocking(db, doc, cleanUid, msgTs)
@@ -256,6 +296,7 @@ object NotificationWatcher {
         if (!hasBaseline) {
             markPersistedBaselineReady(appCtx, cleanUid)
         }
+        markBackgroundSweepRan(appCtx, cleanUid)
     }
 
     private fun startChatsWatcher(appCtx: Context, myUid: String) {
@@ -266,6 +307,7 @@ object NotificationWatcher {
 
         chatsRegistration = db.collection("chats")
             .whereArrayContains("participantIds", myUid)
+            .limit(100L)
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null) {
                     if (error != null) Log.w(TAG, "Chats notification listener error: ${error.message}")
@@ -453,6 +495,18 @@ object NotificationWatcher {
         val deliveryCursors = chatDoc.get("deliveryCursors") as? Map<String, Any?>
         val existingCursor = (deliveryCursors?.get(myUid) as? Number)?.toLong() ?: 0L
         val lastStatus = chatDoc.getString("lastMessageStatus").orEmpty()
+        val alreadyAcked = lastMsgTsMs > 0L && existingCursor >= lastMsgTsMs
+        val isStatusSettled = lastStatus.equals("delivered", ignoreCase = true) ||
+            lastStatus.equals("read", ignoreCase = true)
+        if (alreadyAcked && (isStatusSettled || myUnread <= 0)) {
+            return
+        }
+        val signature = "$lastMsgTsMs:$myUnread:$lastSenderId:$lastStatus"
+        if (alreadyAcked && lastDeliveryAckSignature[chatId] == signature) {
+            return
+        }
+        lastDeliveryAckSignature[chatId] = signature
+
         val isGroup = chatDoc.getBoolean("isGroup") == true
         val participantIds = (chatDoc.get("participantIds") as? List<*>)
             ?.mapNotNull { it as? String }
@@ -463,8 +517,8 @@ object NotificationWatcher {
             .document(chatId)
             .collection("messages")
             .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(20)
-            .get(Source.SERVER)
+            .limit(10)
+            .get(Source.DEFAULT)
             .await()
 
         val now = System.currentTimeMillis()
@@ -554,8 +608,14 @@ object NotificationWatcher {
         val deliveryCursors = chatDoc.get("deliveryCursors") as? Map<String, Any?>
         val existingCursor = (deliveryCursors?.get(myUid) as? Number)?.toLong() ?: 0L
         val lastStatus = chatDoc.getString("lastMessageStatus").orEmpty()
+        val alreadyAcked = lastMsgTsMs > 0L && existingCursor >= lastMsgTsMs
+        val isStatusSettled = lastStatus.equals("delivered", ignoreCase = true) ||
+            lastStatus.equals("read", ignoreCase = true)
+        if (alreadyAcked && (isStatusSettled || myUnread <= 0)) {
+            return
+        }
         val signature = "$lastMsgTsMs:$myUnread:$lastSenderId:$lastStatus"
-        if (lastMsgTsMs > 0L && existingCursor >= lastMsgTsMs && lastDeliveryAckSignature[chatId] == signature) {
+        if (alreadyAcked && lastDeliveryAckSignature[chatId] == signature) {
             return
         }
         lastDeliveryAckSignature[chatId] = signature
@@ -570,8 +630,8 @@ object NotificationWatcher {
             .document(chatId)
             .collection("messages")
             .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(20)
-            .get()
+            .limit(10)
+            .get(Source.DEFAULT)
             .addOnSuccessListener { msgSnapshot ->
                 try {
                     val now = System.currentTimeMillis()
