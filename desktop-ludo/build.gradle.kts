@@ -1,0 +1,168 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import java.util.Properties
+
+plugins {
+    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.compose.multiplatform)
+}
+
+val rootVersionProps = Properties().apply {
+    val file = rootProject.file("version.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+val morganVersionCode: Int = rootVersionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull() ?: 174
+val morganVersionName: String = rootVersionProps.getProperty("VERSION_NAME")?.trim()?.ifBlank { "2.45" } ?: "2.45"
+
+val msiPackageVersion: String = run {
+    val parts = morganVersionName.split(".").filter { it.isNotBlank() && it.all(Char::isDigit) }
+    val major = (parts.getOrNull(0)?.toIntOrNull() ?: 1).coerceAtLeast(1)
+    val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
+    val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
+    "$major.$minor.$patch"
+}
+
+val generatedFirebaseDir = layout.buildDirectory.dir("generated/resources/firebase")
+
+val generateFirebaseConfig by tasks.registering {
+    description = "Generates runtime Firebase configuration properties without committing secrets."
+    outputs.dir(generatedFirebaseDir)
+
+    val envApiKey = providers.environmentVariable("FIREBASE_API_KEY")
+        .orElse(providers.gradleProperty("FIREBASE_API_KEY"))
+        .orElse("")
+    val envProjectId = providers.environmentVariable("FIREBASE_PROJECT_ID")
+        .orElse(providers.gradleProperty("FIREBASE_PROJECT_ID"))
+        .orElse("")
+    val envRtdbUrl = providers.environmentVariable("FIREBASE_RTDB_URL")
+        .orElse(providers.gradleProperty("FIREBASE_RTDB_URL"))
+        .orElse("")
+    val envFirestoreDbId = providers.environmentVariable("FIREBASE_FIRESTORE_DB_ID")
+        .orElse(providers.gradleProperty("FIREBASE_FIRESTORE_DB_ID"))
+        .orElse("")
+    val envAgoraAppId = providers.environmentVariable("AGORA_APP_ID")
+        .orElse(providers.gradleProperty("AGORA_APP_ID"))
+        .orElse("")
+    val envAgoraAppCert = providers.environmentVariable("AGORA_APP_CERTIFICATE")
+        .orElse(providers.gradleProperty("AGORA_APP_CERTIFICATE"))
+        .orElse("")
+
+    val googleServicesFile = rootProject.file("app/google-services.json")
+    if (googleServicesFile.exists()) {
+        inputs.file(googleServicesFile)
+    }
+    inputs.property("versionName", morganVersionName)
+    inputs.property("versionCode", morganVersionCode)
+    inputs.property("apiKeyPresent", envApiKey.map { it.isNotBlank() })
+    inputs.property("projectId", envProjectId)
+    inputs.property("rtdbUrl", envRtdbUrl)
+    inputs.property("firestoreDbId", envFirestoreDbId)
+    inputs.property("agoraAppIdPresent", envAgoraAppId.map { it.isNotBlank() })
+    inputs.property("agoraAppCertPresent", envAgoraAppCert.map { it.isNotBlank() })
+
+    doLast {
+        var apiKey = envApiKey.get().trim()
+        var projectId = envProjectId.get().trim()
+        var rtdbUrl = envRtdbUrl.get().trim()
+        val firestoreDbId = envFirestoreDbId.get().trim()
+            .ifBlank { "ai-studio-android-morgan-37aecb25-386b-481c-959f-ce91c61aed81" }
+        val agoraAppId = envAgoraAppId.get().trim()
+        val agoraAppCert = envAgoraAppCert.get().trim()
+
+        if ((apiKey.isBlank() || projectId.isBlank() || rtdbUrl.isBlank()) && googleServicesFile.exists()) {
+            val raw = googleServicesFile.readText()
+            if (!raw.contains("\"remixed-project-id\"")) {
+                if (apiKey.isBlank()) {
+                    apiKey = Regex(""""current_key"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.getOrNull(1).orEmpty()
+                }
+                if (projectId.isBlank()) {
+                    projectId = Regex(""""project_id"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.getOrNull(1).orEmpty()
+                }
+                if (rtdbUrl.isBlank()) {
+                    rtdbUrl = Regex(""""firebase_url"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.getOrNull(1).orEmpty()
+                }
+            }
+        }
+
+        if (rtdbUrl.isBlank()) {
+            rtdbUrl = "https://gen-lang-client-0754090753-default-rtdb.firebaseio.com"
+        }
+
+        val outDir = generatedFirebaseDir.get().asFile
+        outDir.mkdirs()
+        val outFile = outDir.resolve("firebase-config.properties")
+        val props = Properties().apply {
+            setProperty("firebase.apiKey", apiKey)
+            setProperty("firebase.projectId", projectId)
+            setProperty("firebase.rtdbUrl", rtdbUrl.trimEnd('/'))
+            setProperty("firebase.firestoreDatabaseId", firestoreDbId)
+            setProperty("agora.appId", agoraAppId)
+            setProperty("agora.appCertificate", agoraAppCert)
+            setProperty("app.versionName", morganVersionName)
+            setProperty("app.versionCode", morganVersionCode.toString())
+        }
+        outFile.outputStream().use { props.store(it, "Generated by :desktop-ludo:generateFirebaseConfig") }
+    }
+}
+
+kotlin {
+    jvmToolchain(21)
+}
+
+sourceSets {
+    main {
+        resources.srcDir(generatedFirebaseDir)
+    }
+}
+
+tasks.named("processResources") {
+    dependsOn(generateFirebaseConfig)
+}
+
+dependencies {
+    implementation(compose.desktop.currentOs)
+    implementation(compose.material3)
+    implementation(compose.materialIconsExtended)
+    implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.kotlinx.coroutines.swing)
+    implementation(libs.kotlinx.serialization.json)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+}
+
+compose.desktop {
+    application {
+        mainClass = "com.example.ludo.desktop.MainKt"
+        nativeDistributions {
+            targetFormats(TargetFormat.Msi)
+            includeAllModules = false
+            modules(
+                "java.base",
+                "java.desktop",
+                "java.logging",
+                "java.net.http",
+                "java.naming",
+                "java.prefs",
+                "java.security.sasl",
+                "jdk.crypto.ec",
+                "jdk.httpserver",
+                "jdk.unsupported"
+            )
+            packageName = "Morgan Ludo"
+            packageVersion = msiPackageVersion
+            description = "Morgan Desktop — Ludo, Chat, Voice & Music Vault"
+            vendor = "Morgan"
+            windows {
+                menu = true
+                menuGroup = "Morgan"
+                shortcut = true
+                perUserInstall = true
+                upgradeUuid = "7e4c9a21-5f3b-4d88-9c61-2b4a8f10d35e"
+                iconFile.set(project.file("packaging/morgan-ludo.ico"))
+            }
+        }
+    }
+}

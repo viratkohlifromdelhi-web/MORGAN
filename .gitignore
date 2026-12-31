@@ -23,6 +23,8 @@ public/assets/aistudio/
 /app/google-services.json
 /app/release.keystore
 /app/build/
+/desktop-ludo/build/
+/desktop-ludo/src/main/resources/firebase-config.properties
 /node_modules/
 .agents/
 PROJECT.md

@@ -279,5 +279,17 @@
       "timestampIst": "16 Dec 2026, 10:08 PM IST",
       "summary": "chore(assets): remove unused font image resources and build artifact"
     }
-  ]
+  ],
+  "windows": {
+    "versionName": "",
+    "versionCode": 0,
+    "fileName": "",
+    "downloadUrl": "",
+    "sizeBytes": 0,
+    "sha256": "",
+    "publishedAt": "",
+    "publishedAtIst": "",
+    "platform": "windows-x64",
+    "installer": "msi"
+  }
 }

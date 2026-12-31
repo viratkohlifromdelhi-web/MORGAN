@@ -248,6 +248,7 @@ jobs:
           APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK}"
           PAGE_URL="${CUSTOM_PAGE:-https://${OWNER}.github.io/${REPO}/}"
           EXISTING_HISTORY="$(jq -c 'if (.history | type) == "array" then .history else [] end' docs/latest.json 2>/dev/null || echo '[]')"
+          EXISTING_WINDOWS="$(jq -c 'if (.windows | type) == "object" then .windows else null end' docs/latest.json 2>/dev/null || echo 'null')"
           jq -n \
             --argjson versionCode '${{ steps.build.outputs.version_code }}' \
             --arg versionName '${{ steps.build.outputs.version_name }}' \
@@ -259,6 +260,7 @@ jobs:
             --arg publishedAt "$PUBLISHED_AT" \
             --arg publishedAtIst "$PUBLISHED_IST" \
             --argjson existingHistory "$EXISTING_HISTORY" \
+            --argjson existingWindows "$EXISTING_WINDOWS" \
             '
             {
               versionName: $versionName,
@@ -280,7 +282,7 @@ jobs:
               publishedAt: $publishedAt,
               publishedAtIst: $publishedAtIst,
               history: (([$entry] + ($existingHistory | map(select((.versionCode // -1) != $versionCode)))) | .[:30])
-            }
+            } + (if $existingWindows != null then { windows: $existingWindows } else {} end)
             ' > docs/latest.json
 
       - name: Commit manifest to main

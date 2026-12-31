@@ -37,3 +37,4 @@ dependencyResolutionManagement {
 rootProject.name = "Morgan"
 
 include(":app")
+include(":desktop-ludo")

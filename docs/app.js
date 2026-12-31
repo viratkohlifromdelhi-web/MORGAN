@@ -319,6 +319,82 @@
       setAllText('[data-apk-size]', formatBytes(apkSizeRaw));
       setAllText('[data-release-notes]', notesText);
 
+      // Optional older 32-bit Android APK link
+      const arm32Url = data.armeabiV7aUrl || data.apk32Url || '';
+      const arm32Wrap = document.querySelector('[data-android-32bit-wrap]');
+      const arm32Link = document.querySelector('[data-android-32bit-link]');
+      if (arm32Wrap && arm32Link && isSafeHttpsUrl(arm32Url)) {
+        arm32Link.setAttribute('href', arm32Url.trim());
+        arm32Wrap.hidden = false;
+      }
+
+      // Optional Android SHA-256 checksum
+      const androidSha = String(data.sha256 || '').trim();
+      const androidShaWrap = document.querySelector('[data-android-sha-wrap]');
+      if (androidShaWrap && androidSha) {
+        setAllText('[data-android-sha]', androidSha);
+        androidShaWrap.hidden = false;
+      }
+
+      // Windows Ludo Edition card hydration (graceful Building / Coming soon fallback)
+      const win = data.windows && typeof data.windows === 'object' ? data.windows : null;
+      const winUrl = win && isSafeHttpsUrl(win.downloadUrl) ? win.downloadUrl.trim() : '';
+      const winLink = document.querySelector('[data-win-link]');
+      if (win && winUrl && winLink) {
+        const winVerRaw = String(win.versionName || '').trim();
+        const winVer = winVerRaw ? (winVerRaw.startsWith('v') ? winVerRaw : `v${winVerRaw}`) : 'Latest';
+        const winCode = win.versionCode ? `Build ${win.versionCode}` : 'x64 MSI';
+        const winFile = String(win.fileName || `Morgan-Ludo-${winVer}-windows-x64.msi`).trim();
+        const winSize = win.sizeBytes ? formatBytes(win.sizeBytes) : '64-bit Installer';
+        const winPublished = (typeof win.publishedAtIst === 'string' && win.publishedAtIst.trim()) ||
+          formatReleaseDate(win.publishedAt || '');
+        winLink.setAttribute('href', winUrl);
+        winLink.setAttribute('download', winFile);
+        winLink.classList.remove('is-disabled');
+        winLink.removeAttribute('aria-disabled');
+        winLink.removeAttribute('tabindex');
+        setAllText('[data-win-version]', winVer);
+        setAllText('[data-win-build]', winCode);
+        setAllText('[data-win-filename]', winFile);
+        setAllText('[data-win-size]', winSize);
+        setAllText('[data-win-published]', winPublished);
+        setAllText('[data-win-cta]', `Download MSI (${winVer})`);
+
+        const winSha = String(win.sha256 || '').trim();
+        const winShaWrap = document.querySelector('[data-win-sha-wrap]');
+        if (winShaWrap && winSha) {
+          setAllText('[data-win-sha]', winSha);
+          winShaWrap.hidden = false;
+        }
+      } else if (winLink) {
+        winLink.removeAttribute('href');
+        winLink.removeAttribute('download');
+        winLink.classList.add('is-disabled');
+        winLink.setAttribute('aria-disabled', 'true');
+        winLink.setAttribute('tabindex', '-1');
+        setAllText('[data-win-build]', 'Building soon');
+        setAllText('[data-win-published]', 'Awaiting first CI build');
+        setAllText('[data-win-cta]', 'Building / Coming soon');
+      }
+
+      document.querySelectorAll('[data-copy-sha]').forEach((btn) => {
+        if (btn.dataset.bound === '1') return;
+        btn.dataset.bound = '1';
+        btn.addEventListener('click', async () => {
+          const target = btn.getAttribute('data-copy-sha') === 'windows' ? '[data-win-sha]' : '[data-android-sha]';
+          const codeEl = document.querySelector(target);
+          if (!codeEl || !codeEl.textContent) return;
+          try {
+            await navigator.clipboard.writeText(codeEl.textContent.trim());
+            const prev = btn.textContent;
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = prev; }, 1600);
+          } catch (_e) {
+            // Clipboard unavailable
+          }
+        });
+      });
+
       renderUpgradeTimeline(data);
 
       if (statusPill) {

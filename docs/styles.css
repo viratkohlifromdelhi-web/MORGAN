@@ -2105,6 +2105,14 @@ button {
 /* ==========================================================================
    10. Live Download Hub, Changelog, Install Steps, FAQ & Footer
    ========================================================================== */
+.platform-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  align-items: stretch;
+  margin-bottom: 24px;
+}
+
 .download-hub-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
@@ -2123,6 +2131,78 @@ button {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+.release-card.is-windows {
+  box-shadow: 10px 10px 0 var(--yellow);
+}
+
+.btn.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  pointer-events: none;
+  box-shadow: none;
+}
+
+.smartscreen-note,
+.subtle-alt-link {
+  margin: 0;
+  font-size: 0.82rem;
+  color: rgba(245, 237, 224, 0.78);
+  line-height: 1.45;
+}
+
+.subtle-alt-link a {
+  color: var(--lime);
+  text-decoration: underline;
+}
+
+.sha-details {
+  font-size: 0.78rem;
+  color: rgba(245, 237, 224, 0.8);
+  border-top: 1px dashed rgba(245, 237, 224, 0.25);
+  padding-top: 10px;
+}
+
+.sha-details summary {
+  cursor: pointer;
+  font-family: 'JetBrains Mono', monospace;
+  user-select: none;
+}
+
+.sha-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.sha-row code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.sha-copy-btn {
+  border: 2px solid var(--oat);
+  background: transparent;
+  color: var(--oat);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.install-step-list.is-horizontal {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
 }
 
 .release-top {
@@ -2872,6 +2952,8 @@ button {
   .carnival-grid,
   .bento-2col,
   .studio-grid,
+  .platform-cards-grid,
+  .install-step-list.is-horizontal,
   .download-hub-grid {
     grid-template-columns: 1fr;
   }
