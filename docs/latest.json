@@ -285,10 +285,10 @@
     "versionCode": 174,
     "fileName": "Morgan-Ludo-v2.45-b174-windows-x64.msi",
     "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-174/Morgan-Ludo-v2.45-b174-windows-x64.msi",
-    "sizeBytes": 100942324,
-    "sha256": "64a95705d43da297362f8a60be89854e2456aff8512ddf9aecc2baef4552eedc",
-    "publishedAt": "2026-12-31T14:01:07Z",
-    "publishedAtIst": "31 Dec 2026, 07:31 PM IST",
+    "sizeBytes": 101134836,
+    "sha256": "17661a4d9abf2e21236ec4cce59dded20ac427d57e64b6f626e4d70964848f7b",
+    "publishedAt": "2026-12-31T21:08:33Z",
+    "publishedAtIst": "01 Jan 2027, 02:38 AM IST",
     "platform": "windows-x64",
     "installer": "msi"
   }
