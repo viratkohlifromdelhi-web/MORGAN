@@ -1,14 +1,23 @@
 {
-  "versionCode": 173,
-  "versionName": "2.44",
-  "fileName": "Morgan-v2.44-b173.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.44-173/Morgan-v2.44-b173.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.44-173/Morgan-v2.44-b173.apk",
+  "versionCode": 174,
+  "versionName": "2.45",
+  "fileName": "Morgan-v2.45-b174.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-174/Morgan-v2.45-b174.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-174/Morgan-v2.45-b174.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "fix(v2.44): chat edit/multiselect/emoji/photo react, chess, DJ, football, video call, glass slabs & local RoomStateCache",
-  "publishedAt": "2026-12-30T22:21:25Z",
-  "publishedAtIst": "31 Dec 2026, 03:51 AM IST",
+  "releaseNotes": "refactor(ludo): streamline gameplay and update timer logic\n\nRemove the two-tap confirmation requirement for token movement, improve Ludo board geometry calculations, and refine turn timer and rules handling in Ludo game modes.",
+  "publishedAt": "2026-12-31T10:12:02Z",
+  "publishedAtIst": "31 Dec 2026, 03:42 PM IST",
   "history": [
+    {
+      "versionName": "2.45",
+      "versionCode": 174,
+      "fileName": "Morgan-v2.45-b174.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.45-174/Morgan-v2.45-b174.apk",
+      "timestampIso": "2026-12-31T10:12:02Z",
+      "timestampIst": "31 Dec 2026, 03:42 PM IST",
+      "summary": "refactor(ludo): streamline gameplay and update timer logic\n\nRemove the two-tap confirmation requirement for token movement, improve Ludo board geometry calculations, and refine turn timer and rules handling in Ludo game modes."
+    },
     {
       "versionName": "2.44",
       "versionCode": 173,
@@ -269,15 +278,6 @@
       "timestampIso": "2026-12-16T16:38:48Z",
       "timestampIst": "16 Dec 2026, 10:08 PM IST",
       "summary": "chore(assets): remove unused font image resources and build artifact"
-    },
-    {
-      "versionName": "2.16",
-      "versionCode": 122,
-      "fileName": "Morgan-v2.16-b122.apk",
-      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-122/Morgan-v2.16-b122.apk",
-      "timestampIso": "2026-12-16T12:04:38Z",
-      "timestampIst": "16 Dec 2026, 05:34 PM IST",
-      "summary": "feat(audio): adjust default DJ volume and improve sync controls"
     }
   ]
 }
